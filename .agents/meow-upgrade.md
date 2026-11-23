@@ -234,6 +234,26 @@ process-rule match does not populate connection statistics. FlClash's saved `fin
   Do not replace this with injected process rules, a display-only process lookup, or synchronous OS scans on Tokio
   workers. Actual Mac application flows remain a separate acceptance check from the isolated socket tests.
 
+### V11: Bundled GeoIP MMDB Formats And Paths
+
+Status: implemented; recorded 2026-11-15 after a Windows configuration-copy startup failure.
+
+Upstream defaults to `Country.mmdb` and decodes only GeoIP2 `country.iso_code`, while FlClash bundles
+`GEOIP.metadb` with `Meta-geoip0` scalar/array tags. A filename alias alone starts with empty country/service ranges.
+The local rule index preserves overlapping `NETFLIX` and country tags; the DNS fallback filter reads the same
+formats. Runtime-only path normalization honors explicit paths, then existing FlClash geodata; MMDB updates use
+that same path and retain explicit download URLs. Legacy protobuf `GEOIP.dat` mode remains explicitly unsupported.
+
+- Patches: [meow-rules](../core/rust/vendor/meow-rules/FLCLASH-PATCHES.md),
+  [meow-dns](../core/rust/vendor/meow-dns/FLCLASH-PATCHES.md) and
+  [meow-api](../core/rust/vendor/meow-api/FLCLASH-PATCHES.md). Enabled GeoIP fallback gates rebuild their captured
+  resolver/MMDB snapshot on reload even when a database update retains the same file path.
+- Adapter/tests: [profile.rs](../core/rust/src/profile.rs), [engine.rs](../core/rust/src/engine.rs),
+  [extras.rs](../core/rust/src/extras.rs) and [geodata.rs](../core/rust/tests/geodata.rs).
+- Upstream replacement condition: preserve GeoIP2, sing-geoip and Meta-geoip0 scalar/multiple-tag semantics,
+  complete category names, source/no-resolve/nested rules, DNS fallback decisions, and initial apply/reload with
+  the bundled database without downloading a second database or rewriting the saved profile.
+
 ## Integration Regressions To Retain
 
 ### Windows TUN DNS ownership

@@ -158,15 +158,22 @@ class Bootstrap {
     }
     await _initApp();
     globalState.isAttach = true;
+    if (_container.read(initProvider) && !_bootDecision.isDegraded) {
+      unawaited(
+        _container
+            .read(profilesActionProvider.notifier)
+            .autoUpdateProfiles(recoverMissingCurrent: true)
+            .catchError((Object error) {
+              commonPrint.log(compactError(error), logLevel: LogLevel.warning);
+            }),
+      );
+    }
   }
 
   ProviderContainer get _container => globalState.container;
 
   Future<void> _initApp() async {
     unawaited(_container.read(systemActionProvider.notifier).updateTray());
-    unawaited(
-      _container.read(profilesActionProvider.notifier).autoUpdateProfiles(),
-    );
     unawaited(_container.read(commonActionProvider.notifier).autoCheckUpdate());
     unawaited(
       autoLaunch?.updateStatus(_container.read(appSettingProvider).autoLaunch),

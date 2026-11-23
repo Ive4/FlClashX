@@ -1090,7 +1090,7 @@ pub async fn geo(core: &Core, arguments: &Value) -> protocol::Result<Value> {
         ));
     }
     if kind == "GEOIP" {
-        return Err(MethodError::new("unsupported_geo","meow-rs uses Country.mmdb for GeoIP rules and cannot consume geoip.dat; update MMDB instead"));
+        return Err(MethodError::new("unsupported_geo","meow-rs uses the configured GeoIP MMDB and cannot consume geoip.dat; update MMDB instead"));
     }
     let _claim = UpdateClaim::new(core, format!("geo:{kind}")).ok_or_else(|| {
         MethodError::new(
@@ -1101,13 +1101,14 @@ pub async fn geo(core: &Core, arguments: &Value) -> protocol::Result<Value> {
     core.events
         .push("geoUpdate", json!({"type":kind,"updating":true}));
     let result = async {
-        let document = core.document().await;
+        let mut document = core.document().await;
+        let home = core.home.read().clone();
+        profile::normalize_geodata_paths(&mut document, &home);
         let raw = meow_config::parse_raw_yaml(
             &serde_saphyr::to_string(&document).map_err(anyhow::Error::from)?,
         )?;
         let config =
             meow_config::geodata::parse_geodata(raw.geodata.as_ref(), raw.geox_url.as_ref())?;
-        let home = core.home.read().clone();
         let (url, path) = match kind {
             "MMDB" => (
                 config.mmdb_url,

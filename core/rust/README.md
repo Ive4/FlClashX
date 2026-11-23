@@ -17,6 +17,10 @@ version bounds; the upstream 1.8.1 payload failed against a deployed server that
 only real TUN metadata; HTTP, SOCKS, TProxy and internal tunnel connections retain their existing classification.
 Process path/name regex rules preserve exact Windows paths and macOS bundle boundaries, including punctuation,
 without broadening a selection to unrelated programs with the same executable name.
+The GeoIP index and DNS fallback filter accept FlClash's bundled `Meta-geoip0` MMDB records, including overlapping
+country/service tags such as `NETFLIX`, alongside GeoIP2 and sing-geoip records. Runtime-only path resolution
+honors explicit paths, then existing `GEOIP.metadb`/`Country.mmdb` files; updates target that same database.
+`tests/geodata.rs` covers real bundled data, matching flags and initial setup/reload without changing saved profiles.
 The upstream notice is bundled at `assets/data/meow-rs-license.txt` and registered in Flutter's license registry.
 The old Go Core remains an inactive protocol reference. `services/desktop` remains the separate background owner.
 

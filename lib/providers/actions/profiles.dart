@@ -39,19 +39,23 @@ class ProfilesAction extends _$ProfilesAction {
     return _core.validateConfigWithData(data);
   }
 
-  Future<void> autoUpdateProfiles() async {
+  Future<void> autoUpdateProfiles({bool recoverMissingCurrent = false}) async {
     for (final id in [
       for (final profile in ref.read(profilesProvider)) profile.id,
     ]) {
       final profile = ref.read(profilesProvider).getProfile(id);
-      if (profile == null || !profile.autoUpdate) continue;
-      final isNotNeedUpdate = profile.lastUpdateDate
-          ?.add(profile.autoUpdateDuration)
-          .isBeforeNow;
-      if (isNotNeedUpdate == false || profile.type != ProfileType.url) {
-        continue;
-      }
+      if (profile == null || profile.type != ProfileType.url) continue;
       try {
+        final missingCurrent =
+            recoverMissingCurrent &&
+            profile.id == ref.read(currentProfileIdProvider) &&
+            !await File(await appPath.getProfilePath(id.toString())).exists();
+        final due = profile.lastUpdateDate
+            ?.add(profile.autoUpdateDuration)
+            .isBeforeNow;
+        if (!missingCurrent && (!profile.autoUpdate || due == false)) {
+          continue;
+        }
         await updateProfile(profile);
       } catch (e) {
         commonPrint.log(compactError(e), logLevel: LogLevel.warning);

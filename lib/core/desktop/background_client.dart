@@ -11,6 +11,7 @@ import 'package:fl_clash/common/l10n_labels.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:path/path.dart' as p;
 
+import 'background_startup.dart';
 import 'helper_client.dart';
 import 'launcher.dart';
 import 'model.dart';
@@ -170,20 +171,22 @@ class DesktopBackgroundClient {
       }),
       flush: true,
     );
-    await Process.start(
+    final process = await Process.start(
       executablePath,
       ['--config', config.path],
       mode: ProcessStartMode.detached,
       workingDirectory: home,
     );
-    final deadline = DateTime.now().add(const Duration(seconds: 10));
-    while (DateTime.now().isBefore(deadline)) {
-      if (await _readState(state)) {
-        return;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+    final ready = await waitForDesktopBackend(
+      isReady: () => _readState(state),
+      isAlive: () => isProcessExecutableAlive(process.pid, executablePath),
+    );
+    if (!ready) {
+      throw ProcessException(executablePath, [
+        '--config',
+        config.path,
+      ], 'Desktop backend exited before becoming ready (PID ${process.pid})');
     }
-    throw TimeoutException('Desktop backend did not start');
   }
 
   String? get _appImage {

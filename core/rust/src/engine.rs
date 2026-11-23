@@ -85,7 +85,9 @@ impl Engine {
         let socket_policy = crate::socket_policy::install(document)?;
         let dns_http3 = crate::dns_http3::install(document)?;
         let interface_binding = outbound_binding(document)?;
-        let raw = meow_config::parse_raw_yaml(&serde_saphyr::to_string(document)?)?;
+        let mut document = document.clone();
+        crate::profile::normalize_geodata_paths(&mut document, home);
+        let raw = meow_config::parse_raw_yaml(&serde_saphyr::to_string(&document)?)?;
         let config = meow_config::build_config(raw, Some(home)).await?;
         let tunnel = Tunnel::new_with_slot(Arc::clone(&config.dns.resolver_slot));
         tunnel.set_dialer_registry(config.provider_dialer_registry.clone());
@@ -189,6 +191,9 @@ impl Engine {
         let dns_http3 = crate::dns_http3::install(document)?;
         let interface_binding = outbound_binding(document)?;
         let mut routing = document.clone();
+        if let Some(home) = meow_common::meow_home_dir() {
+            crate::profile::normalize_geodata_paths(&mut routing, &home);
+        }
         routing["tun"] = json!({"enable": false});
         let yaml = serde_saphyr::to_string(&routing)?;
         self.api(

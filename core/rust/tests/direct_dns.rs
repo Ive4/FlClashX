@@ -309,6 +309,7 @@ async fn authoritative_direct_negative_never_retries_general_or_fallback_dns() {
     let fallback = dns(&["127.0.0.2"]).await;
     let mut config = document(&main, &direct);
     config["dns"]["fallback"] = json!([fallback.address.to_string()]);
+    config["dns"]["fallback-filter"] = json!({"geoip":false});
     let engine = engine(&config).await;
     let host = "direct-nxdomain.test";
     assert!(engine

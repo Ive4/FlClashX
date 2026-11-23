@@ -291,6 +291,67 @@ pub fn runtime_document(config: &Value, listening: bool, mobile: bool) -> Result
     Ok(config)
 }
 
+pub(crate) fn normalize_geodata_paths(config: &mut Value, home: &Path) {
+    if config
+        .get("geodata")
+        .is_some_and(|geo| !geo.is_object() && !geo.is_null())
+    {
+        return;
+    }
+    for (key, candidates) in [
+        (
+            "mmdb-path",
+            &["GEOIP.metadb", "Country.mmdb", "geoip.db"][..],
+        ),
+        ("asn-path", &["ASN.mmdb", "GeoLite2-ASN.mmdb"][..]),
+        ("geosite-path", &["GEOSITE.dat", "geosite.mrs"][..]),
+    ] {
+        let path = match config["geodata"].get(key) {
+            Some(Value::String(path)) if !path.is_empty() => PathBuf::from(path),
+            None | Some(Value::Null) => geodata_path(home, candidates),
+            Some(_) => continue,
+        };
+        let path = if path.is_absolute() {
+            path
+        } else {
+            home.join(path)
+        };
+        ensure_object(config, "geodata")[key] = json!(path);
+    }
+    if config["geodata"]
+        .get("url")
+        .is_none_or(|url| url.is_object() || url.is_null())
+        && config["geodata"]["url"]
+            .get("mmdb")
+            .is_none_or(Value::is_null)
+        && config["geox-url"].get("mmdb").is_none_or(Value::is_null)
+    {
+        ensure_object(&mut config["geodata"], "url")["mmdb"] = json!(
+            "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb"
+        );
+    }
+}
+
+fn geodata_path(home: &Path, candidates: &[&str]) -> PathBuf {
+    let files: Vec<_> = fs::read_dir(home)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .collect();
+    for candidate in candidates {
+        if let Some(entry) = files.iter().find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(candidate)
+        }) {
+            return entry.path();
+        }
+    }
+    home.join(candidates[0])
+}
+
 fn normalize_tun_device(tun: &mut serde_json::Map<String, Value>, macos: bool) {
     let Some(device) = tun.get("device").and_then(Value::as_str) else {
         return;
@@ -321,6 +382,95 @@ pub fn array(value: &Value, key: &str) -> Result<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geodata_paths_prefer_existing_flclash_assets_and_respect_explicit_paths() {
+        let home = tempfile::tempdir().unwrap();
+        for name in [
+            "GEOIP.metadb",
+            "Country.mmdb",
+            "ASN.mmdb",
+            "GEOSITE.dat",
+            "GEOIP.dat",
+        ] {
+            fs::write(home.path().join(name), []).unwrap();
+        }
+        let mut config = json!({});
+        normalize_geodata_paths(&mut config, home.path());
+        for (key, name) in [
+            ("mmdb-path", "GEOIP.metadb"),
+            ("asn-path", "ASN.mmdb"),
+            ("geosite-path", "GEOSITE.dat"),
+        ] {
+            assert_eq!(config["geodata"][key], json!(home.path().join(name)));
+        }
+        assert!(config["geodata"]["url"]["mmdb"]
+            .as_str()
+            .unwrap()
+            .ends_with("/geoip.metadb"));
+        let mut config = json!({"geodata":{"mmdb-path":"custom.mmdb","url":{"mmdb":"custom-url"}}});
+        normalize_geodata_paths(&mut config, home.path());
+        assert_eq!(
+            config["geodata"]["mmdb-path"],
+            json!(home.path().join("custom.mmdb"))
+        );
+        assert_eq!(config["geodata"]["url"]["mmdb"], "custom-url");
+        fs::remove_file(home.path().join("GEOIP.metadb")).unwrap();
+        let mut config = json!({});
+        normalize_geodata_paths(&mut config, home.path());
+        assert_eq!(
+            config["geodata"]["mmdb-path"],
+            json!(home.path().join("Country.mmdb"))
+        );
+        fs::remove_file(home.path().join("Country.mmdb")).unwrap();
+        let mut config = json!({});
+        normalize_geodata_paths(&mut config, home.path());
+        assert_eq!(
+            config["geodata"]["mmdb-path"],
+            json!(home.path().join("GEOIP.metadb"))
+        );
+    }
+
+    #[test]
+    fn null_geodata_fields_use_flclash_defaults() {
+        let home = tempfile::tempdir().unwrap();
+        for mut config in [
+            json!({"geodata":null}),
+            json!({"geodata":{"mmdb-path":null,"url":null}}),
+            json!({"geodata":{"url":{"mmdb":null}},"geox-url":{"mmdb":null}}),
+        ] {
+            normalize_geodata_paths(&mut config, home.path());
+            assert_eq!(
+                config["geodata"]["mmdb-path"],
+                json!(home.path().join("GEOIP.metadb"))
+            );
+            assert!(config["geodata"]["url"]["mmdb"]
+                .as_str()
+                .unwrap()
+                .ends_with("/geoip.metadb"));
+        }
+    }
+
+    #[test]
+    fn geodata_path_defaults_do_not_repair_invalid_explicit_fields() {
+        let home = tempfile::tempdir().unwrap();
+        for value in [json!(false), json!("invalid")] {
+            let mut config = json!({"geodata":value});
+            normalize_geodata_paths(&mut config, home.path());
+            assert_eq!(config["geodata"], value);
+        }
+        for value in [json!(false), json!(1), json!("")] {
+            let mut config = json!({"geodata":{"mmdb-path":value,"url":{"mmdb":value}}});
+            normalize_geodata_paths(&mut config, home.path());
+            assert_eq!(config["geodata"]["mmdb-path"], value);
+            assert_eq!(config["geodata"]["url"]["mmdb"], value);
+        }
+        for value in [json!(false), json!("invalid")] {
+            let mut config = json!({"geodata":{"url":value}});
+            normalize_geodata_paths(&mut config, home.path());
+            assert_eq!(config["geodata"]["url"], value);
+        }
+    }
 
     #[test]
     fn tun_device_names_use_platform_defaults_only_when_required() {
