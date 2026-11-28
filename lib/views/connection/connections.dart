@@ -3,11 +3,15 @@ part of 'requests.dart';
 class _LiveConnections extends ConsumerStatefulWidget {
   final TrackerInfoListController listController;
   final Future<List<TrackerInfo>> Function()? connectionsReader;
+  final ConnectionFilters filters;
+  final ValueChanged<String> onExitSelected;
 
   const _LiveConnections({
     super.key,
     required this.listController,
     required this.connectionsReader,
+    required this.filters,
+    required this.onExitSelected,
   });
 
   @override
@@ -87,12 +91,14 @@ class _LiveConnectionsState extends ConsumerState<_LiveConnections>
   Future<void> _close(Future<void> Function() close) async {
     await globalState.safeRun(close);
     if (mounted) {
+      widget.listController.releasePointerHold();
       restartPolling();
     }
   }
 
   @override
   void dispose() {
+    widget.listController.releasePointerHold(discard: true);
     _scrollController.dispose();
     super.dispose();
   }
@@ -100,10 +106,11 @@ class _LiveConnectionsState extends ConsumerState<_LiveConnections>
   @override
   Widget build(BuildContext context) {
     final appLocalizations = context.appLocalizations;
-    return ValueListenableBuilder<TrackerInfosState>(
-      valueListenable: widget.listController,
-      builder: (context, state, _) {
-        final connections = state.list;
+    return ListenableBuilder(
+      listenable: Listenable.merge([widget.listController, widget.filters]),
+      builder: (context, _) {
+        final state = widget.listController.value;
+        final connections = widget.filters.apply(state.list);
         Widget buildAction(TrackerInfo trackerInfo) {
           return _BlockConnectionButton(
             onPressed: () =>
@@ -114,7 +121,7 @@ class _LiveConnectionsState extends ConsumerState<_LiveConnections>
         return NullStatusSwitcher(
           isLoading: !_loaded,
           isEmpty: connections.isEmpty,
-          isSearching: state.isSearching,
+          isSearching: state.isSearching || widget.filters.isNotEmpty,
           nullStatus: NullStatus(
             label: appLocalizations.nullTip(appLocalizations.connections),
             illustration: NullStatusIllustration.connections,
@@ -128,20 +135,25 @@ class _LiveConnectionsState extends ConsumerState<_LiveConnections>
               width: width,
               isLive: true,
               actionBuilder: buildAction,
+              onExitSelected: widget.onExitSelected,
             ),
-            builder: (context, table, connections) => TrackerInfoAnimatedList(
-              controller: _scrollController,
-              padding: EdgeInsets.only(
-                top: context.contentTopPadding,
-                bottom: 16 + context.bottomInset,
-              ),
-              trackerInfos: connections,
-              table: table,
-              detailTitle: appLocalizations.details(
-                appLocalizations.connection,
-              ),
-              actionBuilder: buildAction,
-            ),
+            builder: (context, table, connections) =>
+                widget.listController.holdRowsOnHover(
+                  TrackerInfoAnimatedList(
+                    controller: _scrollController,
+                    padding: EdgeInsets.only(
+                      top: context.contentTopPadding,
+                      bottom: 16 + context.bottomInset,
+                    ),
+                    trackerInfos: connections,
+                    table: table,
+                    detailTitle: appLocalizations.details(
+                      appLocalizations.connection,
+                    ),
+                    actionBuilder: buildAction,
+                    onExitSelected: widget.onExitSelected,
+                  ),
+                ),
           ),
         );
       },

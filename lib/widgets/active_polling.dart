@@ -4,12 +4,14 @@ import 'package:fl_clash/common/print.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/ui/inherited.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 
 typedef PollGuard = bool Function();
 
 mixin ActivePollingMixin<T extends StatefulWidget>
     on State<T>, WidgetsBindingObserver {
   Timer? _pollTimer;
+  ValueListenable<bool>? _screensSeen;
   bool _isForeground = false;
   bool _isPageActive = true;
   bool _isPolling = false;
@@ -21,7 +23,8 @@ mixin ActivePollingMixin<T extends StatefulWidget>
 
   Future<void> poll(PollGuard isCurrent);
 
-  bool get canPoll => mounted && _isForeground && _isPageActive;
+  bool get canPoll =>
+      mounted && _isForeground && _isPageActive && _screensSeen?.value != false;
 
   @override
   void initState() {
@@ -40,12 +43,19 @@ mixin ActivePollingMixin<T extends StatefulWidget>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final screensSeen = ScreenVisibilityScope.of(context);
+    final screenSourceChanged = !identical(screensSeen, _screensSeen);
+    if (screenSourceChanged) {
+      _screensSeen?.removeListener(_syncPolling);
+      _screensSeen = screensSeen;
+      _screensSeen?.addListener(_syncPolling);
+    }
     // The overlay turns tickers off on a page an opaque route covers once
     // that route has finished moving in.
     final isPageActive =
         PageActivityScope.isActiveOf(context) &&
         TickerMode.valuesOf(context).enabled;
-    if (_isPageActive == isPageActive) {
+    if (!screenSourceChanged && _isPageActive == isPageActive) {
       return;
     }
     _isPageActive = isPageActive;
@@ -65,6 +75,7 @@ mixin ActivePollingMixin<T extends StatefulWidget>
 
   @override
   void dispose() {
+    _screensSeen?.removeListener(_syncPolling);
     WidgetsBinding.instance.removeObserver(this);
     _isForeground = false;
     stopPolling();

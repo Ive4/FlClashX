@@ -210,6 +210,7 @@ class _LogsViewState extends ConsumerState<LogsView>
                   controller: _scrollController,
                   enable: state.autoScrollToEnd,
                   child: SuperListView.separated(
+                    addAutomaticKeepAlives: false,
                     physics: _physics,
                     reverse: true,
                     shrinkWrap: true,
@@ -356,7 +357,7 @@ void _showLogDetail(BuildContext context, Log log) {
             onPressed: () => _copyLog(context, log),
           ),
         ],
-        body: _LogDetailView(log: log),
+        body: CompactDetailText(child: _LogDetailView(log: log)),
       );
     },
   );
@@ -406,10 +407,7 @@ class _LogDetailView extends StatelessWidget {
           items: [
             DecorationListItem(
               minVerticalPadding: 14,
-              title: SelectableText(
-                log.payload,
-                style: AppTextStyle.subheadline.of(context),
-              ),
+              title: SelectableText(log.payload),
             ),
           ],
         ),

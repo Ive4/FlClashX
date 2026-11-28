@@ -5,9 +5,8 @@ FlClash is a multi-platform proxy client built with Flutter and the Go mihomo v1
 ## Version Notes
 
 - The Core pin follows official FlClash v0.9.5. Keep the `core/Clash.Meta` gitlink and `build_config.yaml` version in sync.
-- Flutter stays on the 3.47.x line. Release CI pins 3.47.6 and is the source
-  of truth for release builds; `.fvmrc` and local SDKs may sit on another 3.47
-  patch. The editor in `plugins/code_forge` came from `code_forge` 10.14.0, which
+- Release CI pins Flutter 3.47.6 for Windows, macOS, and Android. Linux desktop
+  builds use 3.50.1 for the driver compatibility fix. The editor in `plugins/code_forge` came from `code_forge` 10.14.0, which
   needs Dart 3.13.2, so the CI pin cannot go below Flutter 3.47.2.
 - Before moving the pin, walk `flutter-upgrade.md`: it records the global Skia policy and workarounds tied to
   the current SDK.

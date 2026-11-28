@@ -17,6 +17,20 @@ void main() {
     container.dispose();
   });
 
+  test('screen availability and window visibility both gate live updates', () {
+    final screens = container.read(screensSeenProvider.notifier);
+    final app = container.read(appVisibleProvider.notifier);
+    expect(container.read(appVisibleProvider), isTrue);
+
+    screens.value = false;
+    expect(container.read(appVisibleProvider), isFalse);
+    app.shown = false;
+    screens.value = true;
+    expect(container.read(appVisibleProvider), isFalse);
+    app.shown = true;
+    expect(container.read(appVisibleProvider), isTrue);
+  });
+
   group('AuthorizedTunEnable provider', () {
     test('default is none', () {
       expect(

@@ -677,7 +677,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "ICMP 전달 사용 안 함",
     ),
     "disableIcmpForwardingDesc": MessageLookupByLibrary.simpleMessage(
-      "ICMP 전달을 끄면 TUN이 ping에 직접 응답하므로 ping에 실제 지연 시간이 표시되지 않습니다.",
+      "ICMP 전달을 끄면 ping에 실제 지연 시간이 표시되지 않습니다.",
     ),
     "disableKeepAlive": MessageLookupByLibrary.simpleMessage(
       "TCP 킵얼라이브 사용 안 함",
@@ -768,7 +768,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "dnsHijacking": MessageLookupByLibrary.simpleMessage("DNS 하이재킹"),
     "dnsMode": MessageLookupByLibrary.simpleMessage("DNS 모드"),
     "dnsOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "여기에 추가한 항목은 모든 URL 및 파일 프로필의 DNS를 대체합니다. 추가하지 않은 항목은 프로필 자체 설정을 유지합니다. 사용자 지정 프로필은 내용에서 DNS를 설정합니다.",
+      "추가한 항목은 URL 및 파일 프로필의 DNS를 대체합니다.",
     ),
     "dnsQueries": MessageLookupByLibrary.simpleMessage("DNS 쿼리"),
     "docked": MessageLookupByLibrary.simpleMessage("고정"),
@@ -831,7 +831,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "extendScript": MessageLookupByLibrary.simpleMessage("확장 스크립트"),
     "externalController": MessageLookupByLibrary.simpleMessage("외부 컨트롤러"),
     "externalControllerDesc": MessageLookupByLibrary.simpleMessage(
-      "외부 컨트롤러를 사용하면 9090 포트로 코어를 제어할 수 있습니다.",
+      "외부 컨트롤러는 9090 포트에서 수신합니다.",
     ),
     "externalControllerSecret": MessageLookupByLibrary.simpleMessage(
       "외부 컨트롤러 시크릿",
@@ -864,9 +864,6 @@ class MessageLookup extends MessageLookupByLibrary {
     "fontFamily": MessageLookupByLibrary.simpleMessage("글꼴"),
     "fontSize": MessageLookupByLibrary.simpleMessage("크기"),
     "forceDnsMapping": MessageLookupByLibrary.simpleMessage("DNS 매핑 강제"),
-    "forceDnsMappingDesc": MessageLookupByLibrary.simpleMessage(
-      "DNS 매핑 강제는 DNS 매핑에서 도메인을 얻은 연결도 스니핑합니다.",
-    ),
     "forceDomain": MessageLookupByLibrary.simpleMessage("강제 도메인"),
     "forceDomainDesc": MessageLookupByLibrary.simpleMessage(
       "강제 도메인은 항상 스니핑합니다. 이미 도메인이 있는 다른 연결은 그대로 둡니다.",
@@ -877,7 +874,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "fr": MessageLookupByLibrary.simpleMessage("프랑스어"),
     "general": MessageLookupByLibrary.simpleMessage("일반"),
     "generalOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "여기에 추가한 항목은 모든 프로필의 해당 설정을 대체합니다. 추가하지 않은 항목은 프로필 자체 설정을 유지하며, 프로필에 없으면 코어 기본값을 사용합니다.",
+      "추가한 항목은 모든 프로필의 해당 설정을 대체합니다.",
     ),
     "geoResources": MessageLookupByLibrary.simpleMessage("Geo"),
     "geoSkipped": m33,
@@ -951,7 +948,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "inbound": MessageLookupByLibrary.simpleMessage("인바운드"),
     "includeInterface": MessageLookupByLibrary.simpleMessage("포함할 인터페이스"),
     "includeInterfaceDesc": MessageLookupByLibrary.simpleMessage(
-      "포함할 인터페이스로 들어오는 트래픽만 TUN을 거치며, 제외할 인터페이스는 더 이상 적용되지 않습니다.",
+      "설정하면 제외할 인터페이스는 더 이상 적용되지 않습니다.",
     ),
     "includeUid": MessageLookupByLibrary.simpleMessage("포함할 사용자 ID"),
     "includeUidDesc": MessageLookupByLibrary.simpleMessage(
@@ -1318,7 +1315,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "이 프로필에만 적용되며, 추가하지 않은 항목은 기본값을 사용합니다.",
     ),
     "profileTunSettingsDesc": MessageLookupByLibrary.simpleMessage(
-      "이 프로필에만 적용되며 네트워크 설정의 TUN 덮어쓰기 항목보다 우선합니다.",
+      "이 프로필에만 적용되며 네트워크 설정의 TUN 덮어쓰기보다 우선합니다.",
     ),
     "profileUpdatedAt": m68,
     "profileUrlInvalidValidationDesc": MessageLookupByLibrary.simpleMessage(
@@ -1406,7 +1403,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "resources": MessageLookupByLibrary.simpleMessage("리소스"),
     "respectRules": MessageLookupByLibrary.simpleMessage("규칙 준수"),
     "respectRulesDesc": MessageLookupByLibrary.simpleMessage(
-      "규칙 준수는 DNS 연결을 규칙에 따라 라우팅하며 Proxy Server Nameserver가 필요합니다.",
+      "규칙 준수에는 Proxy Server Nameserver가 필요합니다.",
     ),
     "responseCode": MessageLookupByLibrary.simpleMessage("응답 코드"),
     "restart": MessageLookupByLibrary.simpleMessage("다시 시작"),
@@ -1743,7 +1740,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "strategy": MessageLookupByLibrary.simpleMessage("전략"),
     "strictRoute": MessageLookupByLibrary.simpleMessage("엄격한 라우팅"),
     "strictRouteDesc": MessageLookupByLibrary.simpleMessage(
-      "엄격한 라우팅은 DNS 등의 트래픽이 TUN을 우회하지 못하게 하며, IPv6가 꺼져 있으면 이 기기의 IPv6 연결을 차단합니다.",
+      "IPv6가 꺼져 있으면 엄격한 라우팅이 이 기기의 IPv6 연결도 차단합니다.",
     ),
     "style": MessageLookupByLibrary.simpleMessage("스타일"),
     "submit": MessageLookupByLibrary.simpleMessage("제출"),
@@ -1775,6 +1772,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "themeMode": MessageLookupByLibrary.simpleMessage("테마 모드"),
     "tight": MessageLookupByLibrary.simpleMessage("좁게"),
     "time": MessageLookupByLibrary.simpleMessage("시간"),
+    "timeline": MessageLookupByLibrary.simpleMessage("타임라인"),
     "timeout": MessageLookupByLibrary.simpleMessage("시간 초과"),
     "tintedStyle": MessageLookupByLibrary.simpleMessage("틴트"),
     "tip": MessageLookupByLibrary.simpleMessage("안내"),
@@ -1799,7 +1797,7 @@ class MessageLookup extends MessageLookupByLibrary {
     ),
     "tunDesc": MessageLookupByLibrary.simpleMessage("TUN은 관리자 모드에서만 작동합니다."),
     "tunOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "여기에 추가한 항목은 모든 프로필의 TUN 설정을 대체합니다. 추가하지 않은 항목은 프로필 자체 설정을 유지합니다. 사용자 지정 프로필이 직접 추가한 항목이 우선합니다.",
+      "추가한 항목은 모든 프로필을 덮어쓰며, 사용자 지정 프로필 자체 항목이 우선합니다.",
     ),
     "turnOff": MessageLookupByLibrary.simpleMessage("끄기"),
     "turnOn": MessageLookupByLibrary.simpleMessage("켜기"),
@@ -1905,7 +1903,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "whitelistMode": MessageLookupByLibrary.simpleMessage("화이트리스트 모드"),
     "writeToSystem": MessageLookupByLibrary.simpleMessage("시스템에 기록"),
     "writeToSystemDesc": MessageLookupByLibrary.simpleMessage(
-      "시스템에 기록하면 시스템 시계도 설정합니다. Android에서는 무시됩니다.",
+      "시스템에 기록은 Android에서 적용되지 않습니다.",
     ),
     "yearsAgo": m88,
     "yearsAgoShort": m89,

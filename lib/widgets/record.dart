@@ -209,11 +209,7 @@ class DetailRow extends StatelessWidget {
                     alignment: Alignment.centerRight,
                     child: DefaultTextStyle.merge(
                       textAlign: TextAlign.end,
-                      style: AppTextStyle.subheadline
-                          .of(context)
-                          .copyWith(
-                            color: context.colorScheme.onSurfaceVariant,
-                          ),
+                      style: context.listSubtitleStyle,
                       child: value,
                     ),
                   ),

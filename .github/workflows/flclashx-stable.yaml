@@ -11,6 +11,10 @@ on:
         description: Build a side-by-side Android APK for local testing
         type: boolean
         default: false
+      include_desktop:
+        description: Include Windows and macOS when building a test APK
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -58,7 +62,7 @@ jobs:
 
   windows:
     needs: version
-    if: ${{ !inputs.android_test_only }}
+    if: ${{ !inputs.android_test_only || inputs.include_desktop }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -235,7 +239,7 @@ jobs:
 
   macos:
     needs: version
-    if: ${{ !inputs.android_test_only }}
+    if: ${{ !inputs.android_test_only || inputs.include_desktop }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -296,6 +300,7 @@ jobs:
           if-no-files-found: error
 
   manifest:
+    if: ${{ !inputs.android_test_only }}
     needs: [version, windows, android, macos]
     runs-on: ubuntu-latest
     steps:

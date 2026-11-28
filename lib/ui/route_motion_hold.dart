@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:fl_clash/ui/navigator.dart';
 import 'package:fl_clash/ui/sheet_navigator.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/rendering.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/widgets.dart';
 
 class _RouteMotion {
@@ -136,4 +136,24 @@ mixin RouteSettledMixin<T extends StatefulWidget> on State<T> {
 
 ScrollCacheExtent? arrivalScrollCacheExtent(bool routeSettled) {
   return routeSettled ? null : const ScrollCacheExtent.pixels(0);
+}
+
+class ArrivalCacheExtentBuilder extends StatefulWidget {
+  const ArrivalCacheExtentBuilder({super.key, required this.builder});
+
+  final Widget Function(ScrollCacheExtent? cacheExtent) builder;
+
+  @override
+  State<ArrivalCacheExtentBuilder> createState() =>
+      _ArrivalCacheExtentBuilderState();
+}
+
+class _ArrivalCacheExtentBuilderState extends State<ArrivalCacheExtentBuilder>
+    with RouteSettledMixin<ArrivalCacheExtentBuilder> {
+  @override
+  void didSettleRoute() => setState(() {});
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(arrivalScrollCacheExtent(routeSettled));
 }

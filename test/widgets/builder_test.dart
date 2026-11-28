@@ -109,6 +109,33 @@ void main() {
     expect(find.text('tick: 4'), findsOneWidget);
   });
 
+  testWidgets('TickBuilder pauses for dark screens without losing focus', (
+    tester,
+  ) async {
+    final screensSeen = ValueNotifier(true);
+    addTearDown(screensSeen.dispose);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ScreenVisibilityScope(
+          screensSeen: screensSeen,
+          child: TickBuilder(
+            duration: const Duration(seconds: 1),
+            builder: (_, tick) => Text('tick: $tick'),
+          ),
+        ),
+      ),
+    );
+
+    screensSeen.value = false;
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('tick: 0'), findsOneWidget);
+
+    screensSeen.value = true;
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('tick: 1'), findsOneWidget);
+  });
+
   testWidgets('WidthBuilder builds again only when its width changes', (
     tester,
   ) async {

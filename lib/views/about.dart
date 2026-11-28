@@ -34,7 +34,7 @@ class AboutView extends ConsumerWidget {
     required String label,
   }) {
     return ListItem(
-      leading: _LinkBadge(glyph: glyph),
+      leading: _GlyphBadge(glyph: glyph),
       title: Text(title),
       subtitle: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: const GlyphIcon(AppGlyphs.openExternal),
@@ -47,6 +47,7 @@ class AboutView extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
+    final badgeRowHeight = MeasureScope.of(context).listTwoLineRowHeight;
     final isLoading = ref.watch(
       appUpdateActivityProvider.select(
         (activity) => activity?.phase == AppUpdatePhase.checking,
@@ -85,6 +86,8 @@ class AboutView extends ConsumerWidget {
             title: appLocalizations.update,
             items: [
               ConfigToggleItem(
+                leading: const _GlyphBadge(glyph: AppGlyphs.autoCheckUpdate),
+                minTileHeight: badgeRowHeight,
                 title: (l) => l.autoCheckUpdate,
                 selector: appSettingProvider.select(
                   (state) => state.autoCheckUpdate,
@@ -94,6 +97,8 @@ class AboutView extends ConsumerWidget {
                     .update((state) => state.copyWith(autoCheckUpdate: value)),
               ),
               ConfigOptionsItem<UpdateChannel>(
+                leading: const _GlyphBadge(glyph: AppGlyphs.updateChannel),
+                minTileHeight: badgeRowHeight,
                 title: (l) => l.updateChannel,
                 options: UpdateChannel.values,
                 textBuilder: (channel) => switch (channel) {
@@ -268,10 +273,10 @@ class _Pill extends StatelessWidget {
   }
 }
 
-class _LinkBadge extends StatelessWidget {
+class _GlyphBadge extends StatelessWidget {
   final Glyph glyph;
 
-  const _LinkBadge({required this.glyph});
+  const _GlyphBadge({required this.glyph});
 
   @override
   Widget build(BuildContext context) {

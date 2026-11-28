@@ -85,6 +85,10 @@ void main(List<String> args) {
           ),
         );
       } catch (e, s) {
+        commonPrint.log(
+          'Startup failed: ${compactError(e)}\n$s',
+          logLevel: LogLevel.error,
+        );
         runApp(
           InitErrorApp(
             error: e,

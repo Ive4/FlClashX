@@ -625,7 +625,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "direct": MessageLookupByLibrary.simpleMessage("直连"),
     "disableIcmpForwarding": MessageLookupByLibrary.simpleMessage("禁用ICMP转发"),
     "disableIcmpForwardingDesc": MessageLookupByLibrary.simpleMessage(
-      "禁用 ICMP 转发后由虚拟网卡直接应答 ping，ping 将不再显示真实延迟。",
+      "禁用 ICMP 转发后，ping 不再显示真实延迟。",
     ),
     "disableKeepAlive": MessageLookupByLibrary.simpleMessage("禁用 TCP 保持活动"),
     "disableUDP": MessageLookupByLibrary.simpleMessage("禁用UDP"),
@@ -704,7 +704,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "dnsHijacking": MessageLookupByLibrary.simpleMessage("DNS劫持"),
     "dnsMode": MessageLookupByLibrary.simpleMessage("DNS模式"),
     "dnsOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "添加的项会覆写所有 URL 和文件配置的 DNS，未添加的项沿用配置自身的设置。自定义配置的 DNS 在其内容中设置。",
+      "添加的项覆写 URL 和文件配置的 DNS。",
     ),
     "dnsQueries": MessageLookupByLibrary.simpleMessage("DNS查询"),
     "docked": MessageLookupByLibrary.simpleMessage("固定"),
@@ -767,7 +767,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "extendScript": MessageLookupByLibrary.simpleMessage("扩展脚本"),
     "externalController": MessageLookupByLibrary.simpleMessage("外部控制器"),
     "externalControllerDesc": MessageLookupByLibrary.simpleMessage(
-      "外部控制器开启后，可通过 9090 端口控制内核。",
+      "外部控制器监听 9090 端口。",
     ),
     "externalControllerSecret": MessageLookupByLibrary.simpleMessage("外部控制器密钥"),
     "externalLink": MessageLookupByLibrary.simpleMessage("外部链接"),
@@ -796,9 +796,6 @@ class MessageLookup extends MessageLookupByLibrary {
     "fontFamily": MessageLookupByLibrary.simpleMessage("字体"),
     "fontSize": MessageLookupByLibrary.simpleMessage("大小"),
     "forceDnsMapping": MessageLookupByLibrary.simpleMessage("强制DNS映射"),
-    "forceDnsMappingDesc": MessageLookupByLibrary.simpleMessage(
-      "强制 DNS 映射对通过 DNS 映射得到域名的连接也进行嗅探。",
-    ),
     "forceDomain": MessageLookupByLibrary.simpleMessage("强制嗅探域名"),
     "forceDomainDesc": MessageLookupByLibrary.simpleMessage(
       "强制嗅探域名中的域名同样会被嗅探，其余已有域名的连接不嗅探。",
@@ -807,7 +804,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "fr": MessageLookupByLibrary.simpleMessage("法语"),
     "general": MessageLookupByLibrary.simpleMessage("常规"),
     "generalOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "添加的项会覆写所有配置的对应设置，未添加的项沿用配置自身的设置，配置未设置时使用内核默认值。",
+      "添加的项覆写所有配置的对应设置。",
     ),
     "geoResources": MessageLookupByLibrary.simpleMessage("Geo"),
     "geoSkipped": m33,
@@ -873,7 +870,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "inbound": MessageLookupByLibrary.simpleMessage("入站"),
     "includeInterface": MessageLookupByLibrary.simpleMessage("包含网卡"),
     "includeInterfaceDesc": MessageLookupByLibrary.simpleMessage(
-      "只有从包含网卡进入的流量经过虚拟网卡，设置后排除网卡不再生效。",
+      "设置后排除网卡不再生效。",
     ),
     "includeUid": MessageLookupByLibrary.simpleMessage("包含用户 ID"),
     "includeUidDesc": MessageLookupByLibrary.simpleMessage(
@@ -1214,7 +1211,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "仅作用于当前配置，未添加的项使用默认值。",
     ),
     "profileTunSettingsDesc": MessageLookupByLibrary.simpleMessage(
-      "仅作用于当前配置，并优先于网络设置中的虚拟网卡覆写项。",
+      "仅作用于当前配置，优先于网络设置中的覆写项。",
     ),
     "profileUpdatedAt": m68,
     "profileUrlInvalidValidationDesc": MessageLookupByLibrary.simpleMessage(
@@ -1298,7 +1295,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "resources": MessageLookupByLibrary.simpleMessage("资源"),
     "respectRules": MessageLookupByLibrary.simpleMessage("遵守规则"),
     "respectRulesDesc": MessageLookupByLibrary.simpleMessage(
-      "遵守规则使 DNS 连接遵守规则，需配置 Proxy Server Nameserver。",
+      "遵守规则需配置 Proxy Server Nameserver。",
     ),
     "responseCode": MessageLookupByLibrary.simpleMessage("响应码"),
     "restart": MessageLookupByLibrary.simpleMessage("重启"),
@@ -1603,7 +1600,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "strategy": MessageLookupByLibrary.simpleMessage("策略"),
     "strictRoute": MessageLookupByLibrary.simpleMessage("严格路由"),
     "strictRouteDesc": MessageLookupByLibrary.simpleMessage(
-      "严格路由防止 DNS 等流量绕过虚拟网卡，关闭 IPv6 时会阻断本机的 IPv6 连接。",
+      "关闭 IPv6 时，严格路由会阻断本机的 IPv6 连接。",
     ),
     "style": MessageLookupByLibrary.simpleMessage("风格"),
     "submit": MessageLookupByLibrary.simpleMessage("提交"),
@@ -1631,6 +1628,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "themeMode": MessageLookupByLibrary.simpleMessage("主题模式"),
     "tight": MessageLookupByLibrary.simpleMessage("紧凑"),
     "time": MessageLookupByLibrary.simpleMessage("时间"),
+    "timeline": MessageLookupByLibrary.simpleMessage("时间线"),
     "timeout": MessageLookupByLibrary.simpleMessage("超时"),
     "tintedStyle": MessageLookupByLibrary.simpleMessage("氛围"),
     "tip": MessageLookupByLibrary.simpleMessage("提示"),
@@ -1655,7 +1653,7 @@ class MessageLookup extends MessageLookupByLibrary {
     ),
     "tunDesc": MessageLookupByLibrary.simpleMessage("虚拟网卡仅在管理员模式生效。"),
     "tunOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "添加的项会覆写所有配置的虚拟网卡设置，未添加的项沿用配置自身的设置。自定义配置自己添加的项优先。",
+      "添加的项覆写所有配置的设置，自定义配置自己的项优先。",
     ),
     "turnOff": MessageLookupByLibrary.simpleMessage("关闭"),
     "turnOn": MessageLookupByLibrary.simpleMessage("开启"),
@@ -1751,7 +1749,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "whitelistMode": MessageLookupByLibrary.simpleMessage("白名单模式"),
     "writeToSystem": MessageLookupByLibrary.simpleMessage("写入系统"),
     "writeToSystemDesc": MessageLookupByLibrary.simpleMessage(
-      "写入系统会同时设置系统时钟，Android 上不生效。",
+      "写入系统在 Android 上不生效。",
     ),
     "yearsAgo": m88,
     "yearsAgoShort": m89,

@@ -67,6 +67,43 @@ void main() {
     }
   });
 
+  test('retains screen visibility before a listener is attached', () async {
+    final screensSeen = desktopWindow.screensSeen;
+    await emit('screens-unseen');
+    expect(screensSeen.value, isFalse);
+
+    await emit('screens-seen');
+    expect(screensSeen.value, isTrue);
+  });
+
+  test('native minimize and restore change focus eligibility', () async {
+    await emit('show');
+    expect(desktopWindow.shown.value, isTrue);
+
+    await emit('minimize');
+    expect(desktopWindow.shown.value, isFalse);
+
+    await emit('restore');
+    expect(desktopWindow.shown.value, isTrue);
+
+    await emit('hide');
+    expect(desktopWindow.shown.value, isFalse);
+  });
+
+  test('a refused hide restores focus eligibility', () async {
+    await emit('show');
+    responder = (call) {
+      if (call.method == 'hide') {
+        expect(desktopWindow.shown.value, isFalse);
+        throw PlatformException(code: 'hide_failed');
+      }
+      return null;
+    };
+
+    await expectLater(desktopWindow.hide(), throwsA(isA<PlatformException>()));
+    expect(desktopWindow.shown.value, isTrue);
+  });
+
   test('every wire name maps back to its event', () {
     for (final event in WindowEvent.values) {
       expect(WindowEvent.fromWireName(event.wireName), event);

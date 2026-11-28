@@ -236,7 +236,8 @@ class _HomePageView extends ConsumerStatefulWidget {
 }
 
 class _HomePageViewState extends ConsumerState<_HomePageView> {
-  late PageController _pageController;
+  late final PageController _pageController;
+  final _switching = ValueNotifier(false);
 
   List<int>? _order;
   int _slide = 0;
@@ -297,7 +298,8 @@ class _HomePageViewState extends ConsumerState<_HomePageView> {
       setState(() => _order = null);
       _pageController.jumpToPage(current);
     }
-    if (!isMobile || ignoreAnimateTo) {
+    if (!isMobile || ignoreAnimateTo || context.disableAnimations) {
+      _switching.value = false;
       _pageController.jumpToPage(index);
       return;
     }
@@ -312,13 +314,15 @@ class _HomePageViewState extends ConsumerState<_HomePageView> {
       _pageController.jumpToPage(adjacent);
     }
     final fade = tabAnimation == TabAnimation.fade;
+    _switching.value = true;
     await _pageController.animateToPage(
       index,
       duration: fade ? fadeTabDuration : kTabScrollDuration,
       curve: fade ? fadeTabCurve : Curves.easeOut,
     );
-    if (mounted && slide == _slide && _order != null) {
-      setState(() => _order = null);
+    if (mounted && slide == _slide) {
+      _switching.value = false;
+      if (_order != null) setState(() => _order = null);
     }
   }
 
@@ -330,6 +334,7 @@ class _HomePageViewState extends ConsumerState<_HomePageView> {
   @override
   void dispose() {
     _pageController.dispose();
+    _switching.dispose();
     super.dispose();
   }
 
@@ -364,6 +369,7 @@ class _HomePageViewState extends ConsumerState<_HomePageView> {
         return _FadeTabPage(
           key: page.key,
           controller: _pageController,
+          switching: _switching,
           position: index,
           enabled: fade,
           child: page,
@@ -375,41 +381,67 @@ class _HomePageViewState extends ConsumerState<_HomePageView> {
 
 /// Cancels the page view's slide so a tab switch cross-fades in place, and
 /// wraps every page even when off so switching the setting keeps their state.
-class _FadeTabPage extends StatelessWidget {
+class _FadeTabPage extends StatefulWidget {
   const _FadeTabPage({
     super.key,
     required this.controller,
+    required this.switching,
     required this.position,
     required this.enabled,
     required this.child,
   });
 
   final PageController controller;
+  final ValueListenable<bool> switching;
   final int position;
   final bool enabled;
   final Widget child;
 
+  @override
+  State<_FadeTabPage> createState() => _FadeTabPageState();
+}
+
+class _FadeTabPageState extends State<_FadeTabPage> {
+  final _snapshot = SnapshotController();
+
   double get _delta {
-    if (!controller.hasClients || !controller.position.hasContentDimensions) {
+    final controller = widget.controller;
+    if (!controller.hasClients) return 0;
+    final position = controller.position;
+    if (!position.hasContentDimensions || position.viewportDimension == 0) {
       return 0;
     }
-    final page = controller.page ?? position.toDouble();
-    return (position - page).clamp(-1.0, 1.0);
+    final page = position.pixels / position.viewportDimension;
+    return (widget.position - page).clamp(-1.0, 1.0);
+  }
+
+  @override
+  void dispose() {
+    _snapshot.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final glass = LiquidGlassScope.of(context);
     return AnimatedBuilder(
-      animation: controller,
+      animation: Listenable.merge([widget.controller, widget.switching]),
       builder: (_, child) {
         final offset = _delta;
-        final delta = enabled ? offset : 0.0;
+        _snapshot.allowSnapshotting =
+            !glass && (widget.switching.value || offset.abs() > 0.001);
+        final delta = widget.enabled ? offset : 0.0;
         return FractionalTranslation(
           translation: Offset(-delta, 0),
           child: Opacity(opacity: 1 - delta.abs(), child: child),
         );
       },
-      child: child,
+      child: SnapshotWidget(
+        controller: _snapshot,
+        mode: SnapshotMode.permissive,
+        autoresize: true,
+        child: widget.child,
+      ),
     );
   }
 }

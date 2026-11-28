@@ -347,6 +347,9 @@ std::optional<LRESULT> WindowController::HandleWindowMessage(
   } else if (message == WM_SIZE) {
     if (!is_fullscreen_) {
       if (wparam == SIZE_MAXIMIZED) {
+        if (last_state_ == WindowState::kMinimized && IsVisible()) {
+          emit_event_("restore");
+        }
         emit_event_("maximize");
         last_state_ = WindowState::kMaximized;
       } else if (wparam == SIZE_MINIMIZED) {
@@ -358,7 +361,9 @@ std::optional<LRESULT> WindowController::HandleWindowMessage(
           emit_event_("unmaximize");
           last_state_ = WindowState::kNormal;
         } else if (last_state_ == WindowState::kMinimized) {
-          emit_event_("restore");
+          if (IsVisible()) {
+            emit_event_("restore");
+          }
           last_state_ = WindowState::kNormal;
         }
       }

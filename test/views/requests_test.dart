@@ -26,11 +26,12 @@ TrackerInfo _tracker({
   String host = 'example.com',
   List<String> chains = const ['Proxy'],
   int download = 0,
+  DateTime? start,
 }) {
   return TrackerInfo(
     id: id,
     download: download,
-    start: DateTime.utc(2026),
+    start: start ?? DateTime.utc(2026),
     metadata: Metadata(
       network: 'tcp',
       host: host,
@@ -184,6 +185,61 @@ void main() {
 
     expect(find.textContaining('gamma.test'), findsWidgets);
 
+    await teardownView(tester);
+  });
+
+  testWidgets('the recent feed labels each minute once in newest order', (
+    tester,
+  ) async {
+    final older = DateTime(2026, 3, 12, 10, 15, 59);
+    final newer = DateTime(2026, 3, 12, 10, 16, 1);
+    seedRequests([
+      _tracker(id: 'a', host: 'alpha.test', start: older),
+      _tracker(id: 'b', host: 'beta.test', start: newer),
+      _tracker(
+        id: 'c',
+        host: 'gamma.test',
+        start: newer.add(const Duration(seconds: 1)),
+      ),
+    ]);
+    await pumpRequests(tester);
+
+    double top(Finder finder) => tester.getTopLeft(finder).dy;
+    Finder destination(String host) => find.text('$host:443');
+    final olderMinute = find.text('03-12 10:15');
+    final newerMinute = find.text('03-12 10:16');
+    expect(olderMinute, findsOneWidget);
+    expect(newerMinute, findsOneWidget);
+    expect(top(newerMinute), lessThan(top(destination('gamma.test'))));
+    expect(top(destination('beta.test')), lessThan(top(olderMinute)));
+    expect(top(olderMinute), lessThan(top(destination('alpha.test'))));
+
+    await teardownView(tester);
+  });
+
+  testWidgets('a desktop pointer holds row positions until it leaves them', (
+    tester,
+  ) async {
+    seedRequests([_tracker(id: 'a', host: 'alpha.test')]);
+    await pumpRequests(tester);
+
+    final row = find.byType(TrackerInfoTableRow);
+    final position = tester.getCenter(row);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: position);
+    await tester.pump();
+
+    addRequest(_tracker(id: 'b', host: 'beta.test'));
+    addRequest(_tracker(id: 'c', host: 'gamma.test'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(row, findsOneWidget);
+    expect(tester.getCenter(row), position);
+
+    await mouse.moveTo(const Offset(5, 5));
+    await tester.pump();
+    expect(row, findsNWidgets(3));
+
+    await mouse.removePointer();
     await teardownView(tester);
   });
 
@@ -533,7 +589,7 @@ void main() {
     tester,
   ) async {
     seedRequests([
-      _tracker(id: 'a', host: 'alpha.test'),
+      _tracker(id: 'a', host: 'tokyo.test', chains: const ['Tokyo West']),
       _tracker(id: 'b', host: 'beta.test', chains: const ['Tokyo', 'Proxy']),
     ]);
 
@@ -542,7 +598,7 @@ void main() {
     await tester.tap(find.widgetWithText(TonalChip, 'Tokyo'));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('alpha.test'), findsNothing);
+    expect(find.textContaining('tokyo.test'), findsNothing);
     expect(find.textContaining('beta.test'), findsWidgets);
 
     await teardownView(tester);
@@ -557,7 +613,55 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Request details'), findsOneWidget);
+    expect(find.text('Timeline'), findsOneWidget);
+    await tester.tap(find.text('Basic info'));
+    await tester.pumpAndSettle();
     expect(find.byType(TrackerInfoDetailView), findsOneWidget);
+
+    await teardownView(tester);
+  });
+
+  testWidgets('the timeline uses linked DNS and the recorded closing time', (
+    tester,
+  ) async {
+    final start = DateTime(2026, 3, 12, 8, 15, 10);
+    final closed = start.add(const Duration(seconds: 5));
+    seedRequests([
+      _tracker(
+        id: 'a',
+        host: 'alpha.test',
+        start: start,
+      ).copyWith(dnsQueries: [7]),
+    ]);
+    container
+        .read(dnsQueriesProvider.notifier)
+        .addQuery(
+          DnsQuery(
+            id: 7,
+            domain: 'linked.test',
+            type: 'A',
+            time: start.subtract(const Duration(seconds: 1)),
+            answers: ['1.1.1.1'],
+          ),
+        );
+
+    await pumpRequests(tester);
+    await tester.tap(find.text('curl'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('linked.test'), findsOneWidget);
+    expect(find.text('DOMAIN(alpha.test)'), findsOneWidget);
+    expect(find.textContaining(start.showFull), findsWidgets);
+    expect(find.textContaining(closed.showFull), findsNothing);
+
+    addRequest(_tracker(id: 'b', host: 'beta.test', start: closed));
+    container.read(requestsProvider.notifier).value = container
+        .read(requestsProvider)
+        .close(['a'], closed);
+    await tester.pumpAndSettle();
+
+    expect(find.text('TCP alpha.test:443'), findsOneWidget);
+    expect(find.textContaining(closed.showFull), findsOneWidget);
 
     await teardownView(tester);
   });

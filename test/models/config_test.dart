@@ -28,6 +28,17 @@ void main() {
       FindProcessMode.off,
     );
   });
+  test(
+    'defaults to automatic Geo resource updates and retains a saved off value',
+    () {
+      expect(PatchClashConfig.fromJson({}).geoAutoUpdate, isTrue);
+      expect(
+        PatchClashConfig.fromJson({'geo-auto-update': false}).geoAutoUpdate,
+        isFalse,
+      );
+    },
+  );
+
   group('GeoResource JSON', () {
     test('exposes mihomo raw config keys', () {
       expect(GeoResource.MMDB.configKey, 'mmdb');
@@ -686,7 +697,7 @@ void main() {
         externalController: ExternalControllerStatus.open,
         secret: 'secret',
         unifiedDelay: false,
-        geoAutoUpdate: true,
+        geoAutoUpdate: false,
         geoUpdateInterval: 6,
         geoXUrl: {...defaultGeoXUrl, GeoResource.MMDB: 'https://mmdb.test'},
       );

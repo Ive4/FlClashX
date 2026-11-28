@@ -33,6 +33,8 @@ class _RunRequest {
   });
 }
 
+const _minRuntimeUpdateGap = Duration(milliseconds: 500);
+
 @Riverpod(keepAlive: true)
 class SetupAction extends _$SetupAction {
   CoreController get _core => ref.read(coreHandlerProvider);
@@ -44,6 +46,7 @@ class SetupAction extends _$SetupAction {
   Future<void>? _initialStatus;
   Future<void>? _initialRun;
   DateTime? _startTime;
+  DateTime? _runtimeUpdatedAt;
   var _resumeOnRestart = false;
   _SetupInputs? _appliedInputs;
   var _lastPushDuration = Duration.zero;
@@ -57,6 +60,7 @@ class SetupAction extends _$SetupAction {
   void build() {
     ref.onDispose(_stopRuntimeTicker);
     ref.listen(appVisibleProvider, (_, _) => _syncRuntimeTicker());
+    ref.listen(screensSeenProvider, (_, _) => _syncRuntimeTicker());
     ref.listen(
       appSettingProvider.select((state) => state.showTrayTitle),
       (_, _) => _syncRuntimeTicker(),
@@ -64,10 +68,11 @@ class SetupAction extends _$SetupAction {
   }
 
   bool get _isTrafficShown =>
-      ref.read(appVisibleProvider) ||
-      (system.isMacOS &&
-          !ref.read(safeModeProvider) &&
-          ref.read(appSettingProvider).showTrayTitle);
+      ref.read(screensSeenProvider) &&
+      (ref.read(appVisibleProvider) ||
+          (system.isMacOS &&
+              !ref.read(safeModeProvider) &&
+              ref.read(appSettingProvider).showTrayTitle));
 
   SetupParams get _setupParams {
     final selectedMap = ref.read(selectedMapProvider);
@@ -142,16 +147,38 @@ class SetupAction extends _$SetupAction {
   }
 
   void _refreshRunningState() {
-    _updateRunTime();
-    unawaited(ref.read(commonActionProvider.notifier).updateTraffic());
+    final startTime = _startTime;
+    unawaited(
+      ref.read(commonActionProvider.notifier).updateTraffic().whenComplete(() {
+        if (ref.mounted &&
+            identical(_startTime, startTime) &&
+            _isTrafficShown) {
+          _updateRunTime();
+        }
+      }),
+    );
   }
 
   void _updateRunTime() {
     final startTime = _startTime;
-    ref.read(runTimeProvider.notifier).value = startTime == null
-        ? null
-        : DateTime.now().millisecondsSinceEpoch -
-              startTime.millisecondsSinceEpoch;
+    final runtime = ref.read(runTimeProvider.notifier);
+    if (startTime == null) {
+      _runtimeUpdatedAt = null;
+      runtime.value = null;
+      return;
+    }
+    final now = DateTime.now();
+    final previousUpdate = _runtimeUpdatedAt;
+    if (previousUpdate != null &&
+        now.difference(previousUpdate) < _minRuntimeUpdateGap) {
+      return;
+    }
+    _runtimeUpdatedAt = now;
+    final elapsed = now.difference(startTime).inMilliseconds;
+    final next = (runtime.value ?? -1000) + 1000;
+    runtime.value = (next - elapsed).abs() <= 1000
+        ? next
+        : (elapsed / 1000).round() * 1000;
   }
 
   @protected

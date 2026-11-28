@@ -692,7 +692,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "ICMP 転送を無効化",
     ),
     "disableIcmpForwardingDesc": MessageLookupByLibrary.simpleMessage(
-      "ICMP 転送を無効にすると TUN が ping に直接応答するため、ping に実際の遅延が表示されなくなります。",
+      "ICMP 転送を無効にすると、ping に実際の遅延が表示されなくなります。",
     ),
     "disableKeepAlive": MessageLookupByLibrary.simpleMessage("TCP キープアライブを無効化"),
     "disableUDP": MessageLookupByLibrary.simpleMessage("UDPを無効化"),
@@ -781,7 +781,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "dnsHijacking": MessageLookupByLibrary.simpleMessage("DNSハイジャック"),
     "dnsMode": MessageLookupByLibrary.simpleMessage("DNSモード"),
     "dnsOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "ここで追加した項目は、すべての URL・ファイルプロファイルの DNS を上書きします。追加していない項目はプロファイル自身の設定のままです。カスタムプロファイルの DNS はその内容で設定します。",
+      "追加した項目は URL・ファイルプロファイルの DNS を上書きします。",
     ),
     "dnsQueries": MessageLookupByLibrary.simpleMessage("DNSクエリ"),
     "docked": MessageLookupByLibrary.simpleMessage("固定"),
@@ -844,7 +844,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "extendScript": MessageLookupByLibrary.simpleMessage("拡張スクリプト"),
     "externalController": MessageLookupByLibrary.simpleMessage("外部コントローラー"),
     "externalControllerDesc": MessageLookupByLibrary.simpleMessage(
-      "外部コントローラーを有効にすると、ポート 9090 でコアを制御できます。",
+      "外部コントローラーはポート 9090 で待ち受けます。",
     ),
     "externalControllerSecret": MessageLookupByLibrary.simpleMessage(
       "外部コントローラーのシークレット",
@@ -877,9 +877,6 @@ class MessageLookup extends MessageLookupByLibrary {
     "fontFamily": MessageLookupByLibrary.simpleMessage("フォント"),
     "fontSize": MessageLookupByLibrary.simpleMessage("サイズ"),
     "forceDnsMapping": MessageLookupByLibrary.simpleMessage("DNSマッピングを強制"),
-    "forceDnsMappingDesc": MessageLookupByLibrary.simpleMessage(
-      "DNS マッピングを強制すると、DNS マッピングでドメインを得た接続もスニッフィングします。",
-    ),
     "forceDomain": MessageLookupByLibrary.simpleMessage("強制するドメイン"),
     "forceDomainDesc": MessageLookupByLibrary.simpleMessage(
       "強制するドメインもスニッフィングします。ドメインを持つその他の接続は対象外です。",
@@ -890,7 +887,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "fr": MessageLookupByLibrary.simpleMessage("フランス語"),
     "general": MessageLookupByLibrary.simpleMessage("一般"),
     "generalOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "ここで追加した項目は、すべてのプロファイルの該当設定を上書きします。追加していない項目はプロファイル自身の設定のままで、プロファイルにない場合はコアの既定値を使います。",
+      "追加した項目はすべてのプロファイルの該当設定を上書きします。",
     ),
     "geoResources": MessageLookupByLibrary.simpleMessage("Geo"),
     "geoSkipped": m33,
@@ -964,7 +961,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "inbound": MessageLookupByLibrary.simpleMessage("インバウンド"),
     "includeInterface": MessageLookupByLibrary.simpleMessage("対象インターフェース"),
     "includeInterfaceDesc": MessageLookupByLibrary.simpleMessage(
-      "対象インターフェースから入る通信だけが TUN を通り、除外インターフェースは無効になります。",
+      "設定すると、除外インターフェースは無効になります。",
     ),
     "includeUid": MessageLookupByLibrary.simpleMessage("対象ユーザー ID"),
     "includeUidDesc": MessageLookupByLibrary.simpleMessage(
@@ -1339,7 +1336,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "このプロファイルにのみ適用されます。追加していない項目はデフォルト値を使用します。",
     ),
     "profileTunSettingsDesc": MessageLookupByLibrary.simpleMessage(
-      "このプロファイルにのみ適用され、ネットワーク設定の TUN 上書き項目より優先されます。",
+      "このプロファイルのみに適用され、ネットワーク設定の TUN 上書きより優先されます。",
     ),
     "profileUpdatedAt": m68,
     "profileUrlInvalidValidationDesc": MessageLookupByLibrary.simpleMessage(
@@ -1427,7 +1424,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "resources": MessageLookupByLibrary.simpleMessage("リソース"),
     "respectRules": MessageLookupByLibrary.simpleMessage("ルールに従う"),
     "respectRulesDesc": MessageLookupByLibrary.simpleMessage(
-      "ルールに従うを有効にすると DNS 接続がルールに従います。Proxy Server Nameserver の設定が必要です。",
+      "ルールに従うには Proxy Server Nameserver の設定が必要です。",
     ),
     "responseCode": MessageLookupByLibrary.simpleMessage("応答コード"),
     "restart": MessageLookupByLibrary.simpleMessage("再起動"),
@@ -1774,7 +1771,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "strategy": MessageLookupByLibrary.simpleMessage("戦略"),
     "strictRoute": MessageLookupByLibrary.simpleMessage("厳格なルーティング"),
     "strictRouteDesc": MessageLookupByLibrary.simpleMessage(
-      "厳格なルーティングは DNS などの通信が TUN を迂回するのを防ぎます。IPv6 がオフの場合、この端末の IPv6 通信は遮断されます。",
+      "IPv6 がオフの場合、厳格なルーティングはこの端末の IPv6 通信も遮断します。",
     ),
     "style": MessageLookupByLibrary.simpleMessage("スタイル"),
     "submit": MessageLookupByLibrary.simpleMessage("送信"),
@@ -1804,6 +1801,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "themeMode": MessageLookupByLibrary.simpleMessage("テーマモード"),
     "tight": MessageLookupByLibrary.simpleMessage("コンパクト"),
     "time": MessageLookupByLibrary.simpleMessage("時刻"),
+    "timeline": MessageLookupByLibrary.simpleMessage("タイムライン"),
     "timeout": MessageLookupByLibrary.simpleMessage("タイムアウト"),
     "tintedStyle": MessageLookupByLibrary.simpleMessage("ティント"),
     "tip": MessageLookupByLibrary.simpleMessage("ヒント"),
@@ -1828,7 +1826,7 @@ class MessageLookup extends MessageLookupByLibrary {
     ),
     "tunDesc": MessageLookupByLibrary.simpleMessage("TUN は管理者モードでのみ有効です。"),
     "tunOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "ここで追加した項目は、すべてのプロファイルの TUN 設定を上書きします。追加していない項目はプロファイル自身の設定のままです。カスタムプロファイル自身が追加した項目が優先されます。",
+      "追加した項目はすべてのプロファイルを上書きします。カスタムプロファイル自身の項目が優先されます。",
     ),
     "turnOff": MessageLookupByLibrary.simpleMessage("オフにする"),
     "turnOn": MessageLookupByLibrary.simpleMessage("オンにする"),
@@ -1932,7 +1930,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "whitelistMode": MessageLookupByLibrary.simpleMessage("ホワイトリストモード"),
     "writeToSystem": MessageLookupByLibrary.simpleMessage("システムに書き込む"),
     "writeToSystemDesc": MessageLookupByLibrary.simpleMessage(
-      "システムに書き込むを有効にするとシステムクロックも設定します。Android では無視されます。",
+      "システムに書き込むは Android では無効です。",
     ),
     "yearsAgo": m88,
     "yearsAgoShort": m89,

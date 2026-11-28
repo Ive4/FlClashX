@@ -181,6 +181,7 @@ class _DnsQueriesViewState extends ConsumerState<DnsQueriesView>
                       );
                     },
                     child: SuperListView.separated(
+                      addAutomaticKeepAlives: false,
                       reverse: true,
                       shrinkWrap: true,
                       physics: _physics,
@@ -227,7 +228,7 @@ void showDnsQueryDetail(BuildContext context, DnsQuery dnsQuery) {
     context,
     builder: (_) {
       return CommonScaffold(
-        body: DnsQueryDetailView(dnsQuery: dnsQuery),
+        body: CompactDetailText(child: DnsQueryDetailView(dnsQuery: dnsQuery)),
         title: context.appLocalizations.details('DNS'),
       );
     },
@@ -506,9 +507,9 @@ class _ErrorRow extends StatelessWidget {
       minVerticalPadding: 14,
       title: Text(
         error,
-        style: AppTextStyle.subheadline
-            .of(context)
-            .copyWith(color: context.colorScheme.error),
+        style: context.listTitleStyle.copyWith(
+          color: context.colorScheme.error,
+        ),
       ),
     );
   }

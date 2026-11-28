@@ -467,7 +467,11 @@ void main() {
           .update((state) => state.copyWith(showTrayTitle: true));
       await tester.pump(const Duration(seconds: 2));
 
-      expect(trafficUpdates(), system.isMacOS ? 3 : 0);
+      final visibleUpdates = trafficUpdates();
+      expect(visibleUpdates, system.isMacOS ? 3 : 0);
+      scoped.read(screensSeenProvider.notifier).value = false;
+      await tester.pump(const Duration(seconds: 3));
+      expect(trafficUpdates(), visibleUpdates);
 
       await setup.setRunning(false);
     });

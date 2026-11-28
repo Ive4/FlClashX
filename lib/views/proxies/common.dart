@@ -67,6 +67,19 @@ double? selectedRowOffset({
   return (index ~/ columns) * rowExtent;
 }
 
+ChildIndexGetter proxyIndexFinder(List<Proxy> proxies) {
+  Map<String, int>? indexes;
+  return (key) {
+    if (key is! ValueKey<String>) {
+      return null;
+    }
+    indexes ??= {
+      for (final (index, proxy) in proxies.indexed) proxy.name: index,
+    };
+    return indexes![key.value];
+  };
+}
+
 void animateScrollTo(ScrollController controller, double offset) {
   if (!controller.hasClients) {
     return;

@@ -1666,10 +1666,10 @@ class AppLocalizations {
     );
   }
 
-  /// `The external controller lets you control the core on port 9090.`
+  /// `The external controller listens on port 9090.`
   String get externalControllerDesc {
     return Intl.message(
-      'The external controller lets you control the core on port 9090.',
+      'The external controller listens on port 9090.',
       name: 'externalControllerDesc',
       desc: '',
       args: [],
@@ -2376,10 +2376,10 @@ class AppLocalizations {
     );
   }
 
-  /// `Write to system also sets the system clock; Android ignores it.`
+  /// `Write to system has no effect on Android.`
   String get writeToSystemDesc {
     return Intl.message(
-      'Write to system also sets the system clock; Android ignores it.',
+      'Write to system has no effect on Android.',
       name: 'writeToSystemDesc',
       desc: '',
       args: [],
@@ -2426,16 +2426,6 @@ class AppLocalizations {
     return Intl.message(
       'Force DNS mapping',
       name: 'forceDnsMapping',
-      desc: '',
-      args: [],
-    );
-  }
-
-  /// `Force DNS mapping also sniffs connections whose domain came from a DNS mapping.`
-  String get forceDnsMappingDesc {
-    return Intl.message(
-      'Force DNS mapping also sniffs connections whose domain came from a DNS mapping.',
-      name: 'forceDnsMappingDesc',
       desc: '',
       args: [],
     );
@@ -2551,10 +2541,10 @@ class AppLocalizations {
     );
   }
 
-  /// `Entries added here replace the DNS of every URL and file profile; anything not added keeps the profile's own setting. Custom profiles set their DNS in their content.`
+  /// `Added entries replace the DNS of URL and file profiles.`
   String get dnsOverrideDesc {
     return Intl.message(
-      'Entries added here replace the DNS of every URL and file profile; anything not added keeps the profile\'s own setting. Custom profiles set their DNS in their content.',
+      'Added entries replace the DNS of URL and file profiles.',
       name: 'dnsOverrideDesc',
       desc: '',
       args: [],
@@ -2656,10 +2646,10 @@ class AppLocalizations {
     );
   }
 
-  /// `Respect rules routes DNS connections by the rules and needs a Proxy Server Nameserver.`
+  /// `Respect rules needs a Proxy Server Nameserver.`
   String get respectRulesDesc {
     return Intl.message(
-      'Respect rules routes DNS connections by the rules and needs a Proxy Server Nameserver.',
+      'Respect rules needs a Proxy Server Nameserver.',
       name: 'respectRulesDesc',
       desc: '',
       args: [],
@@ -7329,10 +7319,10 @@ class AppLocalizations {
     );
   }
 
-  /// `Strict route keeps traffic such as DNS from bypassing TUN, and with IPv6 off it blocks this device's IPv6 connections.`
+  /// `With IPv6 off, strict route also blocks this device’s IPv6 connections.`
   String get strictRouteDesc {
     return Intl.message(
-      'Strict route keeps traffic such as DNS from bypassing TUN, and with IPv6 off it blocks this device\'s IPv6 connections.',
+      'With IPv6 off, strict route also blocks this device’s IPv6 connections.',
       name: 'strictRouteDesc',
       desc: '',
       args: [],
@@ -7424,10 +7414,10 @@ class AppLocalizations {
     );
   }
 
-  /// `With ICMP forwarding disabled, TUN answers ping itself, so ping no longer shows the real latency.`
+  /// `With ICMP forwarding disabled, ping no longer shows the real latency.`
   String get disableIcmpForwardingDesc {
     return Intl.message(
-      'With ICMP forwarding disabled, TUN answers ping itself, so ping no longer shows the real latency.',
+      'With ICMP forwarding disabled, ping no longer shows the real latency.',
       name: 'disableIcmpForwardingDesc',
       desc: '',
       args: [],
@@ -7464,10 +7454,10 @@ class AppLocalizations {
     );
   }
 
-  /// `Only traffic arriving on included interfaces goes through TUN, and excluded interfaces no longer apply.`
+  /// `Once set, excluded interfaces no longer apply.`
   String get includeInterfaceDesc {
     return Intl.message(
-      'Only traffic arriving on included interfaces goes through TUN, and excluded interfaces no longer apply.',
+      'Once set, excluded interfaces no longer apply.',
       name: 'includeInterfaceDesc',
       desc: '',
       args: [],
@@ -7579,30 +7569,30 @@ class AppLocalizations {
     );
   }
 
-  /// `Entries added here replace the TUN settings of every profile; anything not added keeps the profile's own setting. Entries a custom profile adds itself take precedence.`
+  /// `Added entries override every profile; a custom profile’s own entries win.`
   String get tunOverrideDesc {
     return Intl.message(
-      'Entries added here replace the TUN settings of every profile; anything not added keeps the profile\'s own setting. Entries a custom profile adds itself take precedence.',
+      'Added entries override every profile; a custom profile’s own entries win.',
       name: 'tunOverrideDesc',
       desc: '',
       args: [],
     );
   }
 
-  /// `Entries added here replace the setting of every profile; anything not added keeps the profile's own setting, or the core default when the profile has none.`
+  /// `Added entries replace every profile’s own setting.`
   String get generalOverrideDesc {
     return Intl.message(
-      'Entries added here replace the setting of every profile; anything not added keeps the profile\'s own setting, or the core default when the profile has none.',
+      'Added entries replace every profile’s own setting.',
       name: 'generalOverrideDesc',
       desc: '',
       args: [],
     );
   }
 
-  /// `Applies to this profile only and takes precedence over the TUN override entries in the network settings.`
+  /// `For this profile only; wins over the TUN overrides in network settings.`
   String get profileTunSettingsDesc {
     return Intl.message(
-      'Applies to this profile only and takes precedence over the TUN override entries in the network settings.',
+      'For this profile only; wins over the TUN overrides in network settings.',
       name: 'profileTunSettingsDesc',
       desc: '',
       args: [],
@@ -9291,6 +9281,11 @@ class AppLocalizations {
       desc: '',
       args: [],
     );
+  }
+
+  /// `Timeline`
+  String get timeline {
+    return Intl.message('Timeline', name: 'timeline', desc: '', args: []);
   }
 }
 

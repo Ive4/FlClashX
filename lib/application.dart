@@ -159,7 +159,7 @@ class ApplicationState extends ConsumerState<Application> {
           appSettingProvider.select((state) => state.locale),
         );
         final themeProps = ref.watch(themeSettingProvider);
-        return MaterialApp(
+        final materialApp = MaterialApp(
           debugShowCheckedModeBanner: false,
           navigatorKey: globalState.navigatorKey,
           onNavigationNotification: (_) => true,
@@ -194,6 +194,9 @@ class ApplicationState extends ConsumerState<Application> {
           themeAnimationStyle: AnimationStyle.noAnimation,
           home: KeyboardInsetHold(child: child!),
         );
+        return system.isWindows
+            ? HiddenWindowFocusGuard(shown: window!.shown, child: materialApp)
+            : materialApp;
       },
       child: const HomePage(),
     );

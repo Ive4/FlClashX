@@ -26,7 +26,6 @@ extension on SnifferOverrideKey {
   ConfigLabel? get description => switch (this) {
     SnifferOverrideKey.enable => (l) => l.snifferStatusDesc,
     SnifferOverrideKey.overrideDest => (l) => l.overrideDestinationDesc,
-    SnifferOverrideKey.forceDnsMapping => (l) => l.forceDnsMappingDesc,
     SnifferOverrideKey.parsePureIp => (l) => l.parsePureIpDesc,
     SnifferOverrideKey.forceDomain => (l) => l.forceDomainDesc,
     SnifferOverrideKey.skipDomain => (l) => l.skipDomainDesc,

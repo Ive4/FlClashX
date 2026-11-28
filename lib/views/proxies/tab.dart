@@ -226,7 +226,7 @@ class ProxiesTabViewState extends ConsumerState<ProxiesTabView>
   }
 }
 
-class ProxyGroupView extends ConsumerWidget {
+class ProxyGroupView extends ConsumerStatefulWidget {
   final Group group;
   final ScrollController controller;
   final int columns;
@@ -240,10 +240,19 @@ class ProxyGroupView extends ConsumerWidget {
     required this.cardType,
   });
 
-  PageStorageKey _getPageStorageKey(WidgetRef ref) {
+  @override
+  ConsumerState<ProxyGroupView> createState() => _ProxyGroupViewState();
+}
+
+class _ProxyGroupViewState extends ConsumerState<ProxyGroupView>
+    with RouteSettledMixin<ProxyGroupView> {
+  @override
+  void didSettleRoute() => setState(() {});
+
+  PageStorageKey _getPageStorageKey() {
     final profile = ref.read(currentProfileProvider);
     final key =
-        '${profile?.id}_${ScrollPositionCacheKey.proxiesTabList.name}_${group.name}';
+        '${profile?.id}_${ScrollPositionCacheKey.proxiesTabList.name}_${widget.group.name}';
     return ProxiesTabView.pageListStoreMap.updateCacheValue(
       key,
       () => PageStorageKey(key),
@@ -251,35 +260,39 @@ class ProxyGroupView extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
+    final group = widget.group;
     final proxies = group.all;
+    final controller = widget.controller;
+    final cardType = widget.cardType;
     return CommonScrollBar(
       controller: controller,
       thumbVisibility: true,
       child: GridView.builder(
-        key: _getPageStorageKey(ref),
+        key: _getPageStorageKey(),
         controller: controller,
+        scrollCacheExtent: arrivalScrollCacheExtent(routeSettled),
         padding: EdgeInsets.only(
           left: 16,
           right: 16,
           bottom: 16 + context.bottomInset,
         ),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: columns,
+          crossAxisCount: widget.columns,
           mainAxisSpacing: proxyGridSpacing,
           crossAxisSpacing: 8,
           mainAxisExtent: getItemHeight(cardType),
         ),
         itemCount: proxies.length,
         addAutomaticKeepAlives: false,
+        findChildIndexCallback: proxyIndexFinder(proxies),
         itemBuilder: (_, index) {
           final proxy = proxies[index];
-          return ProxyCard(
-            testUrl: group.testUrl,
-            groupType: group.type,
+          return ProxyGridCard(
+            key: ValueKey(proxy.name),
+            group: group,
             type: cardType,
             proxy: proxy,
-            groupName: group.name,
           );
         },
       ),

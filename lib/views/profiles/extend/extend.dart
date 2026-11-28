@@ -127,17 +127,25 @@ class _ExtendViewState extends ConsumerState<ExtendView> {
               child: Text(appLocalizations.applyNow),
             ),
         ],
-        body: ScrollConfiguration(
-          behavior: const ShowBarScrollBehavior(),
-          child: CustomScrollView(
-            slivers: [
-              SliverToBoxAdapter(
-                child: SizedBox(height: context.sectionsTopPadding),
+        body: NullStatusSwitcher(
+          isLoading: inputs == null,
+          child: ArrivalCacheExtentBuilder(
+            builder: (cacheExtent) => ScrollConfiguration(
+              behavior: const ShowBarScrollBehavior(),
+              child: CustomScrollView(
+                scrollCacheExtent: cacheExtent,
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: SizedBox(height: context.sectionsTopPadding),
+                  ),
+                  const _ModeSection(),
+                  const _Content(),
+                  SliverToBoxAdapter(
+                    child: SizedBox(height: context.bottomInset),
+                  ),
+                ],
               ),
-              const _ModeSection(),
-              const _Content(),
-              SliverToBoxAdapter(child: SizedBox(height: context.bottomInset)),
-            ],
+            ),
           ),
         ),
       ),

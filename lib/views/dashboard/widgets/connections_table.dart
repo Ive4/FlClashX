@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/method.dart';
@@ -18,6 +16,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'card.dart';
 import 'current_outbound.dart';
+import 'traffic_beat.dart';
 
 /// Enough to fill the tallest card several times over; the full feed is a
 /// tap away.
@@ -188,49 +187,18 @@ class ThrottledCount extends ConsumerStatefulWidget {
   ConsumerState<ThrottledCount> createState() => _ThrottledCountState();
 }
 
-class _ThrottledCountState extends ConsumerState<ThrottledCount> {
+class _ThrottledCountState extends ConsumerState<ThrottledCount>
+    with TrafficBeatMixin<ThrottledCount> {
   late var _count = ref.read(widget.provider);
-  late var _latest = _count;
-  Timer? _repaint;
-  var _active = true;
 
   @override
   void initState() {
     super.initState();
-    ref.listenManual(widget.provider, (_, next) {
-      _latest = next;
-      if (!_active) {
-        return;
-      }
-      _repaint ??= Timer(renderThrottleDuration, _showLatest);
+    ref.listenManual(widget.provider, (_, _) {
+      showOnTrafficBeat(
+        () => setState(() => _count = ref.read(widget.provider)),
+      );
     });
-  }
-
-  void _showLatest() {
-    _repaint = null;
-    setState(() => _count = _latest);
-  }
-
-  // A card can stay deactivated across timer ticks; a repaint there throws.
-  @override
-  void deactivate() {
-    _active = false;
-    _repaint?.cancel();
-    _repaint = null;
-    super.deactivate();
-  }
-
-  @override
-  void activate() {
-    super.activate();
-    _active = true;
-    _count = _latest;
-  }
-
-  @override
-  void dispose() {
-    _repaint?.cancel();
-    super.dispose();
   }
 
   @override
@@ -250,11 +218,11 @@ class _ConnectionsTableCardState extends ConsumerState<ConnectionsTableCard>
         WidgetsBindingObserver,
         ActivePollingMixin<ConnectionsTableCard>,
         RouteMotionHoldMixin<ConnectionsTableCard>,
-        ConnectionsPolling<ConnectionsTableCard> {
+        ConnectionsPolling<ConnectionsTableCard>,
+        TrafficBeatMixin<ConnectionsTableCard> {
   var _feed = DashboardFeed.connections;
   List<TrackerInfo> _requests = const [];
   List<DnsQuery> _queries = const [];
-  Timer? _snapshot;
 
   @override
   bool get pollsConnections => _feed == DashboardFeed.connections;
@@ -273,17 +241,12 @@ class _ConnectionsTableCardState extends ConsumerState<ConnectionsTableCard>
     );
   }
 
-  @override
-  void dispose() {
-    _snapshot?.cancel();
-    super.dispose();
-  }
-
   void _scheduleSnapshot(DashboardFeed feed) {
     if (feed != _feed) return;
-    _snapshot ??= Timer(renderThrottleDuration, () {
-      _snapshot = null;
-      if (mounted) updateWhenRouteSettled(() => setState(_takeSnapshot));
+    showOnTrafficBeat(() {
+      updateWhenRouteSettled(() {
+        if (feed == _feed) setState(_takeSnapshot);
+      });
     });
   }
 

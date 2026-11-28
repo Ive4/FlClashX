@@ -3,16 +3,19 @@ import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/method.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/features/features.dart';
+import 'package:fl_clash/models/connection_filter.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/dns_queries.dart';
 import 'package:fl_clash/widgets/widgets.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 part 'connections.dart';
+part 'requests_filters.dart';
 
 class RequestsView extends ConsumerStatefulWidget {
   final RequestFeed? initialFeed;
@@ -31,6 +34,7 @@ class RequestsView extends ConsumerStatefulWidget {
 class _RequestsViewState extends ConsumerState<RequestsView> {
   final _recent = TrackerInfoListController();
   final _live = TrackerInfoListController();
+  final _filters = ConnectionFilters();
   final _liveKey = GlobalKey<_LiveConnectionsState>();
   var _status = ConnectionStatus.all;
   var _showDns = false;
@@ -52,10 +56,59 @@ class _RequestsViewState extends ConsumerState<RequestsView> {
     }
   }
 
+  TrackerInfoListController get _visibleFeed =>
+      _feed == RequestFeed.recent ? _recent : _live;
+
+  void _toggleExit(String exit) {
+    _visibleFeed.releasePointerHold();
+    _filters.toggleExit(exit);
+  }
+
+  Widget _buildFilters(BuildContext context) {
+    final labels = context.appLocalizations;
+    return ListenableBuilder(
+      listenable: _filters,
+      builder: (context, _) => CommonPopupBox(
+        targetBuilder: (open) => AppBarActionButton(
+          data: IconButtonData(
+            glyph: AppGlyphs.filter,
+            tooltip: labels.filters,
+            isSelected: _filters.isNotEmpty,
+            onPressed: open,
+          ),
+        ),
+        popupBuilder: (_) => CommonPopupMenu(
+          items: [
+            for (final field in ConnectionFilterField.values)
+              CommonPopupMenuItem(
+                label: _filterLabel(context, field),
+                checked: _filters.selectedOf(field).isEmpty ? null : true,
+                onPressed: () => showInSheet<void>(
+                  context,
+                  builder: (_) => _RequestFilterChoices(
+                    field: field,
+                    requests: _visibleFeed.value.trackerInfos,
+                    filters: _filters,
+                  ),
+                ),
+              ),
+            if (_filters.isNotEmpty)
+              CommonPopupMenuItem(
+                label: labels.reset,
+                section: const CommonPopupMenuSection(),
+                onPressed: _filters.clear,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _recent.dispose();
     _live.dispose();
+    _filters.dispose();
     super.dispose();
   }
 
@@ -125,6 +178,7 @@ class _RequestsViewState extends ConsumerState<RequestsView> {
         _recent.updateKeywords(keywords);
         _live.updateKeywords(keywords);
       },
+      actions: [_buildFilters(context)],
       iconActions: [
         if (_feed == RequestFeed.live)
           IconButtonData(
@@ -137,11 +191,15 @@ class _RequestsViewState extends ConsumerState<RequestsView> {
         RequestFeed.recent => _RecentRequests(
           listController: _recent,
           status: _status,
+          filters: _filters,
+          onExitSelected: _toggleExit,
         ),
         RequestFeed.live => _LiveConnections(
           key: _liveKey,
           listController: _live,
           connectionsReader: widget.connectionsReader,
+          filters: _filters,
+          onExitSelected: _toggleExit,
         ),
       },
     );
@@ -149,10 +207,17 @@ class _RequestsViewState extends ConsumerState<RequestsView> {
 }
 
 class _RecentRequests extends ConsumerStatefulWidget {
-  const _RecentRequests({required this.listController, required this.status});
+  const _RecentRequests({
+    required this.listController,
+    required this.status,
+    required this.filters,
+    required this.onExitSelected,
+  });
 
   final TrackerInfoListController listController;
   final ConnectionStatus status;
+  final ConnectionFilters filters;
+  final ValueChanged<String> onExitSelected;
 
   @override
   ConsumerState<_RecentRequests> createState() => _RecentRequestsState();
@@ -215,6 +280,7 @@ class _RecentRequestsState extends ConsumerState<_RecentRequests>
   @override
   void dispose() {
     _throttler.cancel(FunctionTag.requests);
+    _listController.releasePointerHold(discard: true);
     _scrollController.dispose();
     super.dispose();
   }
@@ -233,19 +299,17 @@ class _RecentRequestsState extends ConsumerState<_RecentRequests>
   @override
   Widget build(BuildContext context) {
     final appLocalizations = context.appLocalizations;
-    return ValueListenableBuilder<TrackerInfosState>(
-      valueListenable: _listController,
-      builder: (context, state, _) {
-        final requests = switch (widget.status) {
-          ConnectionStatus.all => state.list,
-          final status => [
-            for (final request in state.list)
-              if (request.connectionStatus == status) request,
-          ],
-        };
+    return ListenableBuilder(
+      listenable: Listenable.merge([_listController, widget.filters]),
+      builder: (context, _) {
+        final state = _listController.value;
+        final requests = widget.filters.apply(
+          state.list,
+          status: widget.status,
+        );
         return NullStatusSwitcher(
           isEmpty: requests.isEmpty,
-          isSearching: state.isSearching,
+          isSearching: state.isSearching || widget.filters.isNotEmpty,
           nullStatus: NullStatus(
             label: appLocalizations.nullTip(appLocalizations.requests),
             illustration: NullStatusIllustration.requests,
@@ -255,15 +319,19 @@ class _RecentRequestsState extends ConsumerState<_RecentRequests>
             items: requests,
             keepSort: true,
             reverse: true,
-            columnsOf: (width) =>
-                trackerInfoColumns(context, width: width, isLive: false),
-            builder: (context, table, requests) => Align(
+            columnsOf: (width) => trackerInfoColumns(
+              context,
+              width: width,
+              isLive: false,
+              onExitSelected: widget.onExitSelected,
+            ),
+            builder: (context, table, ordered) => Align(
               alignment: Alignment.topCenter,
               child: FloatingScrollbar(
                 controller: _scrollController,
                 hintBuilder: (fraction) {
-                  final index = (fraction * (requests.length - 1)).round();
-                  return requests[index].start.showFull;
+                  final index = (fraction * (ordered.length - 1)).round();
+                  return ordered[index].start.showFull;
                 },
                 child: ScrollToEndBox(
                   controller: _scrollController,
@@ -276,19 +344,23 @@ class _RecentRequestsState extends ConsumerState<_RecentRequests>
                       ref.read(requestsProvider).list,
                     );
                   },
-                  child: TrackerInfoList(
-                    reverse: true,
-                    shrinkWrap: true,
-                    physics: _physics,
-                    controller: _scrollController,
-                    padding: EdgeInsets.only(
-                      top: context.contentTopPadding,
-                      bottom: 16 + context.bottomInset,
-                    ),
-                    trackerInfos: requests,
-                    table: table,
-                    detailTitle: appLocalizations.details(
-                      appLocalizations.request,
+                  child: _listController.holdRowsOnHover(
+                    TrackerInfoList(
+                      reverse: true,
+                      shrinkWrap: true,
+                      groupByMinute: identical(ordered, requests),
+                      physics: _physics,
+                      controller: _scrollController,
+                      padding: EdgeInsets.only(
+                        top: context.contentTopPadding,
+                        bottom: 16 + context.bottomInset,
+                      ),
+                      trackerInfos: ordered,
+                      table: table,
+                      onExitSelected: widget.onExitSelected,
+                      detailTitle: appLocalizations.details(
+                        appLocalizations.request,
+                      ),
                     ),
                   ),
                 ),

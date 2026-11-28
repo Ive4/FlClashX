@@ -793,7 +793,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "Disable ICMP forwarding",
     ),
     "disableIcmpForwardingDesc": MessageLookupByLibrary.simpleMessage(
-      "With ICMP forwarding disabled, TUN answers ping itself, so ping no longer shows the real latency.",
+      "With ICMP forwarding disabled, ping no longer shows the real latency.",
     ),
     "disableKeepAlive": MessageLookupByLibrary.simpleMessage(
       "Disable TCP keep-alive",
@@ -902,7 +902,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "dnsHijacking": MessageLookupByLibrary.simpleMessage("DNS hijacking"),
     "dnsMode": MessageLookupByLibrary.simpleMessage("DNS mode"),
     "dnsOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "Entries added here replace the DNS of every URL and file profile; anything not added keeps the profile\'s own setting. Custom profiles set their DNS in their content.",
+      "Added entries replace the DNS of URL and file profiles.",
     ),
     "dnsQueries": MessageLookupByLibrary.simpleMessage("DNS queries"),
     "docked": MessageLookupByLibrary.simpleMessage("Docked"),
@@ -979,7 +979,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "External controller",
     ),
     "externalControllerDesc": MessageLookupByLibrary.simpleMessage(
-      "The external controller lets you control the core on port 9090.",
+      "The external controller listens on port 9090.",
     ),
     "externalControllerSecret": MessageLookupByLibrary.simpleMessage(
       "External controller secret",
@@ -1018,9 +1018,6 @@ class MessageLookup extends MessageLookupByLibrary {
     "forceDnsMapping": MessageLookupByLibrary.simpleMessage(
       "Force DNS mapping",
     ),
-    "forceDnsMappingDesc": MessageLookupByLibrary.simpleMessage(
-      "Force DNS mapping also sniffs connections whose domain came from a DNS mapping.",
-    ),
     "forceDomain": MessageLookupByLibrary.simpleMessage("Force domains"),
     "forceDomainDesc": MessageLookupByLibrary.simpleMessage(
       "Force domains are sniffed too; other connections that already have a domain are left alone.",
@@ -1031,7 +1028,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "fr": MessageLookupByLibrary.simpleMessage("French"),
     "general": MessageLookupByLibrary.simpleMessage("General"),
     "generalOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "Entries added here replace the setting of every profile; anything not added keeps the profile\'s own setting, or the core default when the profile has none.",
+      "Added entries replace every profile’s own setting.",
     ),
     "geoResources": MessageLookupByLibrary.simpleMessage("Geo"),
     "geoSkipped": m33,
@@ -1117,7 +1114,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "Included interfaces",
     ),
     "includeInterfaceDesc": MessageLookupByLibrary.simpleMessage(
-      "Only traffic arriving on included interfaces goes through TUN, and excluded interfaces no longer apply.",
+      "Once set, excluded interfaces no longer apply.",
     ),
     "includeUid": MessageLookupByLibrary.simpleMessage("Included user IDs"),
     "includeUidDesc": MessageLookupByLibrary.simpleMessage(
@@ -1545,7 +1542,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "Applies to this profile only; anything not added uses its default.",
     ),
     "profileTunSettingsDesc": MessageLookupByLibrary.simpleMessage(
-      "Applies to this profile only and takes precedence over the TUN override entries in the network settings.",
+      "For this profile only; wins over the TUN overrides in network settings.",
     ),
     "profileUpdatedAt": m68,
     "profileUrlInvalidValidationDesc": MessageLookupByLibrary.simpleMessage(
@@ -1649,7 +1646,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "resources": MessageLookupByLibrary.simpleMessage("Resources"),
     "respectRules": MessageLookupByLibrary.simpleMessage("Respect rules"),
     "respectRulesDesc": MessageLookupByLibrary.simpleMessage(
-      "Respect rules routes DNS connections by the rules and needs a Proxy Server Nameserver.",
+      "Respect rules needs a Proxy Server Nameserver.",
     ),
     "responseCode": MessageLookupByLibrary.simpleMessage("Response code"),
     "restart": MessageLookupByLibrary.simpleMessage("Restart"),
@@ -2048,7 +2045,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "strategy": MessageLookupByLibrary.simpleMessage("Strategy"),
     "strictRoute": MessageLookupByLibrary.simpleMessage("Strict route"),
     "strictRouteDesc": MessageLookupByLibrary.simpleMessage(
-      "Strict route keeps traffic such as DNS from bypassing TUN, and with IPv6 off it blocks this device\'s IPv6 connections.",
+      "With IPv6 off, strict route also blocks this device’s IPv6 connections.",
     ),
     "style": MessageLookupByLibrary.simpleMessage("Style"),
     "submit": MessageLookupByLibrary.simpleMessage("Submit"),
@@ -2084,6 +2081,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "themeMode": MessageLookupByLibrary.simpleMessage("Theme mode"),
     "tight": MessageLookupByLibrary.simpleMessage("Tight"),
     "time": MessageLookupByLibrary.simpleMessage("Time"),
+    "timeline": MessageLookupByLibrary.simpleMessage("Timeline"),
     "timeout": MessageLookupByLibrary.simpleMessage("Timeout"),
     "tintedStyle": MessageLookupByLibrary.simpleMessage("Tinted"),
     "tip": MessageLookupByLibrary.simpleMessage("Tip"),
@@ -2110,7 +2108,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "TUN works only in administrator mode.",
     ),
     "tunOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "Entries added here replace the TUN settings of every profile; anything not added keeps the profile\'s own setting. Entries a custom profile adds itself take precedence.",
+      "Added entries override every profile; a custom profile’s own entries win.",
     ),
     "turnOff": MessageLookupByLibrary.simpleMessage("Turn off"),
     "turnOn": MessageLookupByLibrary.simpleMessage("Turn on"),
@@ -2222,7 +2220,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "whitelistMode": MessageLookupByLibrary.simpleMessage("Whitelist mode"),
     "writeToSystem": MessageLookupByLibrary.simpleMessage("Write to system"),
     "writeToSystemDesc": MessageLookupByLibrary.simpleMessage(
-      "Write to system also sets the system clock; Android ignores it.",
+      "Write to system has no effect on Android.",
     ),
     "yearsAgo": m88,
     "yearsAgoShort": m89,

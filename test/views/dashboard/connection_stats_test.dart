@@ -122,6 +122,27 @@ void main() {
     await teardownCard(tester);
   });
 
+  testWidgets('running Core counts repaint together with the next sample', (
+    tester,
+  ) async {
+    container.read(runTimeProvider.notifier).value = 1000;
+    await pumpCard(tester);
+
+    container.read(requestCountProvider.notifier).value = 100;
+    container.read(requestCountProvider.notifier).value = 110;
+    container.read(dnsQueryCountProvider.notifier).value = 20;
+    await tester.pump(const Duration(milliseconds: 310));
+    expect(find.text('110'), findsNothing);
+    expect(find.text('20'), findsNothing);
+
+    container.read(trafficsProvider.notifier).addTraffic(const Traffic());
+    await tester.pump();
+    expect(find.text('110'), findsOneWidget);
+    expect(find.text('20'), findsOneWidget);
+
+    await teardownCard(tester);
+  });
+
   testWidgets('a count too long for a third of a phone is shortened in any '
       'locale', (tester) async {
     when(() => core.getConnectionCount()).thenAnswer((_) async => 99999);

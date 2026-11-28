@@ -10,6 +10,7 @@ class DecorationListItem extends StatefulWidget {
   final EdgeInsetsGeometry? contentPadding;
   final VoidCallback? onPressed;
   final double? minVerticalPadding;
+  final double? minTileHeight;
   final bool invalid;
 
   const DecorationListItem({
@@ -23,6 +24,7 @@ class DecorationListItem extends StatefulWidget {
     this.onPressed,
     this.horizontalTitleGap,
     this.minVerticalPadding,
+    this.minTileHeight,
     this.invalid = false,
   });
 
@@ -86,7 +88,7 @@ class _DecorationListItemState extends State<DecorationListItem> {
               subtitleTextStyle: context.listSubtitleStyle,
               minVerticalPadding:
                   widget.minVerticalPadding ?? listRowVerticalPadding,
-              minTileHeight: listRowMinHeight,
+              minTileHeight: widget.minTileHeight ?? listRowMinHeight,
               horizontalTitleGap: widget.horizontalTitleGap,
               trailing: sortable == null
                   ? widget.trailing

@@ -40,6 +40,53 @@ bool _isAddableToLocal(Proxy proxy, {required bool isCustomProfile}) {
       GroupTypeExtension.getGroupType(proxy.type) == null;
 }
 
+/// Keeps the card's widget while a group refresh or sort only moves it.
+class ProxyGridCard extends StatefulWidget {
+  const ProxyGridCard({
+    super.key,
+    required this.proxy,
+    required this.group,
+    required this.type,
+  });
+
+  final Proxy proxy;
+  final Group group;
+  final ProxyCardType type;
+
+  (Proxy, String, GroupType, String?, ProxyCardType) get _inputs =>
+      (proxy, group.name, group.type, group.testUrl, type);
+
+  @override
+  State<ProxyGridCard> createState() => _ProxyGridCardState();
+}
+
+class _ProxyGridCardState extends State<ProxyGridCard> {
+  late var _card = _buildCard();
+
+  ProxyCard _buildCard() {
+    final group = widget.group;
+    return ProxyCard(
+      key: ValueKey('${group.name}.${widget.proxy.name}'),
+      groupName: group.name,
+      testUrl: group.testUrl,
+      proxy: widget.proxy,
+      groupType: group.type,
+      type: widget.type,
+    );
+  }
+
+  @override
+  void didUpdateWidget(ProxyGridCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget._inputs != oldWidget._inputs) {
+      _card = _buildCard();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _card;
+}
+
 class ProxyCard extends ConsumerWidget {
   final String groupName;
   final Proxy proxy;

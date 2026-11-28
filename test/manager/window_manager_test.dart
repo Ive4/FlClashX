@@ -172,6 +172,35 @@ void main() {
     expect(find.byType(SizedBox), findsOneWidget);
   });
 
+  testWidgets('an early dark-screen event and a wake update visibility', (
+    tester,
+  ) async {
+    Future<void> emit(String name) => TestDefaultBinaryMessengerBinding
+        .instance
+        .defaultBinaryMessenger
+        .handlePlatformMessage(
+          _windowChannel.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('onEvent', {'name': name}),
+          ),
+          (_) {},
+        );
+
+    expect(desktopWindow.screensSeen.value, isTrue);
+    try {
+      await emit('screens-unseen');
+      await pumpWindowManager(tester);
+
+      expect(container.read(screensSeenProvider), isFalse);
+      expect(container.read(appVisibleProvider), isFalse);
+    } finally {
+      await emit('screens-seen');
+    }
+
+    expect(container.read(screensSeenProvider), isTrue);
+    expect(container.read(appVisibleProvider), isTrue);
+  });
+
   testWidgets('a close request is delegated to the system action', (
     tester,
   ) async {
@@ -418,6 +447,70 @@ void main() {
       container.read(windowSettingProvider),
       const WindowProps(width: 1200, height: 900, left: 80, top: 64),
     );
+  });
+
+  group('HiddenWindowFocusGuard', () {
+    late ValueNotifier<bool> shown;
+    late FocusNode first;
+    late FocusNode second;
+
+    setUp(() {
+      shown = ValueNotifier(true);
+      first = FocusNode();
+      second = FocusNode();
+    });
+
+    tearDown(() {
+      first.dispose();
+      second.dispose();
+      shown.dispose();
+    });
+
+    Future<void> pumpGuard(WidgetTester tester) => tester.pumpWidget(
+      HiddenWindowFocusGuard(
+        shown: shown,
+        child: Column(
+          children: [
+            Focus(focusNode: first, child: const SizedBox()),
+            Focus(focusNode: second, child: const SizedBox()),
+          ],
+        ),
+      ),
+    );
+
+    testWidgets('hide blocks focus immediately and cancels a queued request', (
+      tester,
+    ) async {
+      await pumpGuard(tester);
+
+      first.requestFocus();
+      shown.value = false;
+      expect(second.canRequestFocus, isFalse);
+      second.requestFocus();
+      await tester.pump();
+
+      expect(first.hasFocus, isFalse);
+      expect(second.hasFocus, isFalse);
+    });
+
+    testWidgets('restores focus after the engine has already suspended it', (
+      tester,
+    ) async {
+      await pumpGuard(tester);
+      second.requestFocus();
+      await tester.pump();
+      expect(second.hasFocus, isTrue);
+
+      FocusManager.instance.rootScope.requestScopeFocus();
+      await tester.pump();
+      shown.value = false;
+      await tester.pump();
+      expect(second.hasFocus, isFalse);
+
+      shown.value = true;
+      await tester.pump();
+      expect(second.hasFocus, isTrue);
+    });
   });
 
   group('WindowHeaderContainer', () {

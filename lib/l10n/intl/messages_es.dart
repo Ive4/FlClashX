@@ -845,7 +845,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "Desactivar reenvío ICMP",
     ),
     "disableIcmpForwardingDesc": MessageLookupByLibrary.simpleMessage(
-      "Con el reenvío ICMP desactivado, TUN responde él mismo al ping, por lo que ping ya no muestra la latencia real.",
+      "Con el reenvío ICMP desactivado, ping ya no muestra la latencia real.",
     ),
     "disableKeepAlive": MessageLookupByLibrary.simpleMessage(
       "Desactivar keep-alive TCP",
@@ -954,7 +954,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "dnsHijacking": MessageLookupByLibrary.simpleMessage("Secuestro de DNS"),
     "dnsMode": MessageLookupByLibrary.simpleMessage("Modo DNS"),
     "dnsOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "Las entradas añadidas aquí sustituyen el DNS de todos los perfiles de URL y de archivo; lo que no añadas conserva el ajuste del propio perfil. Los perfiles personalizados definen su DNS en su contenido.",
+      "Las entradas añadidas sustituyen el DNS de los perfiles de URL y de archivo.",
     ),
     "dnsQueries": MessageLookupByLibrary.simpleMessage("Consultas DNS"),
     "docked": MessageLookupByLibrary.simpleMessage("Fija"),
@@ -1045,7 +1045,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "Controlador externo",
     ),
     "externalControllerDesc": MessageLookupByLibrary.simpleMessage(
-      "El controlador externo permite controlar el núcleo en el puerto 9090.",
+      "El controlador externo escucha en el puerto 9090.",
     ),
     "externalControllerSecret": MessageLookupByLibrary.simpleMessage(
       "Clave del controlador externo",
@@ -1084,9 +1084,6 @@ class MessageLookup extends MessageLookupByLibrary {
     "fontFamily": MessageLookupByLibrary.simpleMessage("Familia de fuente"),
     "fontSize": MessageLookupByLibrary.simpleMessage("Tamaño"),
     "forceDnsMapping": MessageLookupByLibrary.simpleMessage("Forzar mapeo DNS"),
-    "forceDnsMappingDesc": MessageLookupByLibrary.simpleMessage(
-      "Forzar mapeo DNS también analiza las conexiones cuyo dominio provino de un mapeo DNS.",
-    ),
     "forceDomain": MessageLookupByLibrary.simpleMessage("Forzar dominios"),
     "forceDomainDesc": MessageLookupByLibrary.simpleMessage(
       "Los dominios forzados también se analizan; las demás conexiones que ya tienen dominio se dejan como están.",
@@ -1097,7 +1094,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "fr": MessageLookupByLibrary.simpleMessage("Francés"),
     "general": MessageLookupByLibrary.simpleMessage("General"),
     "generalOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "Las entradas añadidas aquí sustituyen el ajuste correspondiente de todos los perfiles; lo que no añadas conserva el ajuste del propio perfil, o el valor predeterminado del núcleo si el perfil no lo define.",
+      "Las entradas añadidas sustituyen el ajuste de cada perfil.",
     ),
     "geoResources": MessageLookupByLibrary.simpleMessage("Geo"),
     "geoSkipped": m33,
@@ -1189,7 +1186,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "Interfaces incluidas",
     ),
     "includeInterfaceDesc": MessageLookupByLibrary.simpleMessage(
-      "Solo el tráfico que llega por las interfaces incluidas pasa por TUN, y las interfaces excluidas dejan de aplicarse.",
+      "Una vez definido, las interfaces excluidas dejan de aplicarse.",
     ),
     "includeUid": MessageLookupByLibrary.simpleMessage(
       "ID de usuario incluidos",
@@ -1657,7 +1654,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "Se aplica solo a este perfil; lo que no añadas usa su valor predeterminado.",
     ),
     "profileTunSettingsDesc": MessageLookupByLibrary.simpleMessage(
-      "Se aplica solo a este perfil y tiene prioridad sobre las entradas de sobrescritura de TUN de los ajustes de red.",
+      "Solo para este perfil; tiene prioridad sobre las sobrescrituras de TUN de los ajustes de red.",
     ),
     "profileUpdatedAt": m68,
     "profileUrlInvalidValidationDesc": MessageLookupByLibrary.simpleMessage(
@@ -1769,7 +1766,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "resources": MessageLookupByLibrary.simpleMessage("Recursos"),
     "respectRules": MessageLookupByLibrary.simpleMessage("Respetar reglas"),
     "respectRulesDesc": MessageLookupByLibrary.simpleMessage(
-      "Respetar reglas enruta las conexiones DNS según las reglas y requiere un Proxy Server Nameserver.",
+      "Respetar reglas requiere un Proxy Server Nameserver.",
     ),
     "responseCode": MessageLookupByLibrary.simpleMessage("Código de respuesta"),
     "restart": MessageLookupByLibrary.simpleMessage("Reiniciar"),
@@ -2200,7 +2197,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "strategy": MessageLookupByLibrary.simpleMessage("Estrategia"),
     "strictRoute": MessageLookupByLibrary.simpleMessage("Ruta estricta"),
     "strictRouteDesc": MessageLookupByLibrary.simpleMessage(
-      "La ruta estricta evita que el tráfico, como el DNS, eluda TUN y, con IPv6 desactivado, bloquea las conexiones IPv6 de este dispositivo.",
+      "Con IPv6 desactivado, la ruta estricta también bloquea las conexiones IPv6 de este dispositivo.",
     ),
     "style": MessageLookupByLibrary.simpleMessage("Estilo"),
     "submit": MessageLookupByLibrary.simpleMessage("Enviar"),
@@ -2240,6 +2237,7 @@ class MessageLookup extends MessageLookupByLibrary {
     "themeMode": MessageLookupByLibrary.simpleMessage("Modo del tema"),
     "tight": MessageLookupByLibrary.simpleMessage("Ajustado"),
     "time": MessageLookupByLibrary.simpleMessage("Hora"),
+    "timeline": MessageLookupByLibrary.simpleMessage("Cronología"),
     "timeout": MessageLookupByLibrary.simpleMessage("Tiempo agotado"),
     "tintedStyle": MessageLookupByLibrary.simpleMessage("Tintado"),
     "tip": MessageLookupByLibrary.simpleMessage("Consejo"),
@@ -2266,7 +2264,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "TUN solo funciona en modo administrador.",
     ),
     "tunOverrideDesc": MessageLookupByLibrary.simpleMessage(
-      "Las entradas añadidas aquí sustituyen los ajustes de TUN de todos los perfiles; lo que no añadas conserva el ajuste del propio perfil. Las entradas que añade un perfil personalizado tienen prioridad.",
+      "Las entradas añadidas sustituyen las de todos los perfiles; las de un perfil personalizado tienen prioridad.",
     ),
     "turnOff": MessageLookupByLibrary.simpleMessage("Desactivar"),
     "turnOn": MessageLookupByLibrary.simpleMessage("Activar"),
@@ -2388,7 +2386,7 @@ class MessageLookup extends MessageLookupByLibrary {
       "Escribir en el sistema",
     ),
     "writeToSystemDesc": MessageLookupByLibrary.simpleMessage(
-      "Escribir en el sistema también ajusta el reloj del sistema; Android lo ignora.",
+      "Escribir en el sistema no tiene efecto en Android.",
     ),
     "yearsAgo": m88,
     "yearsAgoShort": m89,
