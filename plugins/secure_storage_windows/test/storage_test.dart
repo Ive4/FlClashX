@@ -16,8 +16,10 @@ class _Paths extends PathProviderPlatform {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('DPAPI persists encrypted records without calling the legacy plugin', () async {
-    final directory = await Directory.systemTemp.createTemp('flclash-dpapi-test-');
+  test('DPAPI persists encrypted records without calling the legacy plugin',
+      () async {
+    final directory =
+        await Directory.systemTemp.createTemp('flclash-dpapi-test-');
     final original = PathProviderPlatform.instance;
     PathProviderPlatform.instance = _Paths(directory.path);
     addTearDown(() async {
@@ -27,10 +29,13 @@ void main() {
     final storage = FlutterSecureStorageWindows();
     const options = {'useBackwardCompatibility': 'true'};
     const value = 'synthetic-test-token-do-not-use';
-    expect(await storage.containsKey(key: 'session', options: options), isFalse);
+    expect(
+        await storage.containsKey(key: 'session', options: options), isFalse);
     await storage.write(key: 'session', value: value, options: options);
-    final encrypted = await File('${directory.path}/flutter_secure_storage.dat').readAsBytes();
-    expect(utf8.decode(encrypted, allowMalformed: true), isNot(contains(value)));
+    final encrypted = await File('${directory.path}/flutter_secure_storage.dat')
+        .readAsBytes();
+    expect(
+        utf8.decode(encrypted, allowMalformed: true), isNot(contains(value)));
     final reopened = FlutterSecureStorageWindows();
     expect(await reopened.read(key: 'session', options: options), value);
     await reopened.delete(key: 'session', options: options);

@@ -96,6 +96,7 @@ Future<void> writeCompressedBackupArchive(BackupArchiveRequest request) async {
     }
     archive.addFile(ArchiveFile(name, bytes.length, bytes));
   }
+
   Future<void> addFile(String name, String path) async {
     final file = File(path);
     if (await file.length() + size > backupMaxExpandedBytes - 4096) {
@@ -103,6 +104,7 @@ Future<void> writeCompressedBackupArchive(BackupArchiveRequest request) async {
     }
     add(name, await file.readAsBytes());
   }
+
   add(configJsonName, utf8.encode(jsonEncode(request.configMap)));
   await addFile(backupDatabaseName, request.databaseSnapshotPath);
   for (final entry in request.entries) {
@@ -132,10 +134,12 @@ Future<void> mergeBackupArchives(MergeBackupRequest request) async {
   final localDir = join(request.workDir, 'merge-local');
   final remoteDir = join(request.workDir, 'merge-remote');
   final local = await readBackupArchive(
-    archivePath: request.localPath, stagingDirPath: localDir,
+    archivePath: request.localPath,
+    stagingDirPath: localDir,
   );
   final remote = await readBackupArchive(
-    archivePath: request.remotePath, stagingDirPath: remoteDir,
+    archivePath: request.remotePath,
+    stagingDirPath: remoteDir,
   );
   final mergedDir = join(request.workDir, 'merge-result');
   await Directory(mergedDir).create(recursive: true);
@@ -145,9 +149,14 @@ Future<void> mergeBackupArchives(MergeBackupRequest request) async {
   try {
     for (final data in [remote, local]) {
       await merged.restore(
-        data.profiles, data.scripts, data.rules, data.disabledRules,
-        data.proxyGroups, clashProviders: data.clashProviders,
-        customProxies: data.customProxies, proxyDialers: data.proxyDialers,
+        data.profiles,
+        data.scripts,
+        data.rules,
+        data.disabledRules,
+        data.proxyGroups,
+        clashProviders: data.clashProviders,
+        customProxies: data.customProxies,
+        proxyDialers: data.proxyDialers,
       );
     }
     entries = BackupEntries.of(
@@ -161,9 +170,12 @@ Future<void> mergeBackupArchives(MergeBackupRequest request) async {
   }
   final localEntries = BackupEntries.ofData(local).toSet();
   for (final entry in entries) {
-    final source = File(BackupEntries.resolve(
-      localEntries.contains(entry) ? localDir : remoteDir, entry,
-    ));
+    final source = File(
+      BackupEntries.resolve(
+        localEntries.contains(entry) ? localDir : remoteDir,
+        entry,
+      ),
+    );
     if (!await source.exists()) continue;
     final target = File(BackupEntries.resolve(mergedDir, entry));
     await target.parent.create(recursive: true);
