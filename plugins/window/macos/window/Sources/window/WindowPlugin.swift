@@ -117,7 +117,11 @@ public class WindowPlugin: NSObject, FlutterPlugin {
         let distributed = DistributedNotificationCenter.default()
         for name in [Self.screenLocked, Self.screenUnlocked] {
             distributed.addObserver(
-                self, selector: #selector(screenVisibilityChanged), name: name, object: nil
+                self,
+                selector: #selector(screenVisibilityChanged),
+                name: name,
+                object: nil,
+                suspensionBehavior: .deliverImmediately
             )
         }
     }
