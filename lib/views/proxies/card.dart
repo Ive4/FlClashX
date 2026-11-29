@@ -105,12 +105,12 @@ class ProxyCard extends ConsumerWidget {
 
   Measure get measure => globalState.measure;
 
-  Widget _buildProxyNameText(BuildContext context) {
+  Widget _buildProxyNameText(BuildContext context, String label) {
     if (type == ProxyCardType.compact) {
       return SizedBox(
         height: measure.textHeight(AppTextStyle.subheadline) * 1,
         child: EmojiText(
-          proxy.name,
+          label,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: AppTextStyle.subheadline.of(context),
@@ -120,7 +120,7 @@ class ProxyCard extends ConsumerWidget {
       return SizedBox(
         height: measure.textHeight(AppTextStyle.subheadline) * 2,
         child: EmojiText(
-          proxy.name,
+          label,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: AppTextStyle.subheadline.of(context),
@@ -184,7 +184,13 @@ class ProxyCard extends ConsumerWidget {
       testUrl: testUrl,
       alignment: isLoose ? Alignment.centerLeft : Alignment.centerRight,
     );
-    final proxyNameText = _buildProxyNameText(context);
+    final proxyNameText = _buildProxyNameText(
+      context,
+      profileOutboundLabel(
+        proxy.name,
+        ref.watch(outboundProfileLabelsProvider),
+      ),
+    );
     final typeStyle = AppTextStyle.footnote
         .of(context)
         .copyWith(

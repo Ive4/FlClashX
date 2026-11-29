@@ -193,7 +193,11 @@ class ProxiesTabViewState extends ConsumerState<ProxiesTabView>
                       top: context.contentTopPadding - context.appBarInset,
                       bottom: 16,
                     ),
-                    child: GroupTabs(controller: controller, groups: groups),
+                    child: GroupTabs(
+                      controller: controller,
+                      groups: groups,
+                      profileLabels: ref.watch(outboundProfileLabelsProvider),
+                    ),
                   ),
                   Expanded(
                     child: WidthBuilder(

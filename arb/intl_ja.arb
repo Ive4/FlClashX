@@ -1,5 +1,9 @@
 {
   "applicationProxyFeature": "アプリ別プロキシ",
+  "applicationProxyGroups": "アプリのプロキシグループ",
+  "applicationProxyNodeNameContains": "ノード名に含まれる文字列",
+  "applicationProxyGroupUnavailable": "プロキシグループを利用できません",
+  "applicationProxyNoMatchingNodes": "一致するノードがありません",
   "applicationProxyFeatureDesc": "アプリごとにプロキシポリシーを設定します。オフにしても保存済みのポリシーは保持されます。",
   "applicationProxyDisabled": "まず「ツール」でアプリ別プロキシを有効にしてください。",
   "applicationProxyMode": "プロキシモード",

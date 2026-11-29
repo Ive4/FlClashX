@@ -208,6 +208,22 @@ class CoreController {
     );
   }
 
+  Future<Map<String, String>> getApplicationRouteStatus(
+    String groupName,
+  ) async {
+    final data = await _interface.getProxies();
+    final group = data.proxies[groupName];
+    if (group is! Map || group['sources'] is! List) return const {};
+    return {
+      for (final source in (group['sources'] as List).whereType<Map>())
+        if (source case {
+          'group': final String group,
+          'reason': final String reason,
+        })
+          group: reason,
+    };
+  }
+
   Future<ChangeProxyResult> changeProxy(ChangeProxyParams changeProxyParams) {
     return _interface.changeProxy(changeProxyParams);
   }

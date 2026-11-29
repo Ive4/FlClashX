@@ -1,5 +1,9 @@
 {
   "applicationProxyFeature": "Application proxy",
+  "applicationProxyGroups": "App proxy groups",
+  "applicationProxyNodeNameContains": "Node name contains",
+  "applicationProxyGroupUnavailable": "Proxy group unavailable",
+  "applicationProxyNoMatchingNodes": "No matching nodes",
   "applicationProxyFeatureDesc": "Set proxy policies per app. Turning this off keeps saved app policies.",
   "applicationProxyDisabled": "Enable application proxy in Tools first.",
   "applicationProxyMode": "Proxy mode",

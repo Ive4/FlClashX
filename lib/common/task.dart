@@ -58,6 +58,9 @@ Future<List<Group>> buildGroups(ComputeGroupsState state) async {
   for (final groupName in all) {
     final raw = proxies[groupName];
     if (raw is! Map) continue;
+    if (groupName.startsWith('flclash-app-') && raw['sources'] is List) {
+      continue;
+    }
     if (!GroupTypeExtension.valueList.contains(raw['type'])) continue;
     final memberNames = raw['all'];
     final group = Map<String, dynamic>.from(raw);
@@ -662,6 +665,25 @@ Future<MigrationData> migrateLegacyConfig({
   configMap['currentProfileId'] = currentProfileId != null
       ? idMap[currentProfileId]
       : null;
+  if (configMap['profileRouting'] case final Map routing) {
+    if (routing['enabledProfileIds'] case final List enabled) {
+      routing['enabledProfileIds'] = [
+        for (final id in enabled)
+          if (idMap[id] case final int mapped) mapped,
+      ];
+    }
+    if (routing['applicationRoutes'] case final Map routes) {
+      routing['applicationRoutes'] = {
+        for (final entry in routes.entries)
+          if (entry.value case final List targets)
+            entry.key: [
+              for (final target in targets.whereType<Map>())
+                if (idMap[target['profileId']] case final int mapped)
+                  {...target, 'profileId': mapped},
+            ],
+      };
+    }
+  }
   return MigrationData(
     configMap: configMap,
     profiles: profiles,

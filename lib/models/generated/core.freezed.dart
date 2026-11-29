@@ -328,7 +328,7 @@ $SetupBaseCopyWith<$Res>? get base {
 /// @nodoc
 mixin _$SetupBase {
 
- String get path; String get overlay;
+ String get path; String get overlay;@JsonKey(includeIfNull: false) List<Map<String, Object?>>? get sources;@JsonKey(name: 'access-rules', includeIfNull: false) List<String>? get accessRules;@JsonKey(name: 'application-routes', includeIfNull: false) List<Map<String, Object?>>? get applicationRoutes;@JsonKey(name: 'test-url', includeIfNull: false) String? get testUrl;
 /// Create a copy of SetupBase
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -342,20 +342,20 @@ $SetupBaseCopyWith<SetupBase> get copyWith => _$SetupBaseCopyWithImpl<SetupBase>
 @override
 bool operator ==(Object other) {
   final _this = this as SetupBase;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is SetupBase&&(identical(other.path, _this.path) || other.path == _this.path)&&(identical(other.overlay, _this.overlay) || other.overlay == _this.overlay));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is SetupBase&&(identical(other.path, _this.path) || other.path == _this.path)&&(identical(other.overlay, _this.overlay) || other.overlay == _this.overlay)&&const DeepCollectionEquality().equals(other.sources, _this.sources)&&const DeepCollectionEquality().equals(other.accessRules, _this.accessRules)&&const DeepCollectionEquality().equals(other.applicationRoutes, _this.applicationRoutes)&&(identical(other.testUrl, _this.testUrl) || other.testUrl == _this.testUrl));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
 int get hashCode {
   final _this = this as SetupBase;
-  return Object.hash(runtimeType,_this.path,_this.overlay);
+  return Object.hash(runtimeType,_this.path,_this.overlay,const DeepCollectionEquality().hash(_this.sources),const DeepCollectionEquality().hash(_this.accessRules),const DeepCollectionEquality().hash(_this.applicationRoutes),_this.testUrl);
 }
 
 @override
 String toString() {
   final _this = this as SetupBase;
-  return 'SetupBase(path: ${_this.path}, overlay: ${_this.overlay})';
+  return 'SetupBase(path: ${_this.path}, overlay: ${_this.overlay}, sources: ${_this.sources}, accessRules: ${_this.accessRules}, applicationRoutes: ${_this.applicationRoutes}, testUrl: ${_this.testUrl})';
 }
 
 
@@ -366,7 +366,7 @@ abstract mixin class $SetupBaseCopyWith<$Res>  {
   factory $SetupBaseCopyWith(SetupBase value, $Res Function(SetupBase) _then) = _$SetupBaseCopyWithImpl;
 @useResult
 $Res call({
- String path, String overlay
+ String path, String overlay,@JsonKey(includeIfNull: false) List<Map<String, Object?>>? sources,@JsonKey(name: 'access-rules', includeIfNull: false) List<String>? accessRules,@JsonKey(name: 'application-routes', includeIfNull: false) List<Map<String, Object?>>? applicationRoutes,@JsonKey(name: 'test-url', includeIfNull: false) String? testUrl
 });
 
 
@@ -383,11 +383,15 @@ class _$SetupBaseCopyWithImpl<$Res>
 
 /// Create a copy of SetupBase
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? path = null,Object? overlay = null,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? path = null,Object? overlay = null,Object? sources = freezed,Object? accessRules = freezed,Object? applicationRoutes = freezed,Object? testUrl = freezed,}) {
   return _then(SetupBase(
 path: null == path ? _self.path : path // ignore: cast_nullable_to_non_nullable
 as String,overlay: null == overlay ? _self.overlay : overlay // ignore: cast_nullable_to_non_nullable
-as String,
+as String,sources: freezed == sources ? _self.sources : sources // ignore: cast_nullable_to_non_nullable
+as List<Map<String, Object?>>?,accessRules: freezed == accessRules ? _self.accessRules : accessRules // ignore: cast_nullable_to_non_nullable
+as List<String>?,applicationRoutes: freezed == applicationRoutes ? _self.applicationRoutes : applicationRoutes // ignore: cast_nullable_to_non_nullable
+as List<Map<String, Object?>>?,testUrl: freezed == testUrl ? _self.testUrl : testUrl // ignore: cast_nullable_to_non_nullable
+as String?,
   ));
 }
 
@@ -472,10 +476,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String path,  String overlay)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String path,  String overlay, @JsonKey(includeIfNull: false)  List<Map<String, Object?>>? sources, @JsonKey(name: 'access-rules', includeIfNull: false)  List<String>? accessRules, @JsonKey(name: 'application-routes', includeIfNull: false)  List<Map<String, Object?>>? applicationRoutes, @JsonKey(name: 'test-url', includeIfNull: false)  String? testUrl)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _SetupBase() when $default != null:
-return $default(_that.path,_that.overlay);case _:
+return $default(_that.path,_that.overlay,_that.sources,_that.accessRules,_that.applicationRoutes,_that.testUrl);case _:
   return orElse();
 
 }
@@ -493,10 +497,10 @@ return $default(_that.path,_that.overlay);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String path,  String overlay)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String path,  String overlay, @JsonKey(includeIfNull: false)  List<Map<String, Object?>>? sources, @JsonKey(name: 'access-rules', includeIfNull: false)  List<String>? accessRules, @JsonKey(name: 'application-routes', includeIfNull: false)  List<Map<String, Object?>>? applicationRoutes, @JsonKey(name: 'test-url', includeIfNull: false)  String? testUrl)  $default,) {final _that = this;
 switch (_that) {
 case _SetupBase():
-return $default(_that.path,_that.overlay);case _:
+return $default(_that.path,_that.overlay,_that.sources,_that.accessRules,_that.applicationRoutes,_that.testUrl);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -513,10 +517,10 @@ return $default(_that.path,_that.overlay);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String path,  String overlay)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String path,  String overlay, @JsonKey(includeIfNull: false)  List<Map<String, Object?>>? sources, @JsonKey(name: 'access-rules', includeIfNull: false)  List<String>? accessRules, @JsonKey(name: 'application-routes', includeIfNull: false)  List<Map<String, Object?>>? applicationRoutes, @JsonKey(name: 'test-url', includeIfNull: false)  String? testUrl)?  $default,) {final _that = this;
 switch (_that) {
 case _SetupBase() when $default != null:
-return $default(_that.path,_that.overlay);case _:
+return $default(_that.path,_that.overlay,_that.sources,_that.accessRules,_that.applicationRoutes,_that.testUrl);case _:
   return null;
 
 }
@@ -528,11 +532,39 @@ return $default(_that.path,_that.overlay);case _:
 @JsonSerializable()
 
 class _SetupBase implements SetupBase {
-  const _SetupBase({required this.path, required this.overlay});
+  const _SetupBase({required this.path, required this.overlay, @JsonKey(includeIfNull: false)  List<Map<String, Object?>>? sources, @JsonKey(name: 'access-rules', includeIfNull: false)  List<String>? accessRules, @JsonKey(name: 'application-routes', includeIfNull: false)  List<Map<String, Object?>>? applicationRoutes, @JsonKey(name: 'test-url', includeIfNull: false) this.testUrl}): _sources = sources,_accessRules = accessRules,_applicationRoutes = applicationRoutes;
   factory _SetupBase.fromJson(Map<String, dynamic> json) => _$SetupBaseFromJson(json);
 
 @override final  String path;
 @override final  String overlay;
+ final  List<Map<String, Object?>>? _sources;
+@override@JsonKey(includeIfNull: false) List<Map<String, Object?>>? get sources {
+  final value = _sources;
+  if (value == null) return null;
+  if (_sources is EqualUnmodifiableListView) return _sources;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(value);
+}
+
+ final  List<String>? _accessRules;
+@override@JsonKey(name: 'access-rules', includeIfNull: false) List<String>? get accessRules {
+  final value = _accessRules;
+  if (value == null) return null;
+  if (_accessRules is EqualUnmodifiableListView) return _accessRules;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(value);
+}
+
+ final  List<Map<String, Object?>>? _applicationRoutes;
+@override@JsonKey(name: 'application-routes', includeIfNull: false) List<Map<String, Object?>>? get applicationRoutes {
+  final value = _applicationRoutes;
+  if (value == null) return null;
+  if (_applicationRoutes is EqualUnmodifiableListView) return _applicationRoutes;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(value);
+}
+
+@override@JsonKey(name: 'test-url', includeIfNull: false) final  String? testUrl;
 
 /// Create a copy of SetupBase
 /// with the given fields replaced by the non-null parameter values.
@@ -547,18 +579,18 @@ Map<String, dynamic> toJson() {
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _SetupBase&&(identical(other.path, path) || other.path == path)&&(identical(other.overlay, overlay) || other.overlay == overlay));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _SetupBase&&(identical(other.path, path) || other.path == path)&&(identical(other.overlay, overlay) || other.overlay == overlay)&&const DeepCollectionEquality().equals(other.sources, _sources)&&const DeepCollectionEquality().equals(other.accessRules, _accessRules)&&const DeepCollectionEquality().equals(other.applicationRoutes, _applicationRoutes)&&(identical(other.testUrl, testUrl) || other.testUrl == testUrl));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
 int get hashCode {
-    return Object.hash(runtimeType,path,overlay);
+    return Object.hash(runtimeType,path,overlay,const DeepCollectionEquality().hash(_sources),const DeepCollectionEquality().hash(_accessRules),const DeepCollectionEquality().hash(_applicationRoutes),testUrl);
 }
 
 @override
 String toString() {
-    return 'SetupBase(path: $path, overlay: $overlay)';
+    return 'SetupBase(path: $path, overlay: $overlay, sources: $sources, accessRules: $accessRules, applicationRoutes: $applicationRoutes, testUrl: $testUrl)';
 }
 
 
@@ -569,7 +601,7 @@ abstract mixin class _$SetupBaseCopyWith<$Res> implements $SetupBaseCopyWith<$Re
   factory _$SetupBaseCopyWith(_SetupBase value, $Res Function(_SetupBase) _then) = __$SetupBaseCopyWithImpl;
 @override @useResult
 $Res call({
- String path, String overlay
+ String path, String overlay,@JsonKey(includeIfNull: false) List<Map<String, Object?>>? sources,@JsonKey(name: 'access-rules', includeIfNull: false) List<String>? accessRules,@JsonKey(name: 'application-routes', includeIfNull: false) List<Map<String, Object?>>? applicationRoutes,@JsonKey(name: 'test-url', includeIfNull: false) String? testUrl
 });
 
 
@@ -586,11 +618,15 @@ class __$SetupBaseCopyWithImpl<$Res>
 
 /// Create a copy of SetupBase
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? path = null,Object? overlay = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? path = null,Object? overlay = null,Object? sources = freezed,Object? accessRules = freezed,Object? applicationRoutes = freezed,Object? testUrl = freezed,}) {
   return _then(_SetupBase(
 path: null == path ? _self.path : path // ignore: cast_nullable_to_non_nullable
 as String,overlay: null == overlay ? _self.overlay : overlay // ignore: cast_nullable_to_non_nullable
-as String,
+as String,sources: freezed == sources ? _self._sources : sources // ignore: cast_nullable_to_non_nullable
+as List<Map<String, Object?>>?,accessRules: freezed == accessRules ? _self._accessRules : accessRules // ignore: cast_nullable_to_non_nullable
+as List<String>?,applicationRoutes: freezed == applicationRoutes ? _self._applicationRoutes : applicationRoutes // ignore: cast_nullable_to_non_nullable
+as List<Map<String, Object?>>?,testUrl: freezed == testUrl ? _self.testUrl : testUrl // ignore: cast_nullable_to_non_nullable
+as String?,
   ));
 }
 

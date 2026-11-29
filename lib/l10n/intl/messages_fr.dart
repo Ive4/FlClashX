@@ -402,6 +402,12 @@ class MessageLookup extends MessageLookupByLibrary {
     "applicationProxyFollowRules": MessageLookupByLibrary.simpleMessage(
       "Suivre les règles",
     ),
+    "applicationProxyGroupUnavailable": MessageLookupByLibrary.simpleMessage(
+      "Groupe de proxy indisponible",
+    ),
+    "applicationProxyGroups": MessageLookupByLibrary.simpleMessage(
+      "Groupes de proxy de l’application",
+    ),
     "applicationProxyInvalidProcess": MessageLookupByLibrary.simpleMessage(
       "Impossible de définir une règle d\'application pour ce processus.",
     ),
@@ -420,8 +426,14 @@ class MessageLookup extends MessageLookupByLibrary {
     "applicationProxyNoConnections": MessageLookupByLibrary.simpleMessage(
       "Aucune connexion active",
     ),
+    "applicationProxyNoMatchingNodes": MessageLookupByLibrary.simpleMessage(
+      "Aucun nœud correspondant",
+    ),
     "applicationProxyNoProfile": MessageLookupByLibrary.simpleMessage(
       "Sélectionnez un profil pour modifier le routage des applications.",
+    ),
+    "applicationProxyNodeNameContains": MessageLookupByLibrary.simpleMessage(
+      "Le nom du nœud contient",
     ),
     "applicationProxyRefreshFailed": MessageLookupByLibrary.simpleMessage(
       "Échec de l\'actualisation. Les dernières connexions reçues sont affichées.",
@@ -1202,9 +1214,10 @@ class MessageLookup extends MessageLookupByLibrary {
     "inputRuleContent": MessageLookupByLibrary.simpleMessage(
       "Saisissez le contenu de la règle",
     ),
-    "installedAppsPermissionDeniedMessage": MessageLookupByLibrary.simpleMessage(
-      "L’autorisation de la liste des apps a été refusée ; les apps installées ne peuvent donc pas être listées. Veuillez l’accorder manuellement dans les réglages du système.",
-    ),
+    "installedAppsPermissionDeniedMessage":
+        MessageLookupByLibrary.simpleMessage(
+          "L’autorisation de la liste des apps a été refusée ; les apps installées ne peuvent donc pas être listées. Veuillez l’accorder manuellement dans les réglages du système.",
+        ),
     "installedAppsPermissionDesc": MessageLookupByLibrary.simpleMessage(
       "Ce système masque la liste des apps installées tant que l’autorisation n’est pas accordée. Accordez-la pour configurer le proxy par app.",
     ),

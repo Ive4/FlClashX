@@ -382,6 +382,12 @@ class MessageLookup extends MessageLookupByLibrary {
     "applicationProxyFollowRules": MessageLookupByLibrary.simpleMessage(
       "Follow rules",
     ),
+    "applicationProxyGroupUnavailable": MessageLookupByLibrary.simpleMessage(
+      "Proxy group unavailable",
+    ),
+    "applicationProxyGroups": MessageLookupByLibrary.simpleMessage(
+      "App proxy groups",
+    ),
     "applicationProxyInvalidProcess": MessageLookupByLibrary.simpleMessage(
       "This process cannot be used in an app rule.",
     ),
@@ -400,8 +406,14 @@ class MessageLookup extends MessageLookupByLibrary {
     "applicationProxyNoConnections": MessageLookupByLibrary.simpleMessage(
       "No active connections",
     ),
+    "applicationProxyNoMatchingNodes": MessageLookupByLibrary.simpleMessage(
+      "No matching nodes",
+    ),
     "applicationProxyNoProfile": MessageLookupByLibrary.simpleMessage(
       "Select a profile to adjust app routing.",
+    ),
+    "applicationProxyNodeNameContains": MessageLookupByLibrary.simpleMessage(
+      "Node name contains",
     ),
     "applicationProxyRefreshFailed": MessageLookupByLibrary.simpleMessage(
       "Refresh failed. Showing the last received connections.",
@@ -1134,9 +1146,10 @@ class MessageLookup extends MessageLookupByLibrary {
     "inputRuleContent": MessageLookupByLibrary.simpleMessage(
       "Enter the rule content",
     ),
-    "installedAppsPermissionDeniedMessage": MessageLookupByLibrary.simpleMessage(
-      "The app list permission was denied, so installed apps cannot be listed. Please grant it manually in system settings.",
-    ),
+    "installedAppsPermissionDeniedMessage":
+        MessageLookupByLibrary.simpleMessage(
+          "The app list permission was denied, so installed apps cannot be listed. Please grant it manually in system settings.",
+        ),
     "installedAppsPermissionDesc": MessageLookupByLibrary.simpleMessage(
       "This system hides the installed app list until the permission is granted. Authorize it to configure the per-app proxy.",
     ),

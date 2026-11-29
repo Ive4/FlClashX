@@ -1,5 +1,9 @@
 {
   "applicationProxyFeature": "앱별 프록시",
+  "applicationProxyGroups": "앱의 프록시 그룹",
+  "applicationProxyNodeNameContains": "노드 이름에 포함된 텍스트",
+  "applicationProxyGroupUnavailable": "프록시 그룹을 사용할 수 없습니다",
+  "applicationProxyNoMatchingNodes": "일치하는 노드가 없습니다",
   "applicationProxyFeatureDesc": "앱별 프록시 정책을 설정합니다. 꺼도 저장된 정책은 유지됩니다.",
   "applicationProxyDisabled": "먼저 도구에서 앱별 프록시를 켜세요.",
   "applicationProxyMode": "프록시 모드",

@@ -1228,6 +1228,69 @@ void main() {
       overrides: ProfileOverrides(),
     );
 
+    test('enabled profiles and app targets reach one Core setup', () async {
+      final first = Profile.normal(label: 'A').copyWith(id: 1);
+      final second = Profile.normal(label: 'B').copyWith(id: 2);
+      final core = _MockCoreHandlerInterface();
+      when(
+        () => core.getProfileBase(any()),
+      ).thenAnswer((_) async => const ProfileBase(config: {}, digest: 'd'));
+      SetupParams? pushed;
+      when(() => core.setupConfig(any())).thenAnswer((invocation) async {
+        pushed = invocation.positionalArguments.single as SetupParams;
+        return '';
+      });
+      final key = Platform.isWindows
+          ? 'windows:PROCESS-NAME:downloader.exe'
+          : 'macos:PROCESS-NAME:downloader';
+      final scoped = ProviderContainer(
+        overrides: [
+          profilesProvider.overrideWith(() => TestProfiles([first, second])),
+          currentProfileIdProvider.overrideWithBuild((_, _) => first.id),
+          profileRoutingProvider.overrideWithBuild(
+            (_, _) => ProfileRouting(
+              enabledProfileIds: [2, 1],
+              applicationRoutes: {
+                key: const [
+                  ApplicationProxyTarget(profileId: 1, group: 'Auto'),
+                  ApplicationProxyTarget(
+                    profileId: 2,
+                    group: 'Auto',
+                    keyword: 'Hong Kong',
+                  ),
+                ],
+              },
+            ),
+          ),
+          setupStateProvider.overrideWith(
+            (_, profileId) =>
+                nullProfileSetupState.copyWith(profileId: profileId),
+          ),
+          coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
+          setupActionProvider.overrideWith(SetupAction.new),
+          safeModeProvider.overrideWithValue(true),
+        ],
+      );
+      addTearDown(scoped.dispose);
+
+      expect(
+        await scoped
+            .read(setupActionProvider.notifier)
+            .applyProfile(force: true),
+        isTrue,
+      );
+      verify(() => core.setupConfig(any())).called(1);
+      expect(pushed?.base?.sources?.map((source) => source['id']), [1, 2]);
+      if (Platform.isWindows || Platform.isMacOS) {
+        final route = pushed!.base!.applicationRoutes!.single;
+        expect(route['rule'], contains('IN-TYPE,TUN'));
+        expect(route['sources'], [
+          {'id': 1, 'group': 'Auto', 'keyword': ''},
+          {'id': 2, 'group': 'Auto', 'keyword': 'Hong Kong'},
+        ]);
+      }
+    });
+
     test(
       'a refresh failure still runs core.setupConfig and preloadInvoke',
       () async {

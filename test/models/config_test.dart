@@ -930,6 +930,28 @@ void main() {
       expect(props.toString(), contains('password: ***'));
     });
 
+    test(
+      'config preserves explicit enabled profiles and application targets',
+      () {
+        final config = Config.fromJson({
+          'themeProps': <String, Object?>{},
+          'profileRouting': {
+            'enabledProfileIds': [4, 7],
+            'applicationRoutes': {
+              'android:example.app': [
+                {'profileId': 4, 'group': 'Auto'},
+                {'profileId': 7, 'group': 'Auto', 'keyword': 'Tokyo'},
+              ],
+            },
+          },
+        });
+        final persisted = config.toJson()['profileRouting'];
+        expect(persisted, isNotNull);
+        final restored = roundTrip(config.toJson, Config.fromJson);
+        expect(restored, config);
+      },
+    );
+
     test('DAVProps accepts and rewrites a legacy plain-text password', () {
       final props = DAVProps.fromJson({
         'uri': 'https://dav.example.com',

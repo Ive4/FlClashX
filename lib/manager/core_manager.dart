@@ -70,11 +70,45 @@ class _CoreContainerState extends ConsumerState<CoreManager>
     // A rejected profile stays selected on purpose: silently reverting to
     // the previous one hides the error and looks like the switch was lost.
     ref.listenManual(currentProfileIdProvider, (prev, next) {
-      if (prev == next) return;
+      if (prev == next ||
+          ref.read(profileRoutingProvider).enabledProfileIds != null) {
+        return;
+      }
       runAfterFrame(() {
         unawaited(ref.read(setupActionProvider.notifier).fullSetup());
       });
     });
+    ref.listenManual(
+      profileRoutingProvider.select(
+        (state) => SelectValue(state.enabledProfileIds),
+      ),
+      (prev, next) => runAfterFrame(() {
+        unawaited(ref.read(setupActionProvider.notifier).fullSetup());
+      }),
+    );
+    ref.listenManual(
+      profileRoutingProvider.select(
+        (state) => SelectValue(state.applicationRoutes),
+      ),
+      (prev, next) {
+        ref.read(setupActionProvider.notifier).applyProfileDebounce();
+      },
+    );
+    ref.listenManual(
+      profilesProvider.select(
+        (profiles) =>
+            SelectValue(profiles.map((profile) => profile.id).toList()),
+      ),
+      (prev, next) {
+        final enabled = ref.read(enabledProfileIdsProvider);
+        if (enabled.length < 2) return;
+        final before = prev?.value.where(enabled.contains).toList();
+        final after = next.value.where(enabled.contains).toList();
+        if (SelectValue(before) != SelectValue(after)) {
+          ref.read(setupActionProvider.notifier).applyProfileDebounce();
+        }
+      },
+    );
     ref.listenManual(updateParamsProvider, (prev, next) {
       if (prev != next) {
         ref.read(setupActionProvider.notifier).updateConfigDebounce();

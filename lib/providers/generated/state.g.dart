@@ -2419,6 +2419,53 @@ final class DelayTestPhaseFamily extends $Family
   String toString() => r'delayTestPhaseProvider';
 }
 
+@ProviderFor(outboundProfileLabels)
+final outboundProfileLabelsProvider = OutboundProfileLabelsProvider._();
+
+final class OutboundProfileLabelsProvider
+    extends
+        $FunctionalProvider<
+          Map<int, String>,
+          Map<int, String>,
+          Map<int, String>
+        >
+    with $Provider<Map<int, String>> {
+  OutboundProfileLabelsProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'outboundProfileLabelsProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$outboundProfileLabelsHash();
+
+  @$internal
+  @override
+  $ProviderElement<Map<int, String>> $createElement($ProviderPointer pointer) =>
+      $ProviderElement(pointer);
+
+  @override
+  Map<int, String> create(Ref ref) {
+    return outboundProfileLabels(ref);
+  }
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(Map<int, String> value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<Map<int, String>>(value),
+    );
+  }
+}
+
+String _$outboundProfileLabelsHash() =>
+    r'36001cd7fa2b54e1118cd108d34af73a877f8237';
+
 @ProviderFor(selectedMap)
 final selectedMapProvider = SelectedMapProvider._();
 
@@ -2464,7 +2511,7 @@ final class SelectedMapProvider
   }
 }
 
-String _$selectedMapHash() => r'd4438d8d87d0c7ec7d9c5d02f577cdba6ba2a785';
+String _$selectedMapHash() => r'83d2ad1a8589454d81194c8f14462bfbb6459613';
 
 @ProviderFor(unfoldSet)
 final unfoldSetProvider = UnfoldSetProvider._();

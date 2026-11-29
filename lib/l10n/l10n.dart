@@ -65,6 +65,46 @@ class AppLocalizations {
     );
   }
 
+  /// `App proxy groups`
+  String get applicationProxyGroups {
+    return Intl.message(
+      'App proxy groups',
+      name: 'applicationProxyGroups',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Node name contains`
+  String get applicationProxyNodeNameContains {
+    return Intl.message(
+      'Node name contains',
+      name: 'applicationProxyNodeNameContains',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Proxy group unavailable`
+  String get applicationProxyGroupUnavailable {
+    return Intl.message(
+      'Proxy group unavailable',
+      name: 'applicationProxyGroupUnavailable',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `No matching nodes`
+  String get applicationProxyNoMatchingNodes {
+    return Intl.message(
+      'No matching nodes',
+      name: 'applicationProxyNoMatchingNodes',
+      desc: '',
+      args: [],
+    );
+  }
+
   /// `Set proxy policies per app. Turning this off keeps saved app policies.`
   String get applicationProxyFeatureDesc {
     return Intl.message(
@@ -8363,8 +8403,7 @@ class AppLocalizations {
   String customImportDroppedSubRules(num count, Object label) {
     return Intl.plural(
       count,
-      one:
-          '1 SUB-RULE rule was dropped, since custom profiles do not support sub-rules',
+      one: '1 SUB-RULE rule was dropped, since custom profiles do not support sub-rules',
       other:
           '$label SUB-RULE rules were dropped, since custom profiles do not support sub-rules',
       name: 'customImportDroppedSubRules',

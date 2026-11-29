@@ -542,9 +542,49 @@ abstract class ThemeProps with _$ThemeProps {
 }
 
 @freezed
+abstract class ApplicationProxyTarget with _$ApplicationProxyTarget {
+  const factory ApplicationProxyTarget({
+    required int profileId,
+    required String group,
+    @Default('') String keyword,
+  }) = _ApplicationProxyTarget;
+
+  factory ApplicationProxyTarget.fromJson(Map<String, Object?> json) =>
+      _$ApplicationProxyTargetFromJson(json);
+}
+
+@freezed
+abstract class ProfileRouting with _$ProfileRouting {
+  const factory ProfileRouting({
+    List<int>? enabledProfileIds,
+    @Default({}) Map<String, List<ApplicationProxyTarget>> applicationRoutes,
+  }) = _ProfileRouting;
+
+  factory ProfileRouting.fromJson(Map<String, Object?> json) =>
+      _$ProfileRoutingFromJson(json);
+}
+
+String profileOutboundPrefix(int id) => 'flclash-$id-';
+
+String scopedProfileOutbound(int id, String name) => switch (name) {
+  'DIRECT' || 'REJECT' || 'REJECT-DROP' || 'PASS' || 'COMPATIBLE' => name,
+  _ => '${profileOutboundPrefix(id)}$name',
+};
+
+final _profileOutboundName = RegExp(r'^flclash-(\d+)-');
+
+String profileOutboundLabel(String name, Map<int, String> labels) {
+  final match = _profileOutboundName.firstMatch(name);
+  if (match == null) return name;
+  final profile = labels[int.tryParse(match.group(1)!)];
+  return profile == null ? name : '$profile / ${name.substring(match.end)}';
+}
+
+@freezed
 abstract class Config with _$Config {
   const factory Config({
     int? currentProfileId,
+    @Default(ProfileRouting()) ProfileRouting profileRouting,
     @Default([]) List<HotKeyAction> hotKeyActions,
     @JsonKey(fromJson: AppSettingProps.safeFromJson)
     @Default(defaultAppSettingProps)

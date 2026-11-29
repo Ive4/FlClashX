@@ -330,6 +330,10 @@ class MessageLookup extends MessageLookupByLibrary {
     "applicationProxyFollowRules": MessageLookupByLibrary.simpleMessage(
       "규칙 따르기",
     ),
+    "applicationProxyGroupUnavailable": MessageLookupByLibrary.simpleMessage(
+      "프록시 그룹을 사용할 수 없습니다",
+    ),
+    "applicationProxyGroups": MessageLookupByLibrary.simpleMessage("앱의 프록시 그룹"),
     "applicationProxyInvalidProcess": MessageLookupByLibrary.simpleMessage(
       "이 프로세스에는 앱 규칙을 설정할 수 없습니다.",
     ),
@@ -348,8 +352,14 @@ class MessageLookup extends MessageLookupByLibrary {
     "applicationProxyNoConnections": MessageLookupByLibrary.simpleMessage(
       "활성 연결 없음",
     ),
+    "applicationProxyNoMatchingNodes": MessageLookupByLibrary.simpleMessage(
+      "일치하는 노드가 없습니다",
+    ),
     "applicationProxyNoProfile": MessageLookupByLibrary.simpleMessage(
       "앱의 경로를 변경하려면 프로필을 선택하세요.",
+    ),
+    "applicationProxyNodeNameContains": MessageLookupByLibrary.simpleMessage(
+      "노드 이름에 포함된 텍스트",
     ),
     "applicationProxyRefreshFailed": MessageLookupByLibrary.simpleMessage(
       "새로 고침에 실패했습니다. 마지막으로 수신한 연결을 표시합니다.",

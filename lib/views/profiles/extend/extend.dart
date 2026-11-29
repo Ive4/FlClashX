@@ -36,7 +36,7 @@ class _ExtendViewState extends ConsumerState<ExtendView> {
     super.initState();
     _setupAction = ref.read(setupActionProvider.notifier);
     ref.listenManual(clashConfigProvider(widget.profileId), (_, _) {});
-    if (ref.read(currentProfileIdProvider) == widget.profileId) {
+    if (ref.read(enabledProfileIdsProvider).contains(widget.profileId)) {
       unawaited(_checkUnappliedOnOpen());
     }
   }
@@ -107,7 +107,9 @@ class _ExtendViewState extends ConsumerState<ExtendView> {
     if (inputs != null) {
       _applied ??= inputs;
     }
-    final isCurrent = ref.watch(currentProfileIdProvider) == widget.profileId;
+    final isCurrent = ref
+        .watch(enabledProfileIdsProvider)
+        .contains(widget.profileId);
     final hasChanges =
         isCurrent &&
         inputs != null &&

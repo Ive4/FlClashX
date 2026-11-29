@@ -218,7 +218,30 @@ DelayTestPhase? delayTestPhase(
 }
 
 @riverpod
+Map<int, String> outboundProfileLabels(Ref ref) {
+  final ids = ref.watch(enabledProfileIdsProvider);
+  if (ids.length < 2) return const {};
+  return {
+    for (final profile in ref.watch(profilesProvider))
+      if (ids.contains(profile.id)) profile.id: profile.realLabel,
+  };
+}
+
+@riverpod
 Map<String, String> selectedMap(Ref ref) {
+  final ids = ref.watch(enabledProfileIdsProvider);
+  if (ids.length > 1) {
+    final profiles = ref.watch(profilesProvider);
+    return {
+      for (final profile in profiles)
+        if (ids.contains(profile.id))
+          for (final entry in profile.selectedMap.entries)
+            scopedProfileOutbound(profile.id, entry.key): scopedProfileOutbound(
+              profile.id,
+              entry.value,
+            ),
+    };
+  }
   final selectedMap = ref.watch(
     currentProfileProvider.select((state) => state?.selectedMap ?? {}),
   );

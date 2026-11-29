@@ -1,5 +1,9 @@
 {
   "applicationProxyFeature": "Прокси для приложений",
+  "applicationProxyGroups": "Группы прокси приложения",
+  "applicationProxyNodeNameContains": "Имя узла содержит",
+  "applicationProxyGroupUnavailable": "Группа прокси недоступна",
+  "applicationProxyNoMatchingNodes": "Нет подходящих узлов",
   "applicationProxyFeatureDesc": "Настройка прокси для каждого приложения. При отключении сохранённые политики сохраняются.",
   "applicationProxyDisabled": "Сначала включите прокси для приложений в разделе «Инструменты».",
   "applicationProxyMode": "Режим прокси",

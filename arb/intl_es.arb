@@ -1,5 +1,9 @@
 {
   "applicationProxyFeature": "Proxy por aplicación",
+  "applicationProxyGroups": "Grupos de proxy de la aplicación",
+  "applicationProxyNodeNameContains": "El nombre del nodo contiene",
+  "applicationProxyGroupUnavailable": "Grupo de proxy no disponible",
+  "applicationProxyNoMatchingNodes": "No hay nodos que coincidan",
   "applicationProxyFeatureDesc": "Configura políticas de proxy por aplicación. Al desactivarlo se conservan las políticas guardadas.",
   "applicationProxyDisabled": "Activa primero el proxy por aplicación en Herramientas.",
   "applicationProxyMode": "Modo de proxy",

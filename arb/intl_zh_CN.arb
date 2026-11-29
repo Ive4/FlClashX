@@ -1,5 +1,9 @@
 {
   "applicationProxyFeature": "应用代理",
+  "applicationProxyGroups": "应用代理组",
+  "applicationProxyNodeNameContains": "节点名称包含",
+  "applicationProxyGroupUnavailable": "代理组不可用",
+  "applicationProxyNoMatchingNodes": "无匹配节点",
   "applicationProxyFeatureDesc": "按应用设置代理策略，关闭后保留已保存的应用策略。",
   "applicationProxyDisabled": "请先在工具中开启应用代理。",
   "applicationProxyMode": "代理模式",

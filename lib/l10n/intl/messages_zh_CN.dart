@@ -320,6 +320,10 @@ class MessageLookup extends MessageLookupByLibrary {
       "按应用设置代理策略，关闭后保留已保存的应用策略。",
     ),
     "applicationProxyFollowRules": MessageLookupByLibrary.simpleMessage("跟随规则"),
+    "applicationProxyGroupUnavailable": MessageLookupByLibrary.simpleMessage(
+      "代理组不可用",
+    ),
+    "applicationProxyGroups": MessageLookupByLibrary.simpleMessage("应用代理组"),
     "applicationProxyInvalidProcess": MessageLookupByLibrary.simpleMessage(
       "无法为此进程设置应用规则。",
     ),
@@ -338,8 +342,14 @@ class MessageLookup extends MessageLookupByLibrary {
     "applicationProxyNoConnections": MessageLookupByLibrary.simpleMessage(
       "无活动连接",
     ),
+    "applicationProxyNoMatchingNodes": MessageLookupByLibrary.simpleMessage(
+      "无匹配节点",
+    ),
     "applicationProxyNoProfile": MessageLookupByLibrary.simpleMessage(
       "请选择配置后调整应用代理。",
+    ),
+    "applicationProxyNodeNameContains": MessageLookupByLibrary.simpleMessage(
+      "节点名称包含",
     ),
     "applicationProxyRefreshFailed": MessageLookupByLibrary.simpleMessage(
       "刷新失败，当前显示上次获取的连接。",

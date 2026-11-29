@@ -392,6 +392,12 @@ class MessageLookup extends MessageLookupByLibrary {
     "applicationProxyFollowRules": MessageLookupByLibrary.simpleMessage(
       "По правилам",
     ),
+    "applicationProxyGroupUnavailable": MessageLookupByLibrary.simpleMessage(
+      "Группа прокси недоступна",
+    ),
+    "applicationProxyGroups": MessageLookupByLibrary.simpleMessage(
+      "Группы прокси приложения",
+    ),
     "applicationProxyInvalidProcess": MessageLookupByLibrary.simpleMessage(
       "Для этого процесса нельзя задать правило приложения.",
     ),
@@ -412,8 +418,14 @@ class MessageLookup extends MessageLookupByLibrary {
     "applicationProxyNoConnections": MessageLookupByLibrary.simpleMessage(
       "Нет активных соединений",
     ),
+    "applicationProxyNoMatchingNodes": MessageLookupByLibrary.simpleMessage(
+      "Нет подходящих узлов",
+    ),
     "applicationProxyNoProfile": MessageLookupByLibrary.simpleMessage(
       "Выберите профиль для изменения маршрутизации приложений.",
+    ),
+    "applicationProxyNodeNameContains": MessageLookupByLibrary.simpleMessage(
+      "Имя узла содержит",
     ),
     "applicationProxyRefreshFailed": MessageLookupByLibrary.simpleMessage(
       "Не удалось обновить. Показаны последние полученные соединения.",
@@ -1174,9 +1186,10 @@ class MessageLookup extends MessageLookupByLibrary {
     "inputRuleContent": MessageLookupByLibrary.simpleMessage(
       "Введите содержимое правила",
     ),
-    "installedAppsPermissionDeniedMessage": MessageLookupByLibrary.simpleMessage(
-      "Разрешение на список приложений отклонено, поэтому установленные приложения недоступны. Предоставьте его вручную в системных настройках.",
-    ),
+    "installedAppsPermissionDeniedMessage":
+        MessageLookupByLibrary.simpleMessage(
+          "Разрешение на список приложений отклонено, поэтому установленные приложения недоступны. Предоставьте его вручную в системных настройках.",
+        ),
     "installedAppsPermissionDesc": MessageLookupByLibrary.simpleMessage(
       "Эта система не выдаёт список установленных приложений без разрешения. Предоставьте его, чтобы настроить прокси для отдельных приложений.",
     ),

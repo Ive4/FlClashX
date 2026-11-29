@@ -333,6 +333,12 @@ class MessageLookup extends MessageLookupByLibrary {
     "applicationProxyFollowRules": MessageLookupByLibrary.simpleMessage(
       "ルールに従う",
     ),
+    "applicationProxyGroupUnavailable": MessageLookupByLibrary.simpleMessage(
+      "プロキシグループを利用できません",
+    ),
+    "applicationProxyGroups": MessageLookupByLibrary.simpleMessage(
+      "アプリのプロキシグループ",
+    ),
     "applicationProxyInvalidProcess": MessageLookupByLibrary.simpleMessage(
       "このプロセスにはアプリのルールを設定できません。",
     ),
@@ -351,8 +357,14 @@ class MessageLookup extends MessageLookupByLibrary {
     "applicationProxyNoConnections": MessageLookupByLibrary.simpleMessage(
       "アクティブな接続なし",
     ),
+    "applicationProxyNoMatchingNodes": MessageLookupByLibrary.simpleMessage(
+      "一致するノードがありません",
+    ),
     "applicationProxyNoProfile": MessageLookupByLibrary.simpleMessage(
       "アプリの経路を変更するにはプロファイルを選択してください。",
+    ),
+    "applicationProxyNodeNameContains": MessageLookupByLibrary.simpleMessage(
+      "ノード名に含まれる文字列",
     ),
     "applicationProxyRefreshFailed": MessageLookupByLibrary.simpleMessage(
       "更新に失敗しました。最後に取得した接続を表示しています。",

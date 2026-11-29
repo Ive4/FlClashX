@@ -74,7 +74,11 @@ class ProfilesCard extends ConsumerWidget {
     final mobile = !density.isDesktop;
     final compact = density.isCompact;
     final appLocalizations = context.appLocalizations;
-    final profile = ref.watch(currentProfileProvider);
+    final enabledCount = ref.watch(
+      enabledProfileIdsProvider.select((ids) => ids.length),
+    );
+    final combined = enabledCount > 1;
+    final profile = combined ? null : ref.watch(currentProfileProvider);
     final switchable = ref.watch(
       profilesProvider.select((profiles) => profiles.length > 1),
     );
@@ -114,7 +118,9 @@ class ProfilesCard extends ConsumerWidget {
       children: [
         Flexible(
           child: EmojiText(
-            profile?.realLabel ?? appLocalizations.addProfile,
+            combined
+                ? appLocalizations.accessControlSelectedCount(enabledCount)
+                : profile?.realLabel ?? appLocalizations.addProfile,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: name.of(context, emphasized: true),
@@ -125,7 +131,7 @@ class ProfilesCard extends ConsumerWidget {
             height: name.leading,
             child: DashboardIconButton(
               glyph: AppGlyphs.swap,
-              tooltip: appLocalizations.switchProfile,
+              tooltip: appLocalizations.profiles,
               onPressed: () => showProfilesSheet(context),
             ),
           ),
@@ -156,9 +162,11 @@ class ProfilesCard extends ConsumerWidget {
                       ?sync,
                       DashboardIconButton(
                         glyph: AppGlyphs.chevronForward,
-                        tooltip: appLocalizations.details(
-                          appLocalizations.profile,
-                        ),
+                        tooltip: combined
+                            ? appLocalizations.profiles
+                            : appLocalizations.details(
+                                appLocalizations.profile,
+                              ),
                         onPressed: () => _openProfile(context, profile),
                       ),
                     ],
@@ -200,7 +208,7 @@ class ProfilesCard extends ConsumerWidget {
                 );
               },
             ),
-          if (profile != null) ...[
+          if (profile != null || combined) ...[
             if (mobile) const SizedBox(height: 14) else const Spacer(),
             if (usage != null)
               _UsageMeter(usage: usage, figure: figure, gap: mobile ? 8 : 6)

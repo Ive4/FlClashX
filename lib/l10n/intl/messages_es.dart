@@ -404,6 +404,12 @@ class MessageLookup extends MessageLookupByLibrary {
     "applicationProxyFollowRules": MessageLookupByLibrary.simpleMessage(
       "Seguir reglas",
     ),
+    "applicationProxyGroupUnavailable": MessageLookupByLibrary.simpleMessage(
+      "Grupo de proxy no disponible",
+    ),
+    "applicationProxyGroups": MessageLookupByLibrary.simpleMessage(
+      "Grupos de proxy de la aplicación",
+    ),
     "applicationProxyInvalidProcess": MessageLookupByLibrary.simpleMessage(
       "No se puede establecer una regla de aplicación para este proceso.",
     ),
@@ -424,8 +430,14 @@ class MessageLookup extends MessageLookupByLibrary {
     "applicationProxyNoConnections": MessageLookupByLibrary.simpleMessage(
       "Sin conexiones activas",
     ),
+    "applicationProxyNoMatchingNodes": MessageLookupByLibrary.simpleMessage(
+      "No hay nodos que coincidan",
+    ),
     "applicationProxyNoProfile": MessageLookupByLibrary.simpleMessage(
       "Seleccione un perfil para cambiar el enrutamiento de las aplicaciones.",
+    ),
+    "applicationProxyNodeNameContains": MessageLookupByLibrary.simpleMessage(
+      "El nombre del nodo contiene",
     ),
     "applicationProxyRefreshFailed": MessageLookupByLibrary.simpleMessage(
       "Error al actualizar. Se muestran las últimas conexiones recibidas.",
@@ -1208,9 +1220,10 @@ class MessageLookup extends MessageLookupByLibrary {
     "inputRuleContent": MessageLookupByLibrary.simpleMessage(
       "Introduce el contenido de la regla",
     ),
-    "installedAppsPermissionDeniedMessage": MessageLookupByLibrary.simpleMessage(
-      "Se denegó el permiso de lista de apps, por lo que no se pueden mostrar las apps instaladas. Concédelo manualmente en los ajustes del sistema.",
-    ),
+    "installedAppsPermissionDeniedMessage":
+        MessageLookupByLibrary.simpleMessage(
+          "Se denegó el permiso de lista de apps, por lo que no se pueden mostrar las apps instaladas. Concédelo manualmente en los ajustes del sistema.",
+        ),
     "installedAppsPermissionDesc": MessageLookupByLibrary.simpleMessage(
       "Este sistema oculta la lista de apps instaladas hasta que se concede el permiso. Autorízalo para configurar el proxy por app.",
     ),

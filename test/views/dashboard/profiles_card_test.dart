@@ -150,7 +150,7 @@ void main() {
 
     await pumpDesktopCard(tester);
     expect(find.text('Add profile'), findsOneWidget);
-    expect(find.byTooltip('Switch profile'), findsNothing);
+    expect(find.byTooltip('Profiles'), findsNothing);
   });
 
   testWidgets('shows the current profile, its usage and when it ends', (
@@ -212,25 +212,30 @@ void main() {
     expect(find.text('Local'), findsOneWidget);
     expect(find.textContaining('%', findRichText: true), findsNothing);
     expect(find.byTooltip('Update'), findsNothing);
-    expect(find.byTooltip('Switch profile'), findsNothing);
+    expect(find.byTooltip('Profiles'), findsNothing);
   });
 
-  testWidgets('the button beside the name switches the profile in a sheet', (
-    tester,
-  ) async {
-    setUpProfiles([for (var id = 1; id <= 3; id++) _profile(id)]);
-    await pumpDesktopCard(tester);
+  testWidgets(
+    'the button beside the name enables a second profile in a sheet',
+    (tester) async {
+      setUpProfiles([for (var id = 1; id <= 3; id++) _profile(id)]);
+      await pumpDesktopCard(tester);
 
-    expect(label('P1'), findsOneWidget);
-    await tester.tap(find.byTooltip('Switch profile'));
-    await tester.pumpAndSettle();
-    expect(find.byType(ProfilesView), findsOneWidget);
-    await tester.tap(label('P3').last);
-    await tester.pumpAndSettle();
+      expect(label('P1'), findsOneWidget);
+      await tester.tap(find.byTooltip('Profiles'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ProfilesView), findsOneWidget);
+      await tester.tap(label('P3').last);
+      await tester.pump();
 
-    expect(container.read(currentProfileIdProvider), 3);
-    expect(find.byType(ProfileDetailSheet), findsNothing);
-  });
+      expect(container.read(enabledProfileIdsProvider), [1, 3]);
+      Navigator.of(tester.element(find.byType(ProfilesView))).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(label('2 selected'), findsOneWidget);
+      expect(find.byType(ProfileDetailSheet), findsNothing);
+    },
+  );
 
   Future<File> writeAppliedConfig(WidgetTester tester) async {
     final file = await tester.runAsync(() async {
@@ -419,7 +424,7 @@ void main() {
     final name = tester.getRect(label('P1'));
     final daysLeft = tester.getRect(find.text('30 days left'));
     expect(daysLeft.center.dy, moreOrLessEquals(name.center.dy, epsilon: 1));
-    expect(find.byTooltip('Switch profile'), findsOneWidget);
+    expect(find.byTooltip('Profiles'), findsOneWidget);
     expect(find.textContaining('minutes ago'), findsNothing);
     expect(find.text('42 GB / 100 GB'), findsOneWidget);
     expect(tester.takeException(), isNull);

@@ -28,10 +28,27 @@ Map<String, dynamic> _$SetupParamsToJson(_SetupParams instance) =>
 _SetupBase _$SetupBaseFromJson(Map<String, dynamic> json) => _SetupBase(
   path: json['path'] as String,
   overlay: json['overlay'] as String,
+  sources: (json['sources'] as List<dynamic>?)
+      ?.map((e) => e as Map<String, dynamic>)
+      .toList(),
+  accessRules: (json['access-rules'] as List<dynamic>?)
+      ?.map((e) => e as String)
+      .toList(),
+  applicationRoutes: (json['application-routes'] as List<dynamic>?)
+      ?.map((e) => e as Map<String, dynamic>)
+      .toList(),
+  testUrl: json['test-url'] as String?,
 );
 
 Map<String, dynamic> _$SetupBaseToJson(_SetupBase instance) =>
-    <String, dynamic>{'path': instance.path, 'overlay': instance.overlay};
+    <String, dynamic>{
+      'path': instance.path,
+      'overlay': instance.overlay,
+      'sources': ?instance.sources,
+      'access-rules': ?instance.accessRules,
+      'application-routes': ?instance.applicationRoutes,
+      'test-url': ?instance.testUrl,
+    };
 
 _ProfileBase _$ProfileBaseFromJson(Map<String, dynamic> json) => _ProfileBase(
   config: json['config'] as Map<String, dynamic>,

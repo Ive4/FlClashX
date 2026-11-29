@@ -114,7 +114,12 @@ class Bootstrap {
       profileId: config.currentProfileId,
     );
     if (_bootDecision.recovery == BootRecovery.clearProfile) {
-      config = config.copyWith(currentProfileId: null);
+      config = config.copyWith(
+        currentProfileId: null,
+        profileRouting: config.profileRouting.copyWith(
+          enabledProfileIds: const [],
+        ),
+      );
       await preferences.saveConfig(config);
     }
     final patchClashConfig = config.patchClashConfig.ensureControllerSecret();
