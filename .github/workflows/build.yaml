@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - '**'
+      - '!build/windows-multi-profile-test'
     tags:
       - 'v*'
   workflow_dispatch:

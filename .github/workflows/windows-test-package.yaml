@@ -1,0 +1,126 @@
+name: Windows test package
+
+on:
+  push:
+    branches:
+      - build/windows-multi-profile-test
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.47.6'
+  GO_VERSION: '1.27.1'
+
+jobs:
+  windows-package:
+    name: Windows package (amd64)
+    if: github.repository == 'Ive4/FlClashX' && !startsWith(github.ref, 'refs/tags/')
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: |
+            core/go.sum
+            services/desktop/go.sum
+            services/helper/go.sum
+            plugins/go_api/native/go.sum
+
+      - name: Set up LLVM MinGW
+        shell: pwsh
+        run: ./tool/setup_windows_go_cgo.ps1
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Install native dependencies
+        shell: pwsh
+        run: |
+          $innoDirectory = "${env:ProgramFiles(x86)}/Inno Setup 6"
+          if (!(Test-Path "$innoDirectory/ISCC.exe")) { choco install innosetup -y --no-progress }
+          $innoDirectory >> $env:GITHUB_PATH
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Test desktop host
+        working-directory: services/desktop
+        run: go test -count=1 ./...
+
+      - name: Test Go Helper
+        working-directory: services/helper
+        run: go test -count=1 ./...
+
+      - name: Test native Go library
+        working-directory: plugins/go_api/native
+        env:
+          CC: x86_64-w64-mingw32-clang
+          CGO_ENABLED: 1
+        run: go test -count=1 ./...
+
+      - name: Fetch Dart CA certificates
+        shell: bash
+        env:
+          CA_BUNDLE: cacert-2026-09-25.pem
+          CA_BUNDLE_SHA256: a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505
+        run: |
+          bundle=assets/data/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+
+      - name: Test proxy Core
+        working-directory: core
+        run: go test -count=1 -tags=with_gvisor ./...
+
+      - name: Test profile and application routing
+        run: flutter test --no-pub test/providers/profiles_action_test.dart test/providers/setup_action_test.dart test/providers/config_test.dart test/models/config_test.dart test/views/access_test.dart test/widgets/profile_focus_test.dart test/views/dashboard/profiles_card_test.dart test/l10n test/lint/dynamic_message_key_test.dart
+
+      - name: Build installer and portable archive
+        env:
+          FLCLASHX_GITHUB_CLIENT_ID: ${{ vars.FLCLASHX_GITHUB_CLIENT_ID }}
+          FLCLASHX_GITEE_OAUTH_URL: ${{ vars.FLCLASHX_GITEE_OAUTH_URL }}
+          FLCLASHX_UPDATE_REPOSITORY: ${{ github.repository }}
+        run: dart setup.dart windows --env stable --targets 'exe,zip' -v
+
+      - name: Check packages and write checksums
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem dist/*.exe, dist/*.zip)
+          if (@($packages | Where-Object Extension -eq '.exe').Count -ne 1 -or @($packages | Where-Object Extension -eq '.zip').Count -ne 1) { throw 'Expected one installer and one portable archive' }
+          $packages | ForEach-Object { "{0}  {1}" -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name } | Set-Content -LiteralPath dist/windows-amd64-SHA256SUMS.txt -Encoding utf8
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Windows portable archive
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/*.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Windows checksums
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/windows-amd64-SHA256SUMS.txt
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
