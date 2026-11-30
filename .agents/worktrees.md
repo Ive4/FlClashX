@@ -18,8 +18,8 @@
    implementation and verify the resulting behavior. Report any branch changes that are superseded or still pending.
 2. Verify the intended change in `origin/main` before deleting a remote task branch. For a regular merge, use
    `git merge-base --is-ancestor <branch-tip> origin/main`. For a squash merge, check the merged pull request and
-   confirm the resulting changes on `origin/main`. Check for open pull requests and running builds that still use
-   the branch.
+   confirm the resulting changes on `origin/main`. Check for open pull requests, running builds, and local branches
+   that still track the remote branch. Keep a branch while another active task depends on it.
 3. Check `git status` in each affected worktree, including untracked files. Preserve unique commits and any staged,
    unstaged, or untracked work before removal. Keep a recoverable ref or bundle for archived work and record its
    location and commit. Use `git worktree remove` and `git branch -d` for clean, integrated local work. Use the
