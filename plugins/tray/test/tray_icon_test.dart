@@ -8,6 +8,8 @@ import 'package:tray/tray.dart';
 const MethodChannel _channel = MethodChannel('tray');
 const _asset = 'assets/images/tray/unix/status_1.png';
 
+String _withForwardSlashes(String path) => path.replaceAll(r'\', '/');
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -49,12 +51,13 @@ void main() {
 
   test('linux hands the indicator the largest bundled variant', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-    Tray.fileExists = (filePath) => filePath.contains('/3.0x/');
+    Tray.fileExists = (filePath) =>
+        _withForwardSlashes(filePath).contains('/3.0x/');
 
     await Tray.instance.show(const TraySpec(icon: TrayIcon.asset(_asset)));
 
     expect(
-      lastIcon()['path'],
+      _withForwardSlashes(lastIcon()['path'] as String),
       endsWith('flutter_assets/assets/images/tray/unix/3.0x/status_1.png'),
     );
   });
@@ -67,7 +70,7 @@ void main() {
       await Tray.instance.show(const TraySpec(icon: TrayIcon.asset(_asset)));
 
       expect(
-        lastIcon()['path'],
+        _withForwardSlashes(lastIcon()['path'] as String),
         endsWith('flutter_assets/assets/images/tray/unix/status_1.png'),
       );
     },

@@ -242,6 +242,68 @@ class ProfilesAction extends _$ProfilesAction {
     return profile.id;
   }
 
+  Future<void> addLocalProxyProfile({
+    required String name,
+    required String address,
+    String username = '',
+    String password = '',
+  }) async {
+    final labels = currentAppLocalizations;
+    final label = name.trim();
+    final endpoint = address.trim();
+    if (label.isEmpty) throw MessageException(labels.emptyTip(labels.name));
+    if (endpoint.isEmpty) {
+      throw MessageException(labels.emptyTip(labels.address));
+    }
+    final uri = Uri.tryParse(
+      endpoint.contains('://') ? endpoint : 'http://$endpoint',
+    );
+    if (uri == null ||
+        !const {'http', 'https', 'socks5'}.contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.port < 1 ||
+        uri.port > 65535 ||
+        uri.userInfo.isNotEmpty ||
+        (uri.path.isNotEmpty && uri.path != '/') ||
+        uri.hasQuery ||
+        uri.hasFragment) {
+      throw MessageException(labels.invalidLinkTip);
+    }
+    final taken = {...reservedCustomProxyNames};
+    final routeLabel = label.replaceAll(RegExp(r'[,\r\n]'), ' ').trim();
+    final group = freeProxyName(
+      routeLabel.isEmpty ? 'Proxy' : routeLabel,
+      taken,
+    );
+    final node = freeProxyName(group, taken);
+    final yaml = await encodeYamlTask({
+      'proxies': [
+        {
+          'name': node,
+          'type': uri.scheme == 'socks5' ? 'socks5' : 'http',
+          'server': uri.host,
+          'port': uri.port,
+          if (uri.scheme == 'https') 'tls': true,
+          if (username.isNotEmpty) 'username': username,
+          if (password.isNotEmpty) 'password': password,
+        },
+      ],
+      'proxy-groups': [
+        {
+          'name': group,
+          'type': 'select',
+          'proxies': [node],
+        },
+      ],
+      'rules': ['MATCH,$group'],
+    });
+    final profile = await Profile.normal(label: label).saveFile(
+      utf8.encode(yaml),
+      validate: (path, _) => _core.validateConfig(path),
+    );
+    putProfile(profile);
+  }
+
   void touchProfile(int id) {
     final profile = ref.read(profilesProvider).getProfile(id);
     if (profile == null) return;

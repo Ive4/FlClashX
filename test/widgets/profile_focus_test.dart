@@ -39,6 +39,25 @@ class _RecordingProfilesAction extends ProfilesAction {
   Future<void> deleteProfile(int id) async => deleted.add(id);
 }
 
+class _RecordingLocalProxyAction extends ProfilesAction {
+  ({String name, String address, String username, String password})? saved;
+
+  @override
+  Future<void> addLocalProxyProfile({
+    required String name,
+    required String address,
+    String username = '',
+    String password = '',
+  }) async {
+    saved = (
+      name: name,
+      address: address,
+      username: username,
+      password: password,
+    );
+  }
+}
+
 Future<ProviderContainer> pumpProfiles(
   WidgetTester tester, {
   required List<Profile> profiles,
@@ -95,6 +114,42 @@ Future<ProviderContainer> pumpProfiles(
 }
 
 void main() {
+  testWidgets(
+    'add profile menu imports a local proxy with optional credentials',
+    (tester) async {
+      final action = _RecordingLocalProxyAction();
+      await pumpProfiles(
+        tester,
+        profiles: [urlProfile('Work')],
+        overrides: [profilesActionProvider.overrideWith(() => action)],
+      );
+      final labels = AppLocalizations.current;
+      await tester.tap(find.byTooltip(labels.addProfile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(labels.localProxies));
+      await tester.pumpAndSettle();
+
+      final fields = find.byType(TextFormField);
+      expect(fields, findsNWidgets(4));
+      expect(
+        tester.widget<EditableText>(find.byType(EditableText).last).obscureText,
+        isTrue,
+      );
+      await tester.enterText(fields.at(0), 'FatCat');
+      await tester.enterText(fields.at(1), '127.0.0.1:7899');
+      await tester.tap(find.text(labels.save));
+      await tester.pumpAndSettle();
+
+      expect(action.saved, (
+        name: 'FatCat',
+        address: '127.0.0.1:7899',
+        username: '',
+        password: '',
+      ));
+      expect(fields, findsNothing);
+    },
+  );
+
   testWidgets('profile cards can be enabled and disabled independently', (
     tester,
   ) async {
