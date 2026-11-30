@@ -13,7 +13,7 @@ const rustLockPath = 'core/rust/Cargo.lock';
 const legacyLockHash = '54803ad12af30844c027b6fa613f0ca61a4f7fe9c35f2a840acc22621f1fe695';
 const rustPackages = new Set([
   'meow-anytls', 'meow-api', 'meow-common', 'meow-config', 'meow-dns', 'meow-listener',
-  'meow-lwip', 'meow-proxy', 'meow-rules', 'meow-transport', 'meow-tunnel',
+  'meow-lwip', 'meow-proxy', 'meow-rules', 'meow-transport', 'meow-tunnel', 'meow-trie',
 ]);
 const scopes = new Set(['portable', 'fake', 'loopback', 'target']);
 const platformEngines = {
@@ -30,6 +30,7 @@ const evidenceLevels = new Set([
   'loopback',
   'local-environment',
   'real-signed-install',
+  'webview-original-observation',
 ]);
 const sha256 = /^[0-9a-f]{64}$/;
 const gitSha = /^[0-9a-f]{40}$/;
@@ -187,21 +188,86 @@ function verifyCompatibility(row, fixtures, repoRoot, usedReceipts) {
   }), 'baseline_receipt_mismatch', id);
 }
 
-function trackedRustFork(repoRoot, revision) {
-  const lock = readGitObject(repoRoot, 'blob', `${revision}:${rustLockPath}`)?.toString('utf8');
-  if (!lock) return undefined;
+function manifestTables(manifest) {
+  if (!manifest || /"""|'''/.test(manifest)) return [];
+  const sections = manifest.split(/^\s*\[([^\n]+)\][^\S\n]*(?:#[^\n]*)?$/m);
+  const tables = [];
+  for (let i = 1; i < sections.length; i += 2) {
+    const lines = sections[i + 1].split('\n')
+      .map((line) => line.trim()).filter((line) => line.length > 0 && !line.startsWith('#'));
+    tables.push({ header: sections[i].trim(), lines });
+  }
+  return tables;
+}
 
-  const packages = new Map();
+function manifestForkSource(tables) {
+  // The patch declaration must identify an exact Git revision for each crate.
+  const entries = new Map();
+  let patchedCratesIo = false;
+  for (const { header, lines } of tables) {
+    if (header === 'replace' || header.startsWith('replace.')) return undefined;
+    if (!header.startsWith('patch.')) continue;
+    if (header !== 'patch.crates-io') {
+      if (header.includes('meow-') || lines.some((line) => line.includes('meow-'))) return undefined;
+      continue;
+    }
+    if (patchedCratesIo) return undefined;
+    patchedCratesIo = true;
+    for (const line of lines) {
+      if (!line.includes('meow-')) continue;
+      const rule = line.match(/^(meow-[\w-]+)\s*=\s*\{\s*git\s*=\s*"([^"?#\s]+)"\s*,\s*rev\s*=\s*"([0-9a-f]{40})"\s*\}\s*(?:#.*)?$/);
+      if (!rule) return undefined;
+      const [, name, url, rev] = rule;
+      if (!rustPackages.has(name) || entries.has(name)) return undefined;
+      entries.set(name, `git+${url}?rev=${rev}#${rev}`);
+    }
+  }
+  const sources = new Set(entries.values());
+  if (entries.size !== rustPackages.size || sources.size !== 1) return undefined;
+  return sources.values().next().value;
+}
+
+function usesCratesIoForMeow(tables) {
+  for (const { header, lines } of tables) {
+    if (!/(?:^|\.)(?:dev-|build-)?dependencies(?:\.|$)/.test(header)) continue;
+    if (header.includes('meow-')) return false;
+    for (const line of lines) {
+      if (!line.includes('meow-')) continue;
+      const declaration = line.match(/^(meow-[\w-]+)\s*=\s*("[^"]+"|\{[^{}]+\})\s*(?:#.*)?$/);
+      if (!declaration) return false;
+      const [, name, spec] = declaration;
+      if (!rustPackages.has(name) || /\b(?:path|git|registry|package|workspace)\b["']?\s*=/.test(spec)) return false;
+    }
+  }
+  return true;
+}
+
+function lockMatchesFork(lock, expectedSource) {
+  if (!lock) return false;
+  const packages = new Set();
   for (const section of lock.split(/^\[\[package\]\]\r?$/m).slice(1)) {
     const name = section.match(/^name = "([^"]+)"\r?$/m)?.[1];
-    if (!rustPackages.has(name)) continue;
-    const source = section.match(/^source = "(git\+[^"\s]+#[0-9a-f]{40})"\r?$/m)?.[1];
-    if (!source || packages.has(name)) return undefined;
-    packages.set(name, source);
+    if (!name?.startsWith('meow-')) continue;
+    const source = section.match(/^source = "([^"]+)"\r?$/m)?.[1];
+    if (source !== expectedSource || packages.has(name)) return false;
+    packages.add(name);
   }
-  const sources = new Set(packages.values());
-  if (packages.size !== rustPackages.size || sources.size !== 1) return undefined;
-  return sources.values().next().value;
+  return [...rustPackages].every((name) => packages.has(name));
+}
+
+function trackedRustFork(repoRoot, revision) {
+  const read = (path) => readGitObject(repoRoot, 'blob', `${revision}:${path}`)?.toString('utf8');
+  const coreTables = manifestTables(read('core/rust/Cargo.toml'));
+  if (coreTables.length === 0 || !usesCratesIoForMeow(coreTables)) return undefined;
+  const workspace = read('rewrite/Cargo.toml');
+  const tables = workspace === undefined ? coreTables : manifestTables(workspace);
+  if (workspace !== undefined && !tables.some(({ header }) => header === 'workspace')) {
+    return undefined;
+  }
+  if (workspace !== undefined && !usesCratesIoForMeow(tables)) return undefined;
+  const source = manifestForkSource(tables);
+  const lockPath = workspace === undefined ? rustLockPath : 'rewrite/Cargo.lock';
+  return source && lockMatchesFork(read(lockPath), source) ? source : undefined;
 }
 
 function verifyStylesheet(webview, stylesheet, id) {
@@ -219,13 +285,38 @@ function verifyStylesheet(webview, stylesheet, id) {
     'evidence_required',
     id,
   );
-  if (meetsFloor && stylesheet.kind === 'tailwind-4') return;
+  if (meetsFloor && stylesheet.kind === 'tailwind-4') return false;
   requireEvidence(
     stylesheet.kind === 'compatibility-retest' &&
       matches(stylesheet.originalSha256, sha256) && stylesheet.originalSha256 !== stylesheet.sha256,
     'webview_compatibility_retest_required',
     id,
   );
+  return true;
+}
+
+function verifyOriginalObservation(evidence, proof, identity, repoRoot, usedReceipts, id) {
+  const originals = evidence.filter((item) => item.level === 'webview-original-observation');
+  requireEvidence(originals.length === 1, 'webview_compatibility_retest_required', id);
+  const original = originals[0];
+  const { record, recordSha256, level, runId, stylesheet, ...observedIdentity } = original;
+  requireEvidence(
+    isDeepStrictEqual(observedIdentity, identity) &&
+      hasText(runId) && runId !== proof.runId &&
+      stylesheet?.kind === 'tailwind-4' && typeof stylesheet.passed === 'boolean' &&
+      stylesheet.sha256 === proof.checks.stylesheet.originalSha256,
+    'webview_compatibility_retest_required',
+    id,
+  );
+  const receipt = readReceipt({ record, recordSha256 }, repoRoot, usedReceipts, id);
+  requireEvidence(isDeepStrictEqual(receipt, {
+    schemaVersion: 1,
+    scope: 'target',
+    level,
+    ...identity,
+    runId,
+    stylesheet,
+  }), 'webview_original_receipt_mismatch', id);
 }
 
 function verifyPlatform(row, id, repoRoot, usedReceipts) {
@@ -258,9 +349,10 @@ function verifyPlatform(row, id, repoRoot, usedReceipts) {
   if (status !== 'passed') return;
   requireEvidence(installs.length === 1, 'evidence_required', id);
   const proof = installs[0];
-  const { appCommit, forkCommit, artifactSha256, checks } = proof;
+  const { appCommit, forkCommit, artifactSha256, targetId, runId, checks } = proof;
   requireEvidence(
     matches(appCommit, gitSha) && matches(forkCommit, gitSha) && matches(artifactSha256, sha256) &&
+    hasText(runId) && hasText(targetId) &&
     checks?.signedInstall === true && checks.css === true && checks.input === true &&
     Number.isFinite(checks.bottomNavCssPx) && checks.bottomNavCssPx > 0 &&
     Number.isFinite(checks.safeAreaCssPx) && checks.safeAreaCssPx >= 0,
@@ -268,12 +360,8 @@ function verifyPlatform(row, id, repoRoot, usedReceipts) {
     id,
   );
   requireEvidence(platformEngines[platform] === webview.engine, 'invalid_webview_engine', id);
-  verifyStylesheet(webview, checks.stylesheet, id);
-  const receipt = readReceipt(proof, repoRoot, usedReceipts, id);
-  requireEvidence(isDeepStrictEqual(receipt, {
-    schemaVersion: 1,
-    level: 'real-signed-install',
-    scope: 'target',
+  const needsOriginal = verifyStylesheet(webview, checks.stylesheet, id);
+  const identity = {
     platform,
     arch,
     version,
@@ -282,8 +370,18 @@ function verifyPlatform(row, id, repoRoot, usedReceipts) {
     appCommit,
     forkCommit,
     artifactSha256,
+    targetId,
+  };
+  const receipt = readReceipt(proof, repoRoot, usedReceipts, id);
+  requireEvidence(isDeepStrictEqual(receipt, {
+    schemaVersion: 1,
+    level: 'real-signed-install',
+    scope: 'target',
+    ...identity,
+    runId,
     checks,
   }), 'signed_receipt_mismatch', id);
+  if (needsOriginal) verifyOriginalObservation(evidence, proof, identity, repoRoot, usedReceipts, id);
   const trackedSource = trackedRustFork(repoRoot, 'HEAD');
   requireEvidence(trackedSource !== undefined, 'tracked_rewrite_fork_required', id);
   requireEvidence(trackedSource.endsWith(`#${forkCommit}`), 'rewrite_fork_mismatch', id);

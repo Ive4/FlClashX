@@ -85,6 +85,8 @@ function sampleAcceptance() {
               appCommit: 'b'.repeat(40),
               forkCommit: 'c'.repeat(40),
               artifactSha256: 'd'.repeat(64),
+              targetId: 'lab-device',
+              runId: 'signed-install-run',
               record: 'rewrite/acceptance/runs/windows-candidate.json',
               recordSha256: 'f'.repeat(64),
               checks: {
@@ -264,10 +266,12 @@ function indexBlob(root, path, bytes) {
 
 const rustPackages = [
   'meow-anytls', 'meow-api', 'meow-common', 'meow-config', 'meow-dns', 'meow-listener',
-  'meow-lwip', 'meow-proxy', 'meow-rules', 'meow-transport', 'meow-tunnel',
+  'meow-lwip', 'meow-proxy', 'meow-rules', 'meow-transport', 'meow-tunnel', 'meow-trie',
 ];
 
-function sampleRepository(t, { pin = true, mixedPin = false, stagedPin = false } = {}) {
+function sampleRepository(t, {
+  pin = true, mixedPin = false, stagedPin = false, manifestPin = true, workspace = false,
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), 'flclash-z11-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   git(root, ['clone', '--quiet', '--shared', '--no-checkout', projectRoot, '.']);
@@ -280,17 +284,34 @@ function sampleRepository(t, { pin = true, mixedPin = false, stagedPin = false }
   const run = row.evidence[0];
   run.fixtureSha256 = sourceFixture.sha256;
   const install = platform.verification.evidence[0];
+  let lockOnlyCommit;
   if (pin) {
+    const forkUrl = 'https://example.invalid/meow-rs';
     const dependencyLock = rustPackages.map((name, index) => {
       const revision = mixedPin && index === 0 ? 'e'.repeat(40) : install.forkCommit;
-      return `[[package]]\nname = "${name}"\nversion = "0.28.0"\nsource = "git+https://example.invalid/meow-rs?rev=${revision}#${revision}"\n`;
+      return `[[package]]\nname = "${name}"\nversion = "0.28.0"\nsource = "git+${forkUrl}?rev=${revision}#${revision}"\n`;
     }).join('\n');
     indexBlob(root, 'core/rust/Cargo.lock', dependencyLock);
+    lockOnlyCommit = commitIndex(root);
+    if (manifestPin) {
+      const patches = rustPackages.map(
+        (name) => `${name} = { git = "${forkUrl}", rev = "${install.forkCommit}" }`,
+      ).join('\n');
+      if (workspace) {
+        indexBlob(root, 'rewrite/Cargo.toml', `[workspace]\nmembers = ["src-tauri"]\n\n[patch.crates-io]\n${patches}\n`);
+        indexBlob(root, 'rewrite/src-tauri/Cargo.toml', [
+          '[package]', 'name = "candidate-app"', 'version = "0.1.0"',
+          '[dependencies]', 'flclash-core = { path = "../../core/rust" }',
+        ].join('\n'));
+        indexBlob(root, 'rewrite/Cargo.lock', dependencyLock);
+      } else {
+        const baseline = git(root, ['cat-file', 'blob', `${legacyCommit}:core/rust/Cargo.toml`]);
+        const manifest = baseline.replace(/\[patch\.crates-io\][\s\S]*?(?=\n\[profile\.release\])/, `[patch.crates-io]\n${patches}\n`);
+        indexBlob(root, 'core/rust/Cargo.toml', manifest);
+      }
+    }
     if (!stagedPin) {
-      const tree = git(root, ['write-tree']);
-      const commit = git(root, ['-c', 'user.name=Fixture Author', '-c', 'user.email=fixture@example.invalid',
-        'commit-tree', tree, '-p', legacyCommit, '-m', 'Test candidate pin']);
-      git(root, ['update-ref', 'HEAD', commit]);
+      git(root, ['update-ref', 'HEAD', commitIndex(root)]);
     }
   } else {
     git(root, ['update-ref', 'HEAD', legacyCommit]);
@@ -323,7 +344,12 @@ function sampleRepository(t, { pin = true, mixedPin = false, stagedPin = false }
 
   setRunReceipt();
   setInstallReceipt();
-  return { root, acceptance, row, run, platform, install, setRunReceipt, setInstallReceipt };
+  return { root, acceptance, row, run, platform, install, setRunReceipt, setInstallReceipt, lockOnlyCommit };
+}
+
+function commitIndex(root) {
+  return git(root, ['-c', 'user.name=Fixture Author', '-c', 'user.email=fixture@example.invalid',
+    'commit-tree', git(root, ['write-tree']), '-p', legacyCommit, '-m', 'Test candidate pin']);
 }
 
 test('matching typed receipts and a committed candidate pin can pass', (t) => {
@@ -436,6 +462,45 @@ test('a pre-pin candidate commit cannot borrow the current lockfile pin', (t) =>
   assert.throws(() => verifyEvidence(acceptance, { repoRoot: root }), /candidate_rewrite_fork_mismatch/);
 });
 
+test('a lock-only pin cannot certify either app tree', (t) => {
+  const canonical = sampleRepository(t, { manifestPin: false });
+  assert.throws(
+    () => verifyEvidence(canonical.acceptance, { repoRoot: canonical.root }),
+    /tracked_rewrite_fork_required/,
+  );
+  const candidate = sampleRepository(t);
+  candidate.install.appCommit = candidate.lockOnlyCommit;
+  candidate.setInstallReceipt();
+  assert.throws(
+    () => verifyEvidence(candidate.acceptance, { repoRoot: candidate.root }),
+    /candidate_rewrite_fork_mismatch/,
+  );
+});
+
+test('a rewrite workspace can own the effective patch and lock', (t) => {
+  const { root, acceptance, install, setInstallReceipt } = sampleRepository(t, { workspace: true });
+  assert.doesNotThrow(() => verifyEvidence(acceptance, { repoRoot: root }));
+  const workspaceManifest = git(root, ['cat-file', 'blob', 'HEAD:rewrite/Cargo.toml']);
+  indexBlob(root, 'rewrite/Cargo.toml', workspaceManifest.replace(/^meow-trie = .*$/m, ''));
+  git(root, ['update-ref', 'HEAD', commitIndex(root)]);
+  install.appCommit = git(root, ['rev-parse', 'HEAD']);
+  setInstallReceipt();
+  assert.throws(() => verifyEvidence(acceptance, { repoRoot: root }), /tracked_rewrite_fork_required/);
+});
+
+test('a direct vendor dependency cannot bypass an otherwise matching workspace pin', (t) => {
+  const { root, acceptance, install, setInstallReceipt } = sampleRepository(t, { workspace: true });
+  const coreManifest = git(root, ['cat-file', 'blob', 'HEAD:core/rust/Cargo.toml']);
+  indexBlob(root, 'core/rust/Cargo.toml', coreManifest.replace(
+    /^meow-common = "=0\.28\.0"$/m,
+    'meow-common = { path = "vendor/meow-common" }',
+  ));
+  git(root, ['update-ref', 'HEAD', commitIndex(root)]);
+  install.appCommit = git(root, ['rev-parse', 'HEAD']);
+  setInstallReceipt();
+  assert.throws(() => verifyEvidence(acceptance, { repoRoot: root }), /tracked_rewrite_fork_required/);
+});
+
 test('a tree containing the pin cannot masquerade as the app commit', (t) => {
   const { root, acceptance, install, setInstallReceipt } = sampleRepository(t);
   install.appCommit = git(root, ['rev-parse', 'HEAD^{tree}']);
@@ -443,7 +508,18 @@ test('a tree containing the pin cannot masquerade as the app commit', (t) => {
   assert.throws(() => verifyEvidence(acceptance, { repoRoot: root }), /candidate_commit_required/);
 });
 
-test('below-floor CSS needs a measured compatibility retest on the same target', (t) => {
+test('an original hash alone does not prove a below-floor retest', (t) => {
+  const { root, acceptance, platform, install, setInstallReceipt } = sampleRepository(t);
+  platform.webview = { engine: 'webview2', version: '110.0.0.0' };
+  install.webview = platform.webview;
+  install.checks.stylesheet = {
+    kind: 'compatibility-retest', sha256: 'b'.repeat(64), originalSha256: 'a'.repeat(64), passed: true,
+  };
+  setInstallReceipt();
+  assert.throws(() => verifyEvidence(acceptance, { repoRoot: root }), /webview_compatibility_retest_required/);
+});
+
+test('below-floor CSS needs distinct archived executions on the same build and target', (t) => {
   const { root, acceptance, platform, install, setInstallReceipt } = sampleRepository(t);
   for (const webview of [
     { engine: 'webview2', version: '110.0.0.0' },
@@ -462,11 +538,39 @@ test('below-floor CSS needs a measured compatibility retest on the same target',
       kind: 'compatibility-retest', sha256: 'b'.repeat(64), originalSha256: original.sha256, passed: true,
     };
     setInstallReceipt();
+    const { platform: name, arch, version, packageKind, appCommit, artifactSha256, forkCommit, targetId } = install;
+    const observation = {
+      level: 'webview-original-observation',
+      platform: name, arch, version, packageKind, appCommit, artifactSha256, forkCommit, webview, targetId,
+      runId: 'original-build-run',
+      stylesheet: { ...original, passed: false },
+    };
+    const record = 'rewrite/acceptance/runs/windows-original.json';
+    const archiveOriginal = (changes = {}, receiptChanges = {}) => {
+      const claim = { ...observation, ...changes };
+      const receipt = JSON.stringify({ schemaVersion: 1, scope: 'target', ...claim, ...receiptChanges });
+      platform.verification.evidence = [install, { ...claim, record, recordSha256: indexBlob(root, record, receipt) }];
+    };
+    archiveOriginal();
     assert.doesNotThrow(() => verifyEvidence(acceptance, { repoRoot: root }));
 
-    install.checks.stylesheet.sha256 = original.sha256;
-    setInstallReceipt();
-    assert.throws(() => verifyEvidence(acceptance, { repoRoot: root }), /webview_compatibility_retest_required/);
+    for (const changes of [
+      { runId: install.runId },
+      { webview: { ...webview, version: '999.0' } },
+      { artifactSha256: '0'.repeat(64) },
+      { appCommit: legacyCommit },
+      { arch: 'arm64' },
+      { targetId: 'other-device' },
+      { stylesheet: { ...original, sha256: 'b'.repeat(64) } },
+    ]) {
+      archiveOriginal(changes);
+      assert.throws(() => verifyEvidence(acceptance, { repoRoot: root }), /webview_compatibility_retest_required/);
+    }
+    archiveOriginal({}, { runId: 'unrelated-run' });
+    assert.throws(() => verifyEvidence(acceptance, { repoRoot: root }), /webview_original_receipt_mismatch/);
+    archiveOriginal();
+    platform.verification.evidence[1].recordSha256 = '0'.repeat(64);
+    assert.throws(() => verifyEvidence(acceptance, { repoRoot: root }), /evidence_record_sha256_mismatch/);
   }
 });
 
