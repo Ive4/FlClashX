@@ -1,0 +1,221 @@
+import { expect, test, type Page } from '@playwright/test';
+import { join } from 'node:path';
+
+const navItems = ['首页', '订阅', '记录', '设置'];
+const designSize = { width: 440, height: 956 };
+const shortSize = { width: 320, height: 640 };
+
+function openHome(page: Page, fixture: string) {
+  return page.goto(`/home?fixture=${fixture}`);
+}
+
+async function confirmTakeover(page: Page) {
+  await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:confirm')));
+}
+
+test.describe('after first launch', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('flclashx.disclaimer', '1'));
+  });
+
+  for (const size of [shortSize, designSize]) {
+    test(`tabs_survive_short_window_and_keyboard ${size.width}×${size.height}`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await openHome(page, 'connected');
+      const mainNav = page.getByRole('navigation', { name: '主导航' });
+      await expect(mainNav.getByRole('link')).toHaveText(navItems);
+      await expect(mainNav.getByRole('link', { name: '首页' })).toHaveAttribute('aria-current', 'page');
+      await expect(mainNav).toBeInViewport();
+
+      await mainNav.getByRole('link', { name: '首页' }).focus();
+      for (const name of navItems.slice(1)) {
+        await page.keyboard.press('Tab');
+        const currentLink = mainNav.getByRole('link', { name });
+        await expect(currentLink).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+        await expect(currentLink).toHaveAttribute('aria-current', 'page');
+        await expect(currentLink).toBeFocused();
+        await expect(mainNav).toBeInViewport();
+      }
+
+      await mainNav.getByRole('link', { name: '首页' }).click();
+      const currentNode = page.getByRole('link', { name: /已选节点.*自动选择.*香港 01/ });
+      await currentNode.focus();
+      await page.keyboard.press('Enter');
+      await expect(page).toHaveURL(/\/nodes$/);
+      await expect(page.getByRole('heading', { name: '节点选择' })).toBeFocused();
+      await expect(mainNav.getByRole('link', { name: '首页' })).toHaveAttribute('aria-current', 'page');
+      await expect(mainNav).toBeInViewport();
+    });
+  }
+
+  test('connection_uses_confirmed_takeover', async ({ page }) => {
+    await openHome(page, 'start');
+    const toggle = page.getByRole('switch', { name: '连接' });
+    await expect(toggle).not.toBeChecked();
+    await toggle.click();
+    await expect(page.getByText('接管未生效', { exact: true })).toBeVisible();
+    await expect(toggle).not.toBeChecked();
+    await confirmTakeover(page);
+    await expect(page.getByText('已连接', { exact: true })).toBeVisible();
+    await expect(toggle).toBeChecked();
+    await toggle.click();
+    await expect(page.getByText('已断开', { exact: true })).toBeVisible();
+    await expect(toggle).not.toBeChecked();
+  });
+
+  test('keeps controls consistent when receipts arrive before runtime events', async ({ page }) => {
+    await openHome(page, 'receiptFirst');
+    const toggle = page.getByRole('switch', { name: '连接' });
+    const receipt = page.locator('html');
+    await toggle.click();
+    await expect(receipt).toHaveAttribute('data-receipt', 'start');
+    await expect(toggle).not.toBeChecked();
+    await expect(toggle).toBeDisabled();
+    await expect(page.getByRole('button', { name: '停止', exact: true })).toBeEnabled();
+    await confirmTakeover(page);
+    await expect(toggle).toBeChecked();
+    await toggle.click();
+    await expect(receipt).toHaveAttribute('data-receipt', 'stop');
+    await expect(toggle).toBeChecked();
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      window.dispatchEvent(new Event('flclash:e2e:traffic'));
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    }));
+    await expect(toggle).toBeDisabled();
+    await confirmTakeover(page);
+    await expect(toggle).toBeEnabled();
+    await expect(toggle).not.toBeChecked();
+  });
+
+  test('allows a new start after cancelling before the host starts', async ({ page }) => {
+    await openHome(page, 'receiptFirst');
+    const toggle = page.getByRole('switch', { name: '连接' });
+    await toggle.click();
+    await expect(page.locator('html')).toHaveAttribute('data-receipt', 'start');
+    await page.getByRole('button', { name: '停止', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-receipt', 'stop');
+    await expect(toggle).not.toBeChecked();
+    await expect(toggle).toBeEnabled();
+  });
+
+  test('does not present an arbitrary group selection as the active exit', async ({ page }) => {
+    await openHome(page, 'ambiguous');
+    const nodes = page.getByRole('link', { name: /节点.*规则决定出口/ });
+    await expect(nodes).toBeVisible();
+    await expect(nodes).not.toContainText('香港 01');
+    await expect(nodes).not.toContainText('东京 02');
+    await expect(nodes).not.toContainText('32 ms');
+  });
+
+  test('explains how to recover a failed takeover while another is active', async ({ page }) => {
+    await openHome(page, 'partial');
+    await page.getByRole('link', { name: /连接详情.*部分接管失败/ }).click();
+    await expect(page.getByText('关闭连接会同时停止已生效的 TUN。')).toBeVisible();
+    await expect(page.getByRole('link', { name: '返回首页' })).toBeEnabled();
+  });
+
+  for (const scenario of [
+    { fixture: 'local', status: '仅本地监听', detail: '系统流量未接管', checked: false },
+    { fixture: 'partial', status: '部分接管失败', detail: '系统代理接管失败', checked: true },
+    { fixture: 'takeoverFailed', status: '部分接管失败', detail: '系统代理接管失败', checked: false },
+  ]) {
+    test(`shows the actual takeover in ${scenario.fixture}`, async ({ page }) => {
+      await openHome(page, scenario.fixture);
+      await expect(page.getByText(scenario.status, { exact: true })).toBeVisible();
+      await expect(page.getByText(scenario.detail, { exact: true })).toBeVisible();
+      await expect(page.getByRole('switch', { name: '连接' })).toHaveAttribute('aria-checked', String(scenario.checked));
+      if (!scenario.checked) await expect(page.getByRole('button', { name: '停止' })).toBeEnabled();
+    });
+  }
+
+  test('a stop can supersede a start awaiting permission', async ({ page }) => {
+    await openHome(page, 'permission');
+    await page.getByRole('switch', { name: '连接' }).click();
+    await expect(page.getByText('等待授权', { exact: true })).toBeVisible();
+    await expect(page.getByRole('switch', { name: '连接' })).not.toBeChecked();
+    await page.getByRole('button', { name: '停止' }).click();
+    await expect(page.getByText('已断开', { exact: true })).toBeVisible();
+    await confirmTakeover(page);
+    await expect(page.getByRole('switch', { name: '连接' })).not.toBeChecked();
+    await expect(page.getByText('已断开', { exact: true })).toBeVisible();
+  });
+
+  test('shows denied permission and rollback separately', async ({ page }) => {
+    await openHome(page, 'denied');
+    await expect(page.getByText('权限被拒绝', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '检查授权' })).toBeEnabled();
+    await openHome(page, 'rollback');
+    await expect(page.getByText('当前沿用上次成功', { exact: true })).toBeVisible();
+    await expect(page.getByRole('switch', { name: '连接' })).toBeChecked();
+    await page.getByRole('link', { name: '查看错误' }).click();
+    await expect(page.getByText('配置验证失败', { exact: true })).toBeVisible();
+  });
+
+  test('plain browser entry exposes an unavailable host', async ({ page }) => {
+    await page.goto('/home');
+    await expect(page.getByText('无法连接宿主', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '重新读取' })).toBeEnabled();
+    await expect(page.getByRole('switch')).toHaveCount(0);
+  });
+
+  test('keeps the short-window scroll position and bottom navigation through resize', async ({ page }) => {
+    await page.setViewportSize(shortSize);
+    await openHome(page, 'connected');
+    await expect(page.getByRole('link', { name: /github\.com/ })).toBeAttached();
+    const main = page.getByRole('main');
+    await main.evaluate((element) => { element.scrollTop = 100; });
+    const scroll = await main.evaluate((element) => element.scrollTop);
+    expect(scroll).toBeGreaterThan(0);
+    await page.setViewportSize({ width: 360, height: 640 });
+    await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(scroll);
+    const nav = page.getByRole('navigation', { name: '主导航' });
+    await expect(nav.getByRole('link', { name: '首页' })).toHaveAttribute('aria-current', 'page');
+    await expect(nav).toBeInViewport();
+  });
+
+  test('connected design comparison at full, short and enlarged-text sizes', async ({ page }) => {
+    await page.setViewportSize(designSize);
+    await openHome(page, 'connected');
+    await expect(page.getByText('3.6 MB/s', { exact: true })).toBeVisible();
+    await expect(page.getByText('520 KB/s', { exact: true })).toBeVisible();
+    await expect(page.getByText('32 ms', { exact: true })).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:traffic')));
+    await expect(page.getByRole('img', { name: '近期下载与上传速率' })).toBeVisible();
+    await expect(page.getByRole('link', { name: /当前订阅.*青屿网络/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: /wikipedia\.org/ })).toBeInViewport();
+
+    const screenshotDir = process.env.FLCLASH_E2E_SCREENSHOTS;
+    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'home-440x956-light.png') });
+
+    await page.setViewportSize(shortSize);
+    await page.emulateMedia({ colorScheme: 'dark' });
+    const nav = page.getByRole('navigation', { name: '主导航' });
+    await expect(nav).toBeInViewport();
+    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'home-320x640-dark.png') });
+
+    await page.addStyleTag({ content: 'html { font-size: 200%; }' });
+    await expect(nav).toBeInViewport();
+    const node = page.getByRole('link', { name: /已选节点.*自动选择.*香港 01/ });
+    await node.focus();
+    await expect(node).toBeInViewport();
+    await expect.poll(() => node.getByText('香港 01', { exact: true }).evaluate((element) => (
+      element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight)
+    ))).toBeLessThanOrEqual(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(shortSize.width);
+    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'home-320x640-text-200.png') });
+  });
+});
+
+test('first launch gates subscription entry until the versioned disclaimer is accepted', async ({ page }) => {
+  await openHome(page, 'empty');
+  await expect(page.getByRole('heading', { name: '免责声明' })).toBeVisible();
+  await expect(page.getByRole('link', { name: '添加订阅' })).toHaveCount(0);
+  await page.getByRole('button', { name: '同意并继续' }).click();
+  await expect(page.getByRole('link', { name: '添加订阅' })).toBeVisible();
+  await page.reload();
+  await page.getByRole('link', { name: '添加订阅' }).click();
+  await expect(page).toHaveURL(/\/profiles\/import$/);
+  await expect(page.getByRole('heading', { name: '添加订阅' })).toBeVisible();
+});

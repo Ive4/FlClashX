@@ -1,4 +1,4 @@
-import { parseSnapshot, type AppClient } from './bridge.ts';
+import { contractError, parseSnapshot, type AppClient } from './bridge.ts';
 import {
   BRIDGE_VERSION,
   type AppEvent,
@@ -106,13 +106,19 @@ export async function followRuntime(
         for (const event of batch) {
           if (closed) return;
           const eventSession = event.cursor.sessionId;
-          if (eventSession !== current.cursor.sessionId && !retiredSessions.has(eventSession)) {
+          const newSession = eventSession !== current.cursor.sessionId && !retiredSessions.has(eventSession);
+          if (newSession) {
             await resnapshot();
+            if (closed) return;
+          }
+          if (cursorDecision(current.cursor, event) === 'resnapshot') {
+            await resnapshot();
+            if (closed) return;
           }
           switch (cursorDecision(current.cursor, event)) {
             case 'ignore': break;
             case 'apply': publish(applyEvent(current, event)); break;
-            case 'resnapshot': await resnapshot(); break;
+            case 'resnapshot': throw contractError('stale_session', true);
           }
         }
       }

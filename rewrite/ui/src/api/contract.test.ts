@@ -25,7 +25,7 @@ import {
   isWriteRequest,
 } from './generated.validators.js';
 import { MockAppClient } from './mock.ts';
-import { cursorDecision, followRuntime } from './runtime.ts';
+import { applyEvent, cursorDecision, followRuntime } from './runtime.ts';
 
 function fixture(file: string): unknown {
   return JSON.parse(readFileSync(new URL('../../../fixtures/v1/' + file, import.meta.url), 'utf8'));
@@ -46,6 +46,11 @@ const noConfiguration = parseSnapshot(field(scenarios, 'noConfiguration'));
 const restarted = parseSnapshot(field(scenarios, 'restarted'));
 const [old, duplicate, next, gap] = array(fixture('session-events.json')).map(parseEvent);
 assert(old && duplicate && next && gap);
+const firstRestartEvent = parseEvent({
+  ...next,
+  cursor: { ...restarted.cursor, sequence: '1' },
+  previousSequence: restarted.cursor.sequence,
+});
 
 test('keeps large IDs and source ordering lossless', () => {
   const inputs = fixture('profiles.json');
@@ -184,12 +189,53 @@ test('confirms a newly observed session against the host snapshot', async () => 
     observed.reject,
   );
   mock.replaceSnapshot(restarted);
-  mock.emit({
-    ...next,
-    cursor: { ...next.cursor, sessionId: restarted.cursor.sessionId },
-  });
-  assert.deepEqual(await observed.promise, restarted);
+  mock.emit(firstRestartEvent);
+  assert.deepEqual(await observed.promise, applyEvent(restarted, firstRestartEvent));
   stop();
+});
+
+test('replays the event that triggered recovery if the snapshot bridges the gap', async () => {
+  const mock = new MockAppClient(noConfiguration);
+  const received: AppSnapshot[] = [];
+  const errors: unknown[] = [];
+  const bridged = parseSnapshot({
+    ...noConfiguration,
+    cursor: { ...gap.cursor, sequence: gap.previousSequence },
+  });
+  let hostSnapshot = noConfiguration;
+  const client: AppClient = {
+    subscribe: mock.subscribe.bind(mock),
+    read: mock.read.bind(mock),
+    write: mock.write.bind(mock),
+    snapshot: async () => hostSnapshot,
+  };
+  const stop = await followRuntime(client, (value) => received.push(value), (error) => errors.push(error));
+
+  hostSnapshot = bridged;
+  mock.emit(gap);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  stop();
+
+  assert.deepEqual(errors, []);
+  assert.deepEqual(received.map(({ cursor }) => cursor), [noConfiguration.cursor, bridged.cursor, gap.cursor]);
+  assert.deepEqual(received.at(-1)?.state.phase, { kind: 'stopped' });
+});
+
+test('reports a remaining gap so the UI can reconnect', async () => {
+  const mock = new MockAppClient(noConfiguration);
+  const received: AppSnapshot[] = [];
+  const errors: unknown[] = [];
+  const stop = await followRuntime(mock, (value) => received.push(value), (error) => errors.push(error));
+
+  mock.emit(gap);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  mock.emit(next);
+  stop();
+
+  assert.deepEqual(received, [noConfiguration]);
+  assert.equal(errors.length, 1);
+  assert(isAppError(errors[0]));
+  assert.equal(errors[0].code, 'stale_session');
 });
 
 test('mock deduplicates retries with the same request ID', async () => {
@@ -354,14 +400,13 @@ test('rechecks a new event session after a stale host snapshot', async () => {
     },
   };
   const stop = await followRuntime(client, (snapshot) => published.push(snapshot), (error) => { throw error; });
-  const newSessionEvent = { ...next, cursor: { ...next.cursor, sessionId: restarted.cursor.sessionId } };
-  mock.emit(newSessionEvent);
+  mock.emit(firstRestartEvent);
   await firstProbe.promise;
   mock.replaceSnapshot(restarted);
-  mock.emit(newSessionEvent);
+  mock.emit(firstRestartEvent);
   await new Promise<void>((resolve) => setImmediate(resolve));
   stop();
-  assert.deepEqual(published.map(({ cursor }) => cursor), [noConfiguration.cursor, restarted.cursor]);
+  assert.deepEqual(published.map(({ cursor }) => cursor), [noConfiguration.cursor, firstRestartEvent.cursor]);
 });
 
 test('keeps the order and each filter when automatic routing uses same-name groups', () => {

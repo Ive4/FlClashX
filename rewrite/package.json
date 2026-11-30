@@ -13,16 +13,34 @@
     "typecheck:contract": "tsc --project ui/tsconfig.contract.json",
     "generate:contract": "node scripts/generate-contract.mjs",
     "check:contract": "npm run generate:contract -- --check && npm run typecheck:contract && npm run test:contract",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "dev": "vite --config ui/vite.config.ts",
+    "build": "tsc --project ui/tsconfig.json && vite build --config ui/vite.config.ts",
+    "test:e2e": "playwright test --config ui/playwright.config.ts"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.13.0"
+    "@radix-ui/react-slot": "1.2.4",
+    "@radix-ui/react-switch": "1.2.6",
+    "@tauri-apps/api": "2.13.0",
+    "clsx": "2.1.1",
+    "lucide-react": "0.553.0",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "react-router": "7.18.7",
+    "tailwind-merge": "3.4.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.61.1",
+    "@tailwindcss/vite": "4.1.17",
     "@tauri-apps/cli": "2.13.0",
     "@types/node": "26.6.11",
+    "@types/react": "19.2.2",
+    "@types/react-dom": "19.2.2",
+    "@vitejs/plugin-react": "5.2.0",
     "ajv": "8.20.0",
     "json-schema-to-typescript": "16.0.0",
-    "typescript": "7.0.2"
+    "tailwindcss": "4.1.17",
+    "typescript": "7.0.2",
+    "vite": "7.3.8"
   }
 }
