@@ -5,8 +5,7 @@
   "rustReference": {
     "version": "0.28.0",
     "upstreamCommit": "80816302e7ad8f868fdf1619a11bf3c8121696dd",
-    "lockFixture": "rust-lockfile",
-    "rewriteForkCommit": null
+    "lockFixture": "rust-lockfile"
   },
   "fixtures": [
     {
@@ -68,6 +67,12 @@
       "kind": "baseline-source",
       "path": "test/common/link_receiver_test.dart",
       "sha256": "5193a396f374d583f8a0addb24c9491818eb508f335fb207f19d0bef8c7007b0"
+    },
+    {
+      "id": "tv-phone-confirmation",
+      "kind": "baseline-source",
+      "path": "lib/views/profiles/add.dart",
+      "sha256": "aa89694b133af91766fc8571563927bfa255a791da85385ea4c77f3b79f5bf7b"
     },
     {
       "id": "rust-lockfile",

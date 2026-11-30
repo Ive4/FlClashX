@@ -2,33 +2,37 @@
   {
     "id": "subscription-refresh-failure",
     "platform": "portable",
+    "scope": "fake",
     "featureIds": [
       "F01",
       "F14"
     ],
+    "fixtureId": "profiles-save",
     "fixtureSha256": "7be1141ac16fe44cb297854a2452ccf2153f55e3d3a35f0c580eb931b87d82dd",
     "expected": {
       "failedRefreshKeepsCachedProfile": true,
-      "runningStatePreserved": true
+      "reportedCoreProviderStatus": "connected",
+      "configValidationCalls": 0
     },
     "observed": null,
     "status": "pending",
     "evidence": [
       {
         "level": "source-inspection",
-        "fixtureId": "profiles-save",
-        "assertion": "a failed download keeps the cached subscription and running state"
+        "assertion": "A loopback download returns 503. The cached subscription and provider status stay unchanged. The mocked Core receives no validation request."
       }
     ]
   },
   {
     "id": "fusion-same-name-groups",
     "platform": "portable",
+    "scope": "portable",
     "featureIds": [
       "F08",
       "F16",
       "F25"
     ],
+    "fixtureId": "profile-fusion",
     "fixtureSha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d",
     "expected": {
       "orderedRules": [
@@ -47,7 +51,6 @@
     "evidence": [
       {
         "level": "source-inspection",
-        "fixtureId": "profile-fusion",
         "assertion": "TestProfileFusionKeepsReferencesInTheirSources"
       }
     ]
@@ -55,11 +58,13 @@
   {
     "id": "fusion-bad-source-fallback",
     "platform": "portable",
+    "scope": "portable",
     "featureIds": [
       "F16",
       "F17",
       "F48"
     ],
+    "fixtureId": "profile-fusion",
     "fixtureSha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d",
     "expected": {
       "healthyNode": "flclash-42-hk",
@@ -71,19 +76,20 @@
     "evidence": [
       {
         "level": "source-inspection",
-        "fixtureId": "profile-fusion",
         "assertion": "TestProfileFusionKeepsHealthySourcesAndPreviousConfig"
       }
     ]
   },
   {
-    "id": "fusion-application-route",
+    "id": "fusion-chat-route-projection",
     "platform": "portable",
+    "scope": "portable",
     "featureIds": [
       "F28",
       "F29",
       "F30"
     ],
+    "fixtureId": "profile-fusion",
     "fixtureSha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d",
     "expected": {
       "firstRules": [
@@ -91,28 +97,56 @@
         "PROCESS-NAME,chat,__flclash_app_0"
       ],
       "matchingCandidate": "select",
-      "nodeNameContains": "hk",
-      "applicationRuleMatchesTun": true,
-      "applicationRuleMatchesHttp": false
+      "nodeNameContains": "hk"
     },
     "observed": null,
     "status": "pending",
     "evidence": [
       {
         "level": "source-inspection",
-        "fixtureId": "profile-fusion",
-        "assertion": "TestProfileFusionAddsAccessAndApplicationRulesFirst and TestLocalHTTPProxiesParticipateInLoadBalance (loopback and simulated ingress)"
+        "assertion": "TestProfileFusionAddsAccessAndApplicationRulesFirst verifies the rule order and parsed chat route projection."
+      }
+    ]
+  },
+  {
+    "id": "fusion-downloader-route-loopback",
+    "platform": "portable",
+    "scope": "loopback",
+    "featureIds": [
+      "F28",
+      "F29",
+      "F30"
+    ],
+    "fixtureId": "profile-fusion",
+    "fixtureSha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d",
+    "expected": {
+      "simulatedTunMatches": true,
+      "simulatedHttpIngressMatches": false,
+      "loopbackPayloads": [
+        "fatcat",
+        "fatcat",
+        "fatcat"
+      ]
+    },
+    "observed": null,
+    "status": "pending",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "assertion": "TestLocalHTTPProxiesParticipateInLoadBalance synthesizes downloader ingress and exercises two local HTTP proxy groups."
       }
     ]
   },
   {
     "id": "desktop-access-rule-projection",
     "platform": "portable",
+    "scope": "portable",
     "featureIds": [
       "F27",
       "F28",
       "F29"
     ],
+    "fixtureId": "application-rules",
     "fixtureSha256": "17916bdd844653fe09a34b985e0011f0472b0593be04c255fdbb0137ce5d73e0",
     "expected": {
       "exactWindowsPathEscaped": true,
@@ -124,7 +158,6 @@
     "evidence": [
       {
         "level": "source-inspection",
-        "fixtureId": "application-rules",
         "assertion": "blacklist scopes escaped exact Windows paths to TUN. The whitelist test ignores foreign IDs."
       }
     ]
@@ -132,12 +165,14 @@
   {
     "id": "android-vpn-permission",
     "platform": "android",
+    "scope": "fake",
     "featureIds": [
       "F02",
       "F03",
       "F42",
       "F52"
     ],
+    "fixtureId": "vpn-permission",
     "fixtureSha256": "573412e6d087b087b0184e557a23448dd07801ababcd752aa43d3173cf282a75",
     "expected": {
       "noForegroundAndConsentMissing": "refuse-with-permission-message",
@@ -148,7 +183,6 @@
     "evidence": [
       {
         "level": "source-inspection",
-        "fixtureId": "vpn-permission",
         "assertion": "a missing vpn permission is reported when no app is attached. A proxy-only start does not need the VPN permission (FakeHost)."
       }
     ]
@@ -156,10 +190,12 @@
   {
     "id": "node-selection-route-stamp",
     "platform": "portable",
+    "scope": "portable",
     "featureIds": [
       "F05",
       "F08"
     ],
+    "fixtureId": "node-selection",
     "fixtureSha256": "bd2b635308e191879e9fe88bfe8d22f854354d0aca356bf4a509705f4444aa37",
     "expected": {
       "initial": "node-a",
@@ -172,7 +208,6 @@
     "evidence": [
       {
         "level": "source-inspection",
-        "fixtureId": "node-selection",
         "assertion": "TestHandleChangeProxyReportsWhetherThePickMoved"
       }
     ]
@@ -180,10 +215,12 @@
   {
     "id": "legacy-settings-migration",
     "platform": "portable",
+    "scope": "fake",
     "featureIds": [
       "F48",
       "F54"
     ],
+    "fixtureId": "settings-migration",
     "fixtureSha256": "dec550c355a731621edd46476993f81c00646ac216fdc58405f8b6e7a4fbf6f6",
     "expected": {
       "cleanupFollowsSuccessfulSave": true,
@@ -195,7 +232,6 @@
     "evidence": [
       {
         "level": "source-inspection",
-        "fixtureId": "settings-migration",
         "assertion": "commits v0 cleanup and version only after migrated data is saved. A failed save preserves the legacy Clash config (fake store)."
       }
     ]
@@ -203,10 +239,12 @@
   {
     "id": "legacy-sqlite-migration",
     "platform": "portable",
+    "scope": "portable",
     "featureIds": [
       "F33",
       "F54"
     ],
+    "fixtureId": "sqlite-migration",
     "fixtureSha256": "b6680316d223eae081eb7304504de8dbd8563df1942bfe3d9b1245b5b1374cab",
     "expected": {
       "fromSchema": 1,
@@ -219,7 +257,6 @@
     "evidence": [
       {
         "level": "source-inspection",
-        "fixtureId": "sqlite-migration",
         "assertion": "a v1 database is left at the current schema version. Every v1 rule row is parsed into the new columns. The upgrade drops rows orphaned by earlier deletes."
       }
     ]
@@ -227,10 +264,12 @@
   {
     "id": "legacy-backup-entries",
     "platform": "portable",
+    "scope": "portable",
     "featureIds": [
       "F54",
       "F57"
     ],
+    "fixtureId": "backup-archive",
     "fixtureSha256": "d2b283b103c8a8120b3fa393c2c39b4e953fde1c408a2e6be65fa08cf73cc5e9",
     "expected": {
       "format": "tar.xz",
@@ -248,7 +287,6 @@
     "evidence": [
       {
         "level": "source-inspection",
-        "fixtureId": "backup-archive",
         "assertion": "the archive carries the database, the config and only the listed files. Restoring returns the rows and stages the files."
       }
     ]
@@ -256,9 +294,11 @@
   {
     "id": "legacy-xz-codec",
     "platform": "portable",
+    "scope": "portable",
     "featureIds": [
       "F54"
     ],
+    "fixtureId": "backup-xz",
     "fixtureSha256": "cde11f568771fea1ba66527c43315c98d7b0f1035eaada8d466078807bdca576",
     "expected": {
       "codec": "XZ/LZMA2",
@@ -271,7 +311,6 @@
     "evidence": [
       {
         "level": "source-inspection",
-        "fixtureId": "backup-xz",
         "assertion": "reads an XZ fixture produced by reference liblzma. A corrupted XZ checksum is rejected."
       },
       {
@@ -285,29 +324,67 @@
         "inputSha256": "155c69d410b5ff672337c0e44a220ac97295eac025c6cd4f9c49fa310e2a6dd2",
         "decodedBytes": 540,
         "corruptInputRejected": true
+      },
+      {
+        "level": "local-environment",
+        "scope": "portable",
+        "host": {
+          "platform": "windows",
+          "arch": "x64",
+          "version": "10.0.26300.0"
+        },
+        "appCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+        "decoder": "FlClashCore --backup-codec built with Rust 1.100.0 MSVC",
+        "binarySha256": "915fbedabac026ac5e1ec4862048ebb82903c361146fe0d104dbc9d09ea1c96e",
+        "inputSha256": "155c69d410b5ff672337c0e44a220ac97295eac025c6cd4f9c49fa310e2a6dd2",
+        "decodedBytes": 540,
+        "corruptInputResult": "invalidBackup"
       }
     ]
   },
   {
-    "id": "android-tv-phone-import",
-    "platform": "android-tv",
+    "id": "phone-import-receiver-loopback",
+    "platform": "portable",
+    "scope": "loopback",
     "featureIds": [
       "F13",
       "F62"
     ],
+    "fixtureId": "tv-phone-import",
     "fixtureSha256": "5193a396f374d583f8a0addb24c9491818eb508f335fb207f19d0bef8c7007b0",
     "expected": {
       "rejectsInvalidLink": true,
-      "acceptsOnlyFirstValidLink": true,
-      "requiresTvConfirmation": true
+      "acceptsOnlyFirstValidLink": true
     },
     "observed": null,
     "status": "pending",
     "evidence": [
       {
         "level": "source-inspection",
-        "fixtureId": "tv-phone-import",
-        "assertion": "LinkReceiver loopback cases and subscription import confirmation in lib/views/profiles/add.dart"
+        "assertion": "LinkReceiver loopback cases verify invalid and repeated submission handling."
+      }
+    ]
+  },
+  {
+    "id": "android-tv-phone-import",
+    "platform": "android-tv",
+    "scope": "target",
+    "featureIds": [
+      "F13",
+      "F62"
+    ],
+    "fixtureId": "tv-phone-confirmation",
+    "fixtureSha256": "aa89694b133af91766fc8571563927bfa255a791da85385ea4c77f3b79f5bf7b",
+    "expected": {
+      "requiresTvConfirmation": true
+    },
+    "observed": null,
+    "status": "blocked",
+    "reason": "No archived run on a physical Android TV.",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "assertion": "The TV-only source path requests LAN permission and confirms the received link in lib/views/profiles/add.dart."
       }
     ]
   }
