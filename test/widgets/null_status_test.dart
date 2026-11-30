@@ -1,6 +1,7 @@
 import 'package:fl_clash/common/app_localizations.dart';
 import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/providers/app.dart';
+import 'package:fl_clash/ui/loading.dart';
 import 'package:fl_clash/ui/null_status.dart';
 import 'package:fl_clash/ui/paged_sheet.dart';
 import 'package:fl_clash/ui/sheet.dart';
@@ -343,12 +344,13 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('shows neither side while the first load is pending', (
+  testWidgets('shows the spinner while the first load is pending', (
     tester,
   ) async {
     await tester.pumpWidget(_switcher(isEmpty: true, isLoading: true));
-    await tester.pumpAndSettle();
+    await tester.pump();
 
+    expect(find.byType(CommonCircleLoading), findsOneWidget);
     expect(find.byType(NullStatus), findsNothing);
     expect(find.byKey(const ValueKey('content')), findsNothing);
   });

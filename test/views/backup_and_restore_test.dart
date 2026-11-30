@@ -118,7 +118,16 @@ void main() {
                     service: service,
                     client: client,
                     launchBrowser: launchBrowser ?? (_) async => true,
-                    onBackup: (_, _) async {},
+                    onBackup:
+                        (deliver, {mergeFrom, existingCloudBackup}) async {
+                          if (mergeFrom != null) {
+                            await mergeFrom('merge.tar.xz');
+                          }
+                          if (existingCloudBackup != null) {
+                            await existingCloudBackup('existing.tar.xz');
+                          }
+                          await deliver('local.tar.xz');
+                        },
                     onRestore: (_, _) async {},
                   ),
                 ],
@@ -137,6 +146,88 @@ void main() {
       await tester.tap(find.text('Connect with token'));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
+    }
+
+    Future<void> pumpBackupDialog(WidgetTester tester) async {
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    Future<void> enterBackupPassword(
+      WidgetTester tester,
+      String password, {
+      bool creating = false,
+    }) async {
+      final fields = find.descendant(
+        of: find.byType(GitHubBackupPasswordDialog),
+        matching: find.byType(TextFormField),
+      );
+      expect(fields, findsNWidgets(creating ? 2 : 1));
+      await tester.enterText(fields.first, password);
+      if (creating) await tester.enterText(fields.last, password);
+      await tester.tap(find.widgetWithText(TextButton, 'Confirm'));
+      await pumpBackupDialog(tester);
+    }
+
+    for (final service in SnippetService.values) {
+      for (final mode in ['New', 'Merge', 'Replace', 'Failed replace']) {
+        testWidgets('${service.name} $mode backup uses the right password', (
+          tester,
+        ) async {
+          final client = _SnippetClient(service);
+          final create = mode == 'New';
+          final merge = mode == 'Merge';
+          final fail = mode == 'Failed replace';
+          final id = create ? null : 'saved';
+          if (id != null) {
+            client.backups.add(GitHubBackup(id, DateTime.utc(2026)));
+          }
+          const currentPassword = 'current password';
+          const newPassword = 'new password text';
+          client.currentPassword = currentPassword;
+          FlutterSecureStorage.setMockInitialValues({
+            'flclashx.${service.name}.session.v1': jsonEncode(
+              const GitHubSession(
+                token: 'token',
+                login: 'tester',
+                userId: 7,
+              ).toJson(),
+            ),
+          });
+          await pumpSync(tester, service, client);
+          await tester.tap(find.text('Upload encrypted backup'));
+          await pumpBackupDialog(tester);
+          if (!create) {
+            await tester.tap(find.text(merge ? 'Merge' : 'Replace'));
+            await pumpBackupDialog(tester);
+            expect(find.text('Current backup password'), findsOneWidget);
+            await enterBackupPassword(
+              tester,
+              fail ? 'wrong password' : currentPassword,
+            );
+          }
+          if (!merge) {
+            expect(find.text('Encrypt and upload'), findsOneWidget);
+            await enterBackupPassword(tester, newPassword, creating: true);
+          }
+          await tester.pumpAndSettle();
+          expect(client.transfers, [
+            if (!create)
+              (
+                id: id,
+                path: merge ? 'merge.tar.xz' : 'existing.tar.xz',
+                password: fail ? 'wrong password' : currentPassword,
+              ),
+            if (!fail)
+              (
+                id: id,
+                path: 'local.tar.xz',
+                password: merge ? currentPassword : newPassword,
+              ),
+          ]);
+          expect(tester.takeException(), isNull);
+        });
+      }
     }
 
     for (final service in SnippetService.values) {
@@ -307,6 +398,43 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+  });
+
+  testWidgets('cloud app rules have a separate device-local restore option', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    tester.view.physicalSize = const Size(800, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const TestApp(child: BackupAndRestore()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final setting = find.text('Cloud app rule restore');
+    await tester.scrollUntilVisible(setting, 150);
+    await tester.ensureVisible(setting);
+    await tester.pumpAndSettle();
+    expect(find.text('Merge'), findsOneWidget);
+    final restoreStrategy = container.read(appSettingProvider).restoreStrategy;
+    for (final (label, mode) in [
+      ('Local only', ApplicationRuleSyncMode.localOnly),
+      ('Remote only', ApplicationRuleSyncMode.remoteOnly),
+      ('Merge', ApplicationRuleSyncMode.merge),
+    ]) {
+      await tester.tap(setting);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+      final settings = container.read(appSettingProvider);
+      expect(settings.applicationRuleSyncMode, mode);
+      expect(settings.restoreStrategy, restoreStrategy);
+    }
   });
 
   group('RestoreOptionsDialog', () {
@@ -606,6 +734,9 @@ class _SnippetClient extends GitHubSyncClient {
   bool closed = false;
   Completer<GitHubSession> authorization = Completer<GitHubSession>();
   CancelToken? authorizationCancel;
+  final backups = <GitHubBackup>[];
+  final transfers = <({String? id, String path, String password})>[];
+  String? currentPassword;
 
   @override
   Future<GitHubSession> authorize(
@@ -637,7 +768,31 @@ class _SnippetClient extends GitHubSyncClient {
   }
 
   @override
-  Future<List<GitHubBackup>> list(GitHubSession session) async => [];
+  Future<List<GitHubBackup>> list(GitHubSession session) async => backups;
+
+  @override
+  Future<void> download(
+    GitHubSession session,
+    GitHubBackup backup,
+    String path, {
+    required String password,
+  }) async {
+    transfers.add((id: backup.id, path: path, password: password));
+    if (password != currentPassword) {
+      throw const GitHubSyncException(GitHubSyncFailure.decryption);
+    }
+  }
+
+  @override
+  Future<GitHubBackup> upload(
+    GitHubSession session,
+    String path,
+    GitHubBackup? backup, {
+    required String password,
+  }) async {
+    transfers.add((id: backup?.id, path: path, password: password));
+    return GitHubBackup(backup?.id ?? 'created', DateTime.utc(2026));
+  }
 
   @override
   void close() {

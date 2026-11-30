@@ -124,7 +124,10 @@ class ConfigToggleItem extends _ConfigItem<bool> {
     required super.title,
     required super.onChanged,
     super.leading,
+    this.minTileHeight,
   });
+
+  final double? minTileHeight;
 
   @override
   Widget buildItem(
@@ -135,6 +138,7 @@ class ConfigToggleItem extends _ConfigItem<bool> {
   ) {
     return ListItem.toggle(
       leading: leading,
+      minTileHeight: minTileHeight,
       title: Text(title(appLocalizations)),
       value: value,
       onChanged: (value) => onChanged(ref, value),
@@ -152,8 +156,10 @@ class ConfigOptionsItem<T> extends _ConfigItem<T> {
     required this.textBuilder,
     super.subtitle,
     super.leading,
+    this.minTileHeight,
   });
 
+  final double? minTileHeight;
   final List<T> options;
   final String Function(T value) textBuilder;
 
@@ -166,6 +172,7 @@ class ConfigOptionsItem<T> extends _ConfigItem<T> {
   ) {
     return ListItem<T>.options(
       leading: leading,
+      minTileHeight: minTileHeight,
       title: Text(title(appLocalizations)),
       subtitle: buildSubtitle(appLocalizations),
       options: options,
@@ -272,7 +279,7 @@ class ConfigListEditItem extends _ConfigItem<List<String>> {
                 ? appLocalizations.none
                 : appLocalizations.itemsCount(value.length),
           ),
-      widget: ListEditView(
+      builder: (_) => ListEditView(
         title: label,
         items: value,
         itemMaxLength: itemMaxLength,

@@ -9,6 +9,14 @@ import 'error.dart';
 
 final _log = Logger('util');
 
+typedef ToolchainCommand =
+    ProcessResult Function(
+      String executable,
+      List<String> arguments, {
+      String? workingDirectory,
+      Map<String, String>? environment,
+    });
+
 /// Recovers the toolchains that Xcode's and Gradle's stripped PATH would hide.
 final String? _toolSearchPath = _resolveToolSearchPath();
 
@@ -20,10 +28,7 @@ String? _resolveToolSearchPath() {
     '/opt/homebrew/bin',
     '/usr/local/bin',
     '/usr/local/go/bin',
-    if (home != null && home.isNotEmpty) ...[
-      p.join(home, 'go', 'bin'),
-      p.join(home, '.cargo', 'bin'),
-    ],
+    if (home != null && home.isNotEmpty) p.join(home, 'go', 'bin'),
   ];
   final missing = candidates
       .where((dir) => !entries.contains(dir) && Directory(dir).existsSync())
@@ -122,13 +127,22 @@ Future<String> calcSha256(String filePath) async {
 
 const coreManifestName = 'manifest.json';
 
-void writeCoreManifest({required String path, required String coreSha256}) {
+void writeCoreManifest({
+  required String path,
+  required String coreSha256,
+  String? rustCoreSha256,
+}) {
   if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(coreSha256)) {
     throw BuildException('Invalid Core SHA256: $coreSha256');
   }
 
   final manifest = File(path);
-  final content = '${jsonEncode({'coreSha256': coreSha256})}\n';
+  if (rustCoreSha256 != null &&
+      !RegExp(r'^[0-9a-f]{64}$').hasMatch(rustCoreSha256)) {
+    throw BuildException('Invalid Rust Core SHA256: $rustCoreSha256');
+  }
+  final content =
+      '${jsonEncode({'coreSha256': coreSha256, 'rustCoreSha256': ?rustCoreSha256})}\n';
   if (manifest.existsSync() && manifest.readAsStringSync() == content) {
     return;
   }

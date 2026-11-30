@@ -61,7 +61,7 @@ Future<void> main(List<String> args) async {
     stderr.writeln(
       'pubspec.yaml sets hooks.user_defines.<package>.build_assets: false '
       'for ${skipped.join(', ')}; a package built this way would ship '
-      'whatever is left in libclash/ and no Rust library. '
+      'incomplete native assets. '
       'Restore "build_assets: true".',
     );
     exit(1);
@@ -135,6 +135,8 @@ Map<String, String> createBuildEnvironment(String env) {
     if (Platform.environment['FLCLASHX_UPDATE_REPOSITORY']
         case final String repository)
       'FLCLASHX_UPDATE_REPOSITORY': repository,
+    if (Platform.environment['FLCLASHX_UPDATE_TAG'] case final String tag)
+      'FLCLASHX_UPDATE_TAG': tag,
   };
 }
 
@@ -196,7 +198,7 @@ Future<int> _package(
     'git',
     'https://github.com/chen08209/flutter_distributor.git',
     '--git-ref',
-    'v0.6.11-flclash.4',
+    'v0.6.11-flclash.5',
     '--git-path',
     'packages/flutter_distributor',
   ]);
@@ -224,6 +226,10 @@ Future<int> _package(
         '--flutter-build-args=${flutterBuildArgs.join(',')}',
       ...descriptionArgs,
     ],
+    environment: {
+      if (Platform.environment['FLCLASH_BUILD_RUST_CORE'] == 'true')
+        'CARGO_FLCLASH_BUILD_RUST_CORE': 'true',
+    },
     includeParentEnvironment: true,
     runInShell: Platform.isWindows,
     mode: ProcessStartMode.inheritStdio,

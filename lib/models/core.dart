@@ -22,8 +22,16 @@ abstract class SetupParams with _$SetupParams {
 
 @freezed
 abstract class SetupBase with _$SetupBase {
-  const factory SetupBase({required String path, required String overlay}) =
-      _SetupBase;
+  const factory SetupBase({
+    required String path,
+    required String overlay,
+    @JsonKey(includeIfNull: false) List<Map<String, Object?>>? sources,
+    @JsonKey(name: 'access-rules', includeIfNull: false)
+    List<String>? accessRules,
+    @JsonKey(name: 'application-routes', includeIfNull: false)
+    List<Map<String, Object?>>? applicationRoutes,
+    @JsonKey(name: 'test-url', includeIfNull: false) String? testUrl,
+  }) = _SetupBase;
 
   factory SetupBase.fromJson(Map<String, dynamic> json) =>
       _$SetupBaseFromJson(json);
@@ -156,6 +164,7 @@ abstract class RouteSnapshot with _$RouteSnapshot {
   const factory RouteSnapshot({
     @JsonKey(name: 'core-epoch') @Default(0) int coreEpoch,
     @JsonKey(name: 'route-version') @Default(0) int routeVersion,
+    bool? running,
   }) = _RouteSnapshot;
 
   factory RouteSnapshot.fromJson(Map<String, Object?> json) =>
@@ -293,6 +302,7 @@ abstract class ServiceCheckItem with _$ServiceCheckItem {
     @Default('') String name,
     @Default('') String status,
     @Default('') String region,
+    @Default('') String ip,
     @Default(0) int delay,
     @Default([]) List<String> chains,
     @JsonKey(name: 'checked-at') @Default(0) int checkedAt,

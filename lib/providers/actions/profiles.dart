@@ -8,7 +8,24 @@ class ProfilesAction extends _$ProfilesAction {
   void build() {}
 
   void updateCurrentSelectedMap(String groupName, String proxyName) {
-    final currentProfile = ref.read(currentProfileProvider);
+    final ids = ref.read(enabledProfileIdsProvider);
+    final scopedId = ids.length > 1
+        ? ids
+              .where((id) => groupName.startsWith(profileOutboundPrefix(id)))
+              .firstOrNull
+        : null;
+    final currentProfile = scopedId == null
+        ? ref.read(currentProfileProvider)
+        : ref.read(profilesProvider).getProfile(scopedId);
+    if (scopedId != null) {
+      final prefix = profileOutboundPrefix(scopedId);
+      groupName = groupName.substring(prefix.length);
+      if (proxyName.startsWith(prefix)) {
+        proxyName = proxyName.substring(prefix.length);
+      }
+    } else if (ids.length > 1) {
+      return;
+    }
     if (currentProfile != null &&
         currentProfile.selectedMap[groupName] != proxyName) {
       final selectedMap = Map<String, String>.from(currentProfile.selectedMap)
@@ -22,6 +39,15 @@ class ProfilesAction extends _$ProfilesAction {
   Future<void> deleteProfile(int id) async {
     await ref.read(profilesProvider.notifier).del(id);
     await clearEffect(id);
+    if (ref.read(profileRoutingProvider).enabledProfileIds case final ids?) {
+      if (ids.contains(id)) {
+        ref.read(profileRoutingProvider.notifier).setEnabledProfiles([
+          for (final enabled in ids)
+            if (enabled != id) enabled,
+        ]);
+      }
+      return;
+    }
     final currentProfileId = ref.read(currentProfileIdProvider);
     if (currentProfileId == id) {
       final profiles = ref.read(profilesProvider);
@@ -61,7 +87,10 @@ class ProfilesAction extends _$ProfilesAction {
 
   void putProfile(Profile profile) {
     ref.read(profilesProvider.notifier).put(profile);
-    if (ref.read(currentProfileIdProvider) != null) return;
+    if (ref.read(currentProfileIdProvider) != null ||
+        ref.read(profileRoutingProvider).enabledProfileIds != null) {
+      return;
+    }
     ref.read(currentProfileIdProvider.notifier).value = profile.id;
   }
 
@@ -159,7 +188,7 @@ class ProfilesAction extends _$ProfilesAction {
         lastUpdateDate: updated.lastUpdateDate,
       );
       ref.read(profilesProvider.notifier).put(newProfile);
-      if (profile.id == ref.read(currentProfileIdProvider)) {
+      if (ref.read(enabledProfileIdsProvider).contains(profile.id)) {
         ref
             .read(setupActionProvider.notifier)
             .applyProfileDebounce(silence: true);
@@ -211,6 +240,68 @@ class ProfilesAction extends _$ProfilesAction {
     final profile = Profile.custom(label: label);
     putProfile(profile);
     return profile.id;
+  }
+
+  Future<void> addLocalProxyProfile({
+    required String name,
+    required String address,
+    String username = '',
+    String password = '',
+  }) async {
+    final labels = currentAppLocalizations;
+    final label = name.trim();
+    final endpoint = address.trim();
+    if (label.isEmpty) throw MessageException(labels.emptyTip(labels.name));
+    if (endpoint.isEmpty) {
+      throw MessageException(labels.emptyTip(labels.address));
+    }
+    final uri = Uri.tryParse(
+      endpoint.contains('://') ? endpoint : 'http://$endpoint',
+    );
+    if (uri == null ||
+        !const {'http', 'https', 'socks5'}.contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.port < 1 ||
+        uri.port > 65535 ||
+        uri.userInfo.isNotEmpty ||
+        (uri.path.isNotEmpty && uri.path != '/') ||
+        uri.hasQuery ||
+        uri.hasFragment) {
+      throw MessageException(labels.invalidLinkTip);
+    }
+    final taken = {...reservedCustomProxyNames};
+    final routeLabel = label.replaceAll(RegExp(r'[,\r\n]'), ' ').trim();
+    final group = freeProxyName(
+      routeLabel.isEmpty ? 'Proxy' : routeLabel,
+      taken,
+    );
+    final node = freeProxyName(group, taken);
+    final yaml = await encodeYamlTask({
+      'proxies': [
+        {
+          'name': node,
+          'type': uri.scheme == 'socks5' ? 'socks5' : 'http',
+          'server': uri.host,
+          'port': uri.port,
+          if (uri.scheme == 'https') 'tls': true,
+          if (username.isNotEmpty) 'username': username,
+          if (password.isNotEmpty) 'password': password,
+        },
+      ],
+      'proxy-groups': [
+        {
+          'name': group,
+          'type': 'select',
+          'proxies': [node],
+        },
+      ],
+      'rules': ['MATCH,$group'],
+    });
+    final profile = await Profile.normal(label: label).saveFile(
+      utf8.encode(yaml),
+      validate: (path, _) => _core.validateConfig(path),
+    );
+    putProfile(profile);
   }
 
   void touchProfile(int id) {

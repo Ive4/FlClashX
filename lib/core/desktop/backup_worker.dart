@@ -11,7 +11,8 @@ Future<Uint8List> runDesktopBackupWorker(
   String? executable,
   Duration timeout = const Duration(minutes: 5),
 }) async {
-  final binary = executable ??
+  final binary =
+      executable ??
       path.join(
         path.dirname(Platform.resolvedExecutable),
         Platform.isWindows ? 'FlClashCore.exe' : 'FlClashCore',

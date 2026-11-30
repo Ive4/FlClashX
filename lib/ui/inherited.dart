@@ -25,6 +25,24 @@ class PageActivityScope extends InheritedWidget {
   }
 }
 
+class ScreenVisibilityScope extends InheritedWidget {
+  final ValueListenable<bool> screensSeen;
+
+  const ScreenVisibilityScope({
+    super.key,
+    required this.screensSeen,
+    required super.child,
+  });
+
+  static ValueListenable<bool>? of(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<ScreenVisibilityScope>()
+      ?.screensSeen;
+
+  @override
+  bool updateShouldNotify(ScreenVisibilityScope oldWidget) =>
+      !identical(screensSeen, oldWidget.screensSeen);
+}
+
 class BottomInsetScope extends InheritedWidget {
   static const double dockedSearchHeight = 48;
   static const double dockedSearchMargin = kFloatingActionButtonMargin;

@@ -2,10 +2,10 @@
 
 ## Building
 
-The active Core crate lives in `core/rust/` and pins meow-rs 0.28.0 through Cargo.lock. `core/Clash.Meta/` and the
-remaining Go wrapper are inactive contract references; packaging does not compile them.
+The Go Core in `core/` uses the mihomo revision pinned by official FlClash v0.9.4. Initialize it with
+`git submodule update --init --recursive` before building.
 
-Full package build, including the Rust Core, Flutter, and packaging, runs through `setup.dart`:
+Full package build, including the Go Core, Flutter, and packaging, runs through `setup.dart`:
 
 ```bash
 dart setup.dart macos
@@ -14,42 +14,23 @@ dart setup.dart windows
 dart setup.dart android
 ```
 
-Install the native prerequisites in `project.md` first. On Windows the setup hook calls `tool/rust_windows.ps1`
-to select MSVC and import Visual Studio's compiler/SDK environment. `FLCLASH_RUST_TOOLCHAIN` can select an installed
-MSVC Rust toolchain; `LIBCLANG_PATH` can point to LLVM or the Harmony SDK's directory containing `libclang.dll`.
-NASM must be on `PATH` for x64 builds.
-
-Flutter's hook runner forwards `PATH` and `LIBCLANG_PATH`, but strips arbitrary environment variables such as
-`FLCLASH_RUST_TOOLCHAIN`, `CARGO_BUILD_JOBS` and custom Rust flags. Pass those explicitly through the root
-`pubspec.yaml` hook configuration so changes also invalidate the hook cache:
-
-```yaml
-hooks:
-  user_defines:
-    setup:
-      build_assets: true
-      environment:
-        FLCLASH_RUST_TOOLCHAIN: 1.99.1-msvc
-        CARGO_BUILD_JOBS: '2'
-```
-
-HarmonyOS packaging and an isolated Core build use:
+Install the native prerequisites in `project.md`. On Windows, add the pinned LLVM MinGW compiler to the shell's PATH.
 
 ```powershell
-./tool/build_ohos.ps1
-./tool/build_rust_ohos.ps1 -NativeSdk $env:OHOS_NDK_HOME -TargetDirectory D:/Temp/flclash-ohos-core -OutputDirectory D:/Temp/flclash-ohos-libs
+$compilerPath = ./tool/setup_windows_go_cgo.ps1
+$env:PATH = "$compilerPath;$env:PATH"
 ```
 
-The desktop Rust Core, Rust Helper and Go background host build automatically: Flutter runs
-`plugins/setup/hook/build.dart` on every `flutter build` and `flutter test`,
-and the hook drives `CoreBuilder` from the `setup_hooks` package in
-`plugins/setup/setup_hooks/`. Artifacts land in `libclash/`. The Core command is `cargo build --locked --release
---bin FlClashCore --target <triple>`; Windows uses MSVC, Linux uses GNU, and macOS uses Apple Darwin targets, each
-for x64 and ARM64. `FLCLASH_CORE_TARGET_DIR` can isolate the Core's Cargo cache.
-Android's `:core` Gradle module cross-builds the Rust cdylib with `--locked --lib` for the requested Flutter ABIs,
-using AGP's NDK clang/sysroot and host libclang for bindgen. JNI declarations live in the module; generated
-`libflclash.so` and `libc++_shared.so` feed AGP's variant JNI sources without an intermediate AAR or Go.
-The hook reruns when Go background-host, Rust Core/Helper, or
+HarmonyOS builds the same Core in the VPN extension with a HarmonyOS Go toolchain. See [the build guide](../ohos/README.md).
+
+The desktop Core, Helper and background host build automatically. Flutter runs
+`plugins/setup/hook/build.dart` on every `flutter build` and `flutter test`, and the setup hook builds the Core with
+`go build -tags=with_gvisor ./cmd/core` and stages the artifacts in `libclash/`.
+
+Android's `:core` Gradle module binds the Go library with the Go module's pinned gomobile toolchain and the AGP-pinned NDK.
+It stages the generated Java classes and the requested ABIs as `libclash.so`.
+
+The hook reruns when Core, background host, Helper, or
 `setup_hooks` inputs change; the fingerprint cache lives in
 `.dart_tool/setup_build_cache/`. To force a rebuild, delete that directory:
 
@@ -61,35 +42,31 @@ Flutter hides the hook's output on success, so to see why the Core was or was
 not rebuilt read `.dart_tool/setup_build_cache/hook.log`; each invocation starts
 with a `===` line carrying its timestamp and target.
 
-The hook runs for `flutter test` and for `dart run` of any root-package script
-too, so a root Dart test run needs Go for the background host, plus Cargo/Rust and the native dependencies in
-`project.md` on every desktop. Core and Helper fingerprints query the Rust toolchain even on a cache hit.
-The hook protocol carries no build mode and no caller, so the only
-switch is the user-define in the root `pubspec.yaml`:
+The hook runs for `flutter test` and for root-package scripts run with `dart run`. The `go_api` hook builds
+and bundles the cgo shared library used by scripts, desktop IPC, hotkeys, and the editor. The hooks can be
+disabled locally through `pubspec.yaml` to reuse the staged Core artifacts while working on Dart-only code.
 
 ```yaml
 hooks:
   user_defines:
     setup:
-      build_assets: true   # false skips the Core, Helper and desktop host
-    rust_api:
-      build_assets: true   # false does the same for the Rust library
+      build_assets: true
+    go_api:
+      build_assets: true
 ```
 
-CI flips `setup` to `false` with `yq` in its throwaway checkout before
-`dart run tool/changelog.dart` and `dart run tool/test.dart`; no test loads the Core executable. `rust_api`
-stays on there because the editor tests in `test/plugins/code_forge/` and the socket
-test in `test/core/desktop/ipc_native_test.dart` load the Rust library the hook
-builds; the release-notes job, which runs no tests, flips both.
-Never commit `false`: a build with it set stages whatever `libclash/` already
-holds and bundles no Rust library, which is why `setup.dart` refuses to package
-while it is set. Locally, `false` is worth setting for a Dart-only test loop,
-but the hook cache keys on the user-define, so the first build afterwards runs
-the hooks again. The editor and IPC socket tests still need the Rust library: keep `rust_api`
-on, or point `FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR` at a directory that
-holds a `rust_api` library built from the same sources.
+CI disables `setup` for the Dart test suite and keeps `go_api` enabled so native editor and IPC tests can load
+the library. The release-notes job disables both. The packaging entry point requires both to be enabled.
 
 ## Flutter Development
+
+Set `FLCLASH_BUILD_RUST_CORE=true` when packaging both proxy cores with
+`dart setup.dart` or building Android through Gradle. For direct desktop
+Flutter builds, set `CARGO_FLCLASH_BUILD_RUST_CORE=true` so Flutter forwards
+the setting to the native build hook. Desktop builds stage `FlClashCoreRust`
+next to `FlClashCore`. The Rust toolchain pin lives in `core/rust/rust-toolchain.toml`. The
+[`setup-dual-core` action](../.github/actions/setup-dual-core/action.yaml)
+lists native build prerequisites by host.
 
 Use the default Flutter SDK directly:
 
@@ -132,14 +109,6 @@ Code generation covers:
 - Riverpod providers through `riverpod_generator`.
 - Models through `freezed` and `json_serializable`.
 - Database tables through `drift_dev`.
-
-The Dart-Rust bindings in `plugins/rust_api` are generated by `flutter_rust_bridge_codegen` from
-`plugins/rust_api/flutter_rust_bridge.yaml`; rerun it from that directory after changing anything under
-`rust/src/api/`:
-
-```bash
-cd plugins/rust_api && flutter_rust_bridge_codegen generate
-```
 
 Generated output paths, configured in `build.yaml`:
 
@@ -216,13 +185,14 @@ only analyzes and tests the Dart side.
 
 On `Ive4/FlClashX`, branch pushes and manual runs also build `windows-package` and the `macos-package` matrix
 independently of the check jobs. Windows x64 produces an installer and portable ZIP through
-`dart setup.dart windows --env stable --targets exe,zip` on `windows-2022`, uploaded as `windows-amd64`.
+`dart setup.dart windows --env stable --targets exe,zip` on `windows-2022`. Download the installer EXE, portable ZIP,
+and `windows-amd64-SHA256SUMS.txt` individually from the run's artifacts. Each expires after 14 days.
 macOS packages unsigned DMGs through `dart setup.dart macos --env stable --targets dmg`, with Intel on
 `macos-15-intel` and Apple Silicon on `macos-latest`. Download `macos-amd64` or `macos-arm64` from the run's artifacts;
 each includes `SHA256SUMS` and expires after 14 days. This does not create a GitHub Release.
 The package jobs select Xcode 26.3 (26.2 fallback), which provides the `NSGlassEffectView` API used by the window plugin.
-The setup hook resolves its macOS SDK with `xcrun` and forwards that SDK and Flutter's deployment target to both the
-Rust Core and the Go desktop background host. Both values participate in their build fingerprints.
+The setup hook resolves its macOS SDK with `xcrun` and forwards that SDK and Flutter's deployment target to the
+Go desktop background host. Both values participate in their build fingerprints.
 
 Root `flutter test` only discovers the root package's `test/` directory by default. Include bundled plugin Dart tests by passing paths explicitly, or run `flutter test` from that plugin package directory, or run `bash tool/check_plugins.sh` to analyze and test every plugin package the way CI does. Native plugin tests under platform folders are not run by `flutter test`.
 
@@ -241,7 +211,7 @@ What those suites own:
 
 - `test/core/desktop/`: replaceable IPC transport, RPC request correlation/failure, direct/Helper process leases, and
   latest-intent desktop lifecycle convergence. `ipc_native_test.dart` runs the transport over a real socket through
-  the Rust `IpcServer`; the server's own behavior is covered by `cargo test` in `plugins/rust_api/rust`.
+  the Go `IpcServer`; the server's own behavior is covered by `go test ./ipc` in `plugins/go_api/native`.
 - `test/core/service_test.dart`: `CoreService` composition and terminal close behavior.
 - `test/core/protocol_contract_test.dart`: shared Dart/Go method and event-envelope compatibility, including event batches.
 - `test/providers/action_test.dart`: Core start/restart orchestration and overlapping restart requests.
@@ -251,25 +221,22 @@ What those suites own:
 
 ## Native Component Verification
 
-The active Rust Core and native background host checks are:
+The Go Core and native background host checks are:
 
 ```bash
-cargo test --locked --manifest-path core/rust/Cargo.toml -- --test-threads=1
+(cd core && go test -tags=with_gvisor ./... && go vet -tags=with_gvisor ./...)
 cd services/desktop
 go test ./...
 go vet ./...
 ```
 
-Core fixtures share process-level home, DNS and socket-policy state, so run independent Core tests serially.
-Concurrency exercised inside each Tokio test remains enabled. Helper and `rust_api` use their own test commands.
-
 The Windows Helper's loopback/session protocol tests are host-independent by default. Windows CI additionally enables its
 service implementation:
 
 ```bash
-cargo fmt --manifest-path services/helper/Cargo.toml -- --check
-cargo test --manifest-path services/helper/Cargo.toml
-cargo test --manifest-path services/helper/Cargo.toml --features windows-service
+cd services/helper
+go test ./...
+go vet ./...
 ```
 
 The last command requires Windows for meaningful service coverage. Native Android lifecycle edits should at minimum
@@ -403,7 +370,7 @@ plugin packages, so parallel jobs validate the rest from their own package
 directories: `plugins` (local Flutter packages and the setup build tool), `go`
 (the native background host), `android` (JVM unit tests
 for `:common`, `:service` and `:app`, with the Flutter compile tasks excluded
-and the Rust JNI library built for one ABI), `rust` (Core, Helper and rust_api crates), and a
+and the Go JNI library built for one ABI), `go` (Core, Helper and native library), and a
 Windows runner for the helper's `windows-service` feature. On branch pushes a
 `desktop` job also compiles a debug build per desktop platform; a tag skips it,
 since its release matrix compiles the same native code. Release builds run only
@@ -423,8 +390,7 @@ repository holds 10 GB before evicting the least recently used entries. Every re
 reads from, so `BRANCH_CACHE` turns caching off in tag runs: one release used to write about 9 GB of such entries and
 evict everything `dev` had saved. Release builds therefore start cold; branch runs, chiefly `dev`, keep the caches.
 
-- setup-go caches only the desktop background host module. Rust caches include `core/rust`, the Helper and
-  `rust_api`; Android also caches its generated native Cargo directory under `build/core`.
+- setup-go caches the Core, desktop background host, Helper and native API modules.
 - setup-gradle writes only on the default branch unless told otherwise, so `android` lets `dev` write as well. Its
   entries are keyed by job, which is one more reason the release build gains nothing from caching.
 

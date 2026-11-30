@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/core/engine.dart';
 import 'package:fl_clash/core/event.dart';
 import 'package:fl_clash/core/method.dart';
 import 'package:fl_clash/core/spill.dart';
@@ -14,26 +15,28 @@ final _utf8JsonDecoder = utf8.decoder.fuse(json.decoder);
 
 Object? _decodeUtf8Json(Uint8List data) => _utf8JsonDecoder.convert(data);
 
-Map<String, Object?> _decodeResponseOf((Uint8List, CoreMethod) request) {
-  final (data, method) = request;
+Map<String, Object?> _decodeResponseOf((Uint8List, CoreResultModel?) request) {
+  final (data, model) = request;
   final decoded = _decodeUtf8Json(data);
-  return withResultModel(method, Map<String, Object?>.from(decoded as Map));
+  return withResultModel(model, Map<String, Object?>.from(decoded as Map));
 }
 
 Future<Map<String, Object?>> _decodeResponse(
   Uint8List data,
-  CoreMethod method,
+  CoreResultModel? model,
 ) async {
-  if (data.length < 51200) {
-    return _decodeResponseOf((data, method));
+  if (data.length < coreIsolateDecodeBytes) {
+    return _decodeResponseOf((data, model));
   }
-  return compute(_decodeResponseOf, (data, method));
+  return compute(_decodeResponseOf, (data, model));
 }
 
 abstract mixin class ServiceListener {
   void onServiceEvent(CoreEvent event) {}
 
   void onServiceStopped() {}
+
+  void onServiceStartFailed(String reason) => onServiceStopped();
 }
 
 class Service {
@@ -70,12 +73,21 @@ class Service {
           }
           break;
         case 'stopped':
+          final payload = call.arguments;
+          final revision = payload is Map ? payload['revision'] : payload;
           // A report stamped before the newest command no longer describes it.
-          if (call.arguments != _commandRevision || !_startRequested) {
+          if (revision != _commandRevision || !_startRequested) {
             break;
           }
           _startRequested = false;
-          _dispatch('stop report', (listener) => listener.onServiceStopped());
+          final failure = payload is Map ? payload['failure'] : null;
+          _dispatch('stop report', (listener) {
+            if (failure is String) {
+              listener.onServiceStartFailed(failure);
+            } else {
+              listener.onServiceStopped();
+            }
+          });
           break;
         default:
           throw MissingPluginException();
@@ -83,7 +95,10 @@ class Service {
     });
   }
 
-  Future<CoreMethodResponse?> invokeMethod(CoreMethodCall call) async {
+  Future<CoreMethodResponse?> invokeMethod(
+    CoreMethodCall call, {
+    CoreResultModel? model,
+  }) async {
     final data = await _coreChannel.invokeMethod<Uint8List>(
       'invokeMethod',
       json.encode(call),
@@ -91,9 +106,10 @@ class Service {
     if (data == null) {
       return null;
     }
+    final resultModel = model ?? coreResultModelOf(call.method);
     return resolveSpilledResponse(
-      CoreMethodResponse.fromJson(await _decodeResponse(data, call.method)),
-      method: call.method,
+      CoreMethodResponse.fromJson(await _decodeResponse(data, resultModel)),
+      model: resultModel,
     );
   }
 
@@ -128,6 +144,16 @@ class Service {
   Future<String> init() async {
     return await methodChannel.invokeMethod<String>('init') ?? '';
   }
+
+  Future<bool> isEngineAvailable(CoreEngine engine) async =>
+      await methodChannel.invokeMethod<bool>(
+        'isEngineAvailable',
+        engine.name,
+      ) ??
+      false;
+
+  Future<void> selectEngine(CoreEngine engine) =>
+      methodChannel.invokeMethod<void>('selectEngine', engine.name);
 
   Future<String> syncState(SharedState state) async {
     return await methodChannel.invokeMethod<String>(

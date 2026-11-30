@@ -42,17 +42,6 @@ int _daysLeft(DateTime expiry) =>
 String _expiryText(BuildContext context, DateTime expiry) =>
     context.appLocalizations.profileExpiresIn(expiry.show, _daysLeft(expiry));
 
-void _openProfile(BuildContext context, Profile? profile) {
-  switch (profile) {
-    case null:
-      showProfilesSheet(context);
-    case Profile(type: ProfileType.custom, :final id):
-      showCustomProfileSheet(context, id);
-    case _:
-      showProfileDetailSheet(context);
-  }
-}
-
 const _nearlyUsedShare = 0.9;
 
 String _percentOf(double share) => '${(share * 100).round()}%';
@@ -74,9 +63,17 @@ class ProfilesCard extends ConsumerWidget {
     final mobile = !density.isDesktop;
     final compact = density.isCompact;
     final appLocalizations = context.appLocalizations;
-    final profile = ref.watch(currentProfileProvider);
-    final switchable = ref.watch(
-      profilesProvider.select((profiles) => profiles.length > 1),
+    final enabledIds = ref.watch(enabledProfileIdsProvider);
+    final enabledCount = enabledIds.length;
+    final combined = enabledCount > 1;
+    final profile = combined
+        ? null
+        : ref.watch(profileProvider(enabledIds.firstOrNull));
+    final names = combined
+        ? ref.watch(outboundProfileLabelsProvider).values.join(', ')
+        : '';
+    final savedCount = ref.watch(
+      profilesProvider.select((profiles) => profiles.length),
     );
     final usage = _usageOf(profile);
     final expiry = _expiryOf(profile);
@@ -110,22 +107,40 @@ class ProfilesCard extends ConsumerWidget {
     final sync = profile != null && profile.type == ProfileType.url
         ? _SyncButton(profile: profile)
         : null;
+    final hasSelection = profile != null || combined;
+    final title = switch ((combined, profile, savedCount)) {
+      (true, _, _) => appLocalizations.enabledProfileCount(enabledCount),
+      (_, final profile?, _) => profile.realLabel,
+      (_, _, 0) => appLocalizations.addProfile,
+      _ => appLocalizations.noEnabledProfiles,
+    };
+    void open() {
+      switch ((combined, profile)) {
+        case (false, null):
+          showProfilesSheet(context);
+        case (_, Profile(type: ProfileType.custom, :final id)):
+          showCustomProfileSheet(context, id);
+        case _:
+          showProfileDetailSheet(context);
+      }
+    }
+
     final nameRow = Row(
       children: [
         Flexible(
           child: EmojiText(
-            profile?.realLabel ?? appLocalizations.addProfile,
+            title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: name.of(context, emphasized: true),
           ),
         ),
-        if (profile != null && switchable)
+        if (hasSelection && savedCount > 1)
           SizedBox(
             height: name.leading,
             child: DashboardIconButton(
               glyph: AppGlyphs.swap,
-              tooltip: appLocalizations.switchProfile,
+              tooltip: appLocalizations.profiles,
               onPressed: () => showProfilesSheet(context),
             ),
           ),
@@ -133,9 +148,7 @@ class ProfilesCard extends ConsumerWidget {
     );
     return DashboardCard(
       semanticLabel: appLocalizations.profile,
-      onTap: mobile || profile == null
-          ? () => _openProfile(context, profile)
-          : null,
+      onTap: mobile || !hasSelection ? open : null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: mobile ? MainAxisSize.min : MainAxisSize.max,
@@ -156,10 +169,12 @@ class ProfilesCard extends ConsumerWidget {
                       ?sync,
                       DashboardIconButton(
                         glyph: AppGlyphs.chevronForward,
-                        tooltip: appLocalizations.details(
-                          appLocalizations.profile,
-                        ),
-                        onPressed: () => _openProfile(context, profile),
+                        tooltip: hasSelection
+                            ? appLocalizations.details(appLocalizations.profile)
+                            : savedCount > 0
+                            ? appLocalizations.profiles
+                            : appLocalizations.addProfile,
+                        onPressed: open,
                       ),
                     ],
                   ),
@@ -171,7 +186,17 @@ class ProfilesCard extends ConsumerWidget {
             DashboardCappedRow(spacing: _rowGap, start: nameRow, end: end)
           else
             nameRow,
-          if (profile != null && !compact)
+          if (names.isNotEmpty)
+            Tooltip(
+              message: names,
+              child: EmojiText(
+                names,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: label,
+              ),
+            )
+          else if (profile != null && !compact)
             LayoutBuilder(
               builder: (context, constraints) {
                 final time = updatedAt?.getLastUpdateTimeDesc(context);
@@ -200,7 +225,7 @@ class ProfilesCard extends ConsumerWidget {
                 );
               },
             ),
-          if (profile != null) ...[
+          if (hasSelection) ...[
             if (mobile) const SizedBox(height: 14) else const Spacer(),
             if (usage != null)
               _UsageMeter(usage: usage, figure: figure, gap: mobile ? 8 : 6)

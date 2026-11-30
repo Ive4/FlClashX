@@ -57,15 +57,25 @@ extension BuildContextExtension on BuildContext {
       disableAnimations ? Duration.zero : duration;
 
   TextStyle get listTitleStyle =>
-      AppTextStyle.body.of(this).copyWith(color: colorScheme.onSurface);
+      (CompactDetailText.of(this)
+              ? AppTextStyle.subheadline
+              : AppTextStyle.body)
+          .of(this)
+          .copyWith(color: colorScheme.onSurface);
 
-  TextStyle get listSubtitleStyle => AppTextStyle.subheadline
-      .of(this)
-      .copyWith(color: colorScheme.onSurfaceVariant);
+  TextStyle get listSubtitleStyle =>
+      (CompactDetailText.of(this)
+              ? AppTextStyle.footnote
+              : AppTextStyle.subheadline)
+          .of(this)
+          .copyWith(color: colorScheme.onSurfaceVariant);
 
-  TextStyle get listCaptionStyle => AppTextStyle.footnote
-      .of(this)
-      .copyWith(color: colorScheme.onSurfaceVariant);
+  TextStyle get listCaptionStyle =>
+      (CompactDetailText.of(this)
+              ? AppTextStyle.caption1
+              : AppTextStyle.footnote)
+          .of(this)
+          .copyWith(color: colorScheme.onSurfaceVariant);
 
   TextStyle get cardHeaderStyle => AppTextStyle.headline
       .of(this)

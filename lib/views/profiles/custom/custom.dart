@@ -321,23 +321,26 @@ class _CustomProfileViewState extends ConsumerState<CustomProfileView> {
             ),
             child: ScrollConfiguration(
               behavior: const ShowBarScrollBehavior(),
-              child: CustomScrollView(
-                slivers: [
-                  SliverToBoxAdapter(
-                    child: SizedBox(height: context.sectionsTopPadding),
-                  ),
-                  SliverPadding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                    ).copyWith(bottom: 24 + context.bottomInset),
-                    sliver: SliverMainAxisGroup(
-                      slivers: [
-                        SliverToBoxAdapter(child: _overview),
-                        _groups,
-                      ],
+              child: ArrivalCacheExtentBuilder(
+                builder: (cacheExtent) => CustomScrollView(
+                  scrollCacheExtent: cacheExtent,
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: SizedBox(height: context.sectionsTopPadding),
                     ),
-                  ),
-                ],
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                      ).copyWith(bottom: 24 + context.bottomInset),
+                      sliver: SliverMainAxisGroup(
+                        slivers: [
+                          SliverToBoxAdapter(child: _overview),
+                          _groups,
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

@@ -315,7 +315,7 @@ mod android {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_follow_clash_core_mobile_Mobile_backupCodec(
+    pub extern "system" fn Java_com_follow_clash_core_rust_Mobile_backupCodec(
         mut env: JNIEnv,
         _: JClass,
         request: JByteArray,
@@ -329,7 +329,7 @@ mod android {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_follow_clash_core_mobile_Mobile_invokeMethod(
+    pub extern "system" fn Java_com_follow_clash_core_rust_Mobile_invokeMethod(
         mut env: JNIEnv,
         _: JClass,
         request: JString,
@@ -378,7 +378,7 @@ mod android {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_follow_clash_core_mobile_Mobile_setEventListener(
+    pub extern "system" fn Java_com_follow_clash_core_rust_Mobile_setEventListener(
         mut env: JNIEnv,
         _: JClass,
         callback: JObject,
@@ -395,7 +395,7 @@ mod android {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_follow_clash_core_mobile_Mobile_quickSetup(
+    pub extern "system" fn Java_com_follow_clash_core_rust_Mobile_quickSetup(
         mut env: JNIEnv,
         _: JClass,
         init: JString,
@@ -422,7 +422,7 @@ mod android {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_follow_clash_core_mobile_Mobile_startTun(
+    pub extern "system" fn Java_com_follow_clash_core_rust_Mobile_startTun(
         mut env: JNIEnv,
         _: JClass,
         fd: jint,
@@ -475,7 +475,7 @@ mod android {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_follow_clash_core_mobile_Mobile_stopTun(
+    pub extern "system" fn Java_com_follow_clash_core_rust_Mobile_stopTun(
         mut env: JNIEnv,
         _: JClass,
     ) {
@@ -507,14 +507,14 @@ mod android {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_follow_clash_core_mobile_Mobile_startListener(
+    pub extern "system" fn Java_com_follow_clash_core_rust_Mobile_startListener(
         mut env: JNIEnv,
         _: JClass,
     ) {
         listener(&mut env, true);
     }
     #[no_mangle]
-    pub extern "system" fn Java_com_follow_clash_core_mobile_Mobile_stopListener(
+    pub extern "system" fn Java_com_follow_clash_core_rust_Mobile_stopListener(
         mut env: JNIEnv,
         _: JClass,
     ) {
@@ -522,7 +522,7 @@ mod android {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_follow_clash_core_mobile_Mobile_updateDns(
+    pub extern "system" fn Java_com_follow_clash_core_rust_Mobile_updateDns(
         mut env: JNIEnv,
         _: JClass,
         value: JString,
@@ -543,7 +543,7 @@ mod android {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_follow_clash_core_mobile_Mobile_resetNetwork(
+    pub extern "system" fn Java_com_follow_clash_core_rust_Mobile_resetNetwork(
         mut env: JNIEnv,
         _: JClass,
     ) {
@@ -560,7 +560,7 @@ mod android {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_follow_clash_core_mobile_Mobile_forceGC(
+    pub extern "system" fn Java_com_follow_clash_core_rust_Mobile_forceGC(
         mut env: JNIEnv,
         _: JClass,
     ) {
@@ -587,7 +587,7 @@ mod android {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_com_follow_clash_core_mobile_Mobile_getTraffic(
+    pub extern "system" fn Java_com_follow_clash_core_rust_Mobile_getTraffic(
         mut env: JNIEnv,
         _: JClass,
         only_proxy: jboolean,
@@ -595,7 +595,7 @@ mod android {
         traffic(&mut env, false, only_proxy)
     }
     #[no_mangle]
-    pub extern "system" fn Java_com_follow_clash_core_mobile_Mobile_getTotalTraffic(
+    pub extern "system" fn Java_com_follow_clash_core_rust_Mobile_getTotalTraffic(
         mut env: JNIEnv,
         _: JClass,
         only_proxy: jboolean,

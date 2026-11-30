@@ -4,15 +4,15 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
 import 'build_cache.dart';
-import 'fingerprint.dart';
 import 'desktop_builder.dart';
+import 'fingerprint.dart';
+import 'go_builder.dart';
+import 'helper_builder.dart';
 import 'macos_toolchain.dart';
 import 'options.dart';
-import 'rust_builder.dart';
 import 'rust_core_builder.dart';
 import 'target.dart';
 import 'util.dart';
-import 'windows_toolchain.dart';
 
 final _log = Logger('setup_hooks');
 
@@ -60,25 +60,30 @@ Future<BuildReport> buildPlatform(BuildRequest request) async {
     null => const <String>[],
     final dir => collectPackageInputs(dir),
   };
-  final environment = {
-    ...Platform.environment,
-    ...request.environment,
-    ...windowsRustEnvironment(
-      rootDir,
-      target,
-      environment: request.environment,
-    ),
-  };
+  final environment = {...Platform.environment, ...request.environment};
   environment.addAll(macosBuildEnvironment(target, environment: environment));
 
-  final core = await RustCoreBuilder(
+  final core = await GoBuilder(
     rootDir: rootDir,
     config: config,
     cache: cache,
     notice: notice,
     harnessInputs: harnessInputs,
-    environment: environment,
   ).build(target);
+  final rustEnabled =
+      environment['CARGO_FLCLASH_BUILD_RUST_CORE'] ??
+      environment['FLCLASH_BUILD_RUST_CORE'];
+  final rustCore = rustEnabled == 'true'
+      ? await RustCoreBuilder(
+          rootDir: rootDir,
+          config: config,
+          cache: cache,
+          notice: notice,
+          harnessInputs: harnessInputs,
+          environment: environment,
+        ).build(target)
+      : null;
+  final cores = [core, ?rustCore];
   final desktop = await DesktopBuilder(
     rootDir: rootDir,
     config: config,
@@ -96,31 +101,37 @@ Future<BuildReport> buildPlatform(BuildRequest request) async {
   ).build(target);
   if (!target.hasHelper) {
     _log.info('Done in ${stopwatch.elapsed}: ${core.primaryOutput}');
-    return _report([core, desktop]);
+    return _report([...cores, desktop]);
   }
 
   final coreSha256 = await calcSha256(core.primaryOutput);
-  final helper = await RustBuilder(
+  final rustCoreSha256 = rustCore == null
+      ? null
+      : await calcSha256(rustCore.primaryOutput);
+  final helper = await HelperBuilder(
     rootDir: rootDir,
     config: config,
     cache: cache,
     notice: notice,
     harnessInputs: harnessInputs,
-    environment: environment,
-  ).build(target, coreSha256);
+  ).build(target, coreSha256, rustCoreSha256: rustCoreSha256 ?? '');
   final manifestPath = p.join(
     rootDir,
     config.outputDir,
     target.platformDir,
     coreManifestName,
   );
-  writeCoreManifest(path: manifestPath, coreSha256: coreSha256);
+  writeCoreManifest(
+    path: manifestPath,
+    coreSha256: coreSha256,
+    rustCoreSha256: rustCoreSha256,
+  );
 
   _log.info(
     'Done in ${stopwatch.elapsed}: ${core.primaryOutput}, '
     '${helper.primaryOutput}',
   );
-  return _report([core, helper, desktop], extraOutputs: [manifestPath]);
+  return _report([...cores, helper, desktop], extraOutputs: [manifestPath]);
 }
 
 BuildReport _report(

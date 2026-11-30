@@ -146,6 +146,9 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final container = createContainer();
+    container
+        .read(patchClashConfigProvider.notifier)
+        .update((config) => config.copyWith(geoAutoUpdate: false));
     container.read(viewSizeProvider.notifier).update((_) => size);
 
     await tester.pumpWidget(

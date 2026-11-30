@@ -37,7 +37,10 @@ class _WindowContainerState extends ConsumerState<WindowManager>
 
   @override
   Widget build(BuildContext context) {
-    return widget.child;
+    return ScreenVisibilityScope(
+      screensSeen: desktopWindow.screensSeen,
+      child: widget.child,
+    );
   }
 
   @override
@@ -59,9 +62,18 @@ class _WindowContainerState extends ConsumerState<WindowManager>
       }
     }, fireImmediately: true);
     desktopWindow.addListener(this);
+    desktopWindow.screensSeen.addListener(_syncScreensSeen);
+    scheduleMicrotask(_syncScreensSeen);
     _terminateSubscription = widget.terminateSignals?.listen(
       (_) => unawaited(onWindowShouldTerminate()),
     );
+  }
+
+  void _syncScreensSeen() {
+    if (mounted) {
+      ref.read(screensSeenProvider.notifier).value =
+          desktopWindow.screensSeen.value;
+    }
   }
 
   Future<void> _applyWindowBlur(WindowBlurRequest request) async {
@@ -198,7 +210,92 @@ class _WindowContainerState extends ConsumerState<WindowManager>
   void dispose() {
     _invalidateWindowGeometryCapture();
     unawaited(_terminateSubscription?.cancel());
+    desktopWindow.screensSeen.removeListener(_syncScreensSeen);
     desktopWindow.removeListener(this);
+    super.dispose();
+  }
+}
+
+class HiddenWindowFocusGuard extends StatefulWidget {
+  const HiddenWindowFocusGuard({
+    super.key,
+    required this.shown,
+    required this.child,
+  });
+
+  final ValueListenable<bool> shown;
+  final Widget child;
+
+  @override
+  State<HiddenWindowFocusGuard> createState() => _HiddenWindowFocusGuardState();
+}
+
+class _HiddenWindowFocusGuardState extends State<HiddenWindowFocusGuard> {
+  final _scope = FocusScopeNode(
+    debugLabel: 'HiddenWindowFocusGuard',
+    skipTraversal: true,
+  );
+  FocusNode? _held;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.shown.addListener(_syncShown);
+    _syncShown();
+  }
+
+  @override
+  void didUpdateWidget(HiddenWindowFocusGuard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.shown != widget.shown) {
+      oldWidget.shown.removeListener(_syncShown);
+      widget.shown.addListener(_syncShown);
+      _syncShown();
+    }
+  }
+
+  void _syncShown() {
+    final shown = widget.shown.value;
+    if (_scope.descendantsAreFocusable == shown) {
+      return;
+    }
+    if (!shown) {
+      _held = _scope.focusedChild ?? _held;
+    }
+    _scope.canRequestFocus = shown;
+    _scope.descendantsAreFocusable = shown;
+    _scope.descendantsAreTraversable = shown;
+    if (!shown) {
+      // Cancel a descendant's focus request even if it has yet to be applied.
+      FocusManager.instance.rootScope.requestScopeFocus();
+    } else if (_held != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _restoreFocus());
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+  }
+
+  void _restoreFocus() {
+    if (!mounted || !widget.shown.value) {
+      return;
+    }
+    final held = _held;
+    _held = null;
+    if (held != null && held.ancestors.contains(_scope)) {
+      held.requestFocus();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FocusScope.withExternalFocusNode(
+    focusScopeNode: _scope,
+    includeSemantics: false,
+    child: widget.child,
+  );
+
+  @override
+  void dispose() {
+    widget.shown.removeListener(_syncShown);
+    _scope.dispose();
     super.dispose();
   }
 }

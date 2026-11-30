@@ -179,11 +179,9 @@ async fn owner_broker_bounds_pending_work_and_ignores_stale_answers() {
 #[test]
 fn android_java_abi_matches_rust_jni_exports() {
     let native = include_str!("../src/mobile.rs");
-    let java = include_str!(
-        "../../../android/core/src/main/java/com/follow/clash/core/mobile/Mobile.java"
-    );
+    let java =
+        include_str!("../../../android/core/src/main/java/com/follow/clash/core/rust/Mobile.java");
     for method in [
-        "backupCodec",
         "invokeMethod",
         "quickSetup",
         "setEventListener",
@@ -198,9 +196,7 @@ fn android_java_abi_matches_rust_jni_exports() {
         "getTotalTraffic",
     ] {
         assert!(
-            native.contains(&format!(
-                "Java_com_follow_clash_core_mobile_Mobile_{method}("
-            )),
+            native.contains(&format!("Java_com_follow_clash_core_rust_Mobile_{method}(")),
             "Missing JNI {method}"
         );
         assert!(

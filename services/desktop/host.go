@@ -18,11 +18,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const maxFrameSize = 64 << 20
+const pacPath = "/flclash.pac"
 
 type launchConfig struct {
 	UIPID     int               `json:"uiPid"`
@@ -43,6 +46,7 @@ type attachRequest struct {
 	UIPID      int    `json:"uiPid"`
 	HelperURL  string `json:"helperUrl"`
 	CoreSHA256 string `json:"coreSha256"`
+	CoreEngine string `json:"coreEngine"`
 }
 
 type lightweightRequest struct {
@@ -75,10 +79,13 @@ type host struct {
 	coreDone     chan struct{}
 	coreSession  string
 	corePID      int
+	coreEngine   string
 	helperURL    string
 	lightweight  bool
 	runningSince *int64
 	cleanupProxy bool
+	pacScript    atomic.Pointer[string]
+	pacRevision  uint64
 	closed       bool
 	quit         func()
 	waitTray     func() error
@@ -100,7 +107,22 @@ func randomID() string {
 }
 
 func (h *host) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Origin") != "" || r.Host != h.controlURL[len("http://"):] || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+h.token)) != 1 {
+	if r.Header.Get("Origin") != "" || r.Host != h.controlURL[len("http://"):] {
+		http.Error(w, "unauthorized", http.StatusForbidden)
+		return
+	}
+	if r.URL.Path == pacPath && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		script := h.pacScript.Load()
+		if script == nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-ns-proxy-autoconfig; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeContent(w, r, pacPath, time.Time{}, strings.NewReader(*script))
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+h.token)) != 1 {
 		http.Error(w, "unauthorized", http.StatusForbidden)
 		return
 	}
@@ -208,6 +230,22 @@ func (h *host) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if err = decodeRequest(r, &request); err == nil {
 			response, err = h.attach(request)
 		}
+	case r.Method == http.MethodPost && r.URL.Path == "/pac":
+		var request struct {
+			SessionID string `json:"sessionId"`
+			Script    string `json:"script"`
+		}
+		if err = decodeRequestWithLimit(r, &request, maxFrameSize); err == nil {
+			if h.config.SafeMode || h.lightweight || request.SessionID == "" || request.SessionID != h.frontSession {
+				err = errors.New("inactive frontend")
+			} else if strings.TrimSpace(request.Script) == "" {
+				err = errors.New("empty PAC script")
+			} else {
+				h.pacScript.Store(&request.Script)
+				h.pacRevision++
+				response = map[string]string{"url": fmt.Sprintf("%s%s?v=%d", h.controlURL, pacPath, h.pacRevision)}
+			}
+		}
 	case r.Method == http.MethodPost && r.URL.Path == "/lightweight":
 		var request lightweightRequest
 		if err = decodeRequest(r, &request); err == nil {
@@ -263,7 +301,11 @@ func (h *host) serveHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func decodeRequest(r *http.Request, value any) error {
-	reader := http.MaxBytesReader(nil, r.Body, 16<<10)
+	return decodeRequestWithLimit(r, value, 16<<10)
+}
+
+func decodeRequestWithLimit(r *http.Request, value any, limit int64) error {
+	reader := http.MaxBytesReader(nil, r.Body, limit)
 	decoder := json.NewDecoder(reader)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
@@ -309,8 +351,24 @@ func (h *host) attach(request attachRequest) (any, error) {
 	if h.frontSession != "" && h.frontSession != request.SessionID && !h.lightweight && processAlive(h.uiPID) {
 		return nil, errors.New("another frontend owns the session")
 	}
+	switch request.CoreEngine {
+	case "", "go":
+		request.CoreEngine = "go"
+	case "rust":
+	default:
+		return nil, errors.New("invalid core engine")
+	}
 	wasLightweight, runningSince := h.lightweight, h.runningSince
 	reused := h.core != nil && processAlive(h.corePID)
+	if reused && h.coreEngine == "" {
+		h.coreEngine = "go"
+	}
+	if reused && request.CoreEngine != h.coreEngine {
+		if err := h.stopCore(); err != nil {
+			return nil, err
+		}
+		reused, runningSince = false, nil
+	}
 	if !reused {
 		if h.core != nil {
 			return nil, errors.New("core exit is not confirmed")
@@ -335,7 +393,7 @@ func (h *host) attach(request attachRequest) (any, error) {
 	h.lightweight = false
 	core := h.core
 	go h.readFrontend(front, core, request.SessionID)
-	return map[string]any{"pid": os.Getpid(), "corePid": h.corePID, "wasLightweight": wasLightweight, "coreReused": reused, "runningSince": runningSince, "mode": h.mode, "profileId": h.tray.profileID, "selectedMap": h.tray.selections}, nil
+	return map[string]any{"pid": os.Getpid(), "corePid": h.corePID, "coreEngine": h.coreEngine, "wasLightweight": wasLightweight, "coreReused": reused, "runningSince": runningSince, "mode": h.mode, "profileId": h.tray.profileID, "selectedMap": h.tray.selections}, nil
 }
 
 func (h *host) startCore(request attachRequest) error {
@@ -352,7 +410,11 @@ func (h *host) startCore(request attachRequest) error {
 			PID       int    `json:"pid"`
 			SessionID string `json:"sessionId"`
 		}
-		err = h.helperRequest("/start", map[string]string{"address": address, "sessionId": coreSession}, &response)
+		params := map[string]string{"address": address, "sessionId": coreSession}
+		if request.CoreEngine == "rust" {
+			params["coreEngine"] = "rust"
+		}
+		err = h.helperRequest("/start", params, &response)
 		if err == nil && (response.PID <= 0 || response.SessionID != coreSession) {
 			err = errors.New("invalid helper lease")
 		}
@@ -365,7 +427,11 @@ func (h *host) startCore(request attachRequest) error {
 	}
 	if h.helperURL == "" && err == nil {
 		h.helperURL = ""
-		command := exec.Command(h.config.Core, address)
+		corePath := h.config.Core
+		if request.CoreEngine == "rust" {
+			corePath = filepath.Join(filepath.Dir(corePath), "FlClashCoreRust"+filepath.Ext(corePath))
+		}
+		command := exec.Command(corePath, address)
 		prepareCommand(command)
 		command.Stdout, command.Stderr = io.Discard, io.Discard
 		err = command.Start()
@@ -407,6 +473,7 @@ func (h *host) startCore(request attachRequest) error {
 		_ = h.stopCore()
 		return err
 	}
+	h.coreEngine = request.CoreEngine
 	return nil
 }
 

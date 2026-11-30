@@ -9,7 +9,10 @@ void useGoBackupCodec() {
   late Directory directory;
   setUpAll(() async {
     directory = await Directory.systemTemp.createTemp('flclash-backup-codec-');
-    final executable = path.join(directory.path, Platform.isWindows ? 'codec.exe' : 'codec');
+    final executable = path.join(
+      directory.path,
+      Platform.isWindows ? 'codec.exe' : 'codec',
+    );
     final result = await Process.run(
       Platform.environment['FLCLASHX_TEST_GO'] ?? 'go',
       ['build', '-o', executable, '../test/support/backup_codec/main.go'],

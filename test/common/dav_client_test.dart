@@ -52,6 +52,7 @@ class _TestServer {
   final HttpServer _server;
   final List<_RecordedRequest> requests = [];
   final Map<String, List<int>> files = {};
+  final Map<String, String> etags = {};
 
   final List<_ScriptedResponse> responses = [];
 
@@ -105,13 +106,24 @@ class _TestServer {
             : HttpStatus.created;
         files.putIfAbsent(path, () => const []);
       case 'PUT':
-        files[path] = body;
-        response.statusCode = HttpStatus.created;
+        final ifMatch = request.headers.value(HttpHeaders.ifMatchHeader);
+        final ifNoneMatch = request.headers.value(
+          HttpHeaders.ifNoneMatchHeader,
+        );
+        if (ifMatch != null && ifMatch != etags[path] ||
+            ifNoneMatch == '*' && files.containsKey(path)) {
+          response.statusCode = HttpStatus.preconditionFailed;
+        } else {
+          files[path] = body;
+          response.statusCode = HttpStatus.created;
+        }
       case 'GET':
         final stored = files[path];
         if (stored == null) {
           response.statusCode = HttpStatus.notFound;
         } else {
+          final etag = etags[path];
+          if (etag != null) response.headers.set(HttpHeaders.etagHeader, etag);
           response.statusCode = HttpStatus.ok;
           response.add(stored);
         }
@@ -394,6 +406,83 @@ void main() {
         ),
       );
     });
+
+    test('optional download uses the legacy archive after a 404', () async {
+      server.files['/FlClash/backup.zip'] = [7, 8, 9];
+      final target = File(join(root.path, 'existing.zip'));
+
+      final snapshot = await buildClient().downloadIfExists(target.path);
+      expect(snapshot.archivePath, target.path);
+      expect(target.readAsBytesSync(), [7, 8, 9]);
+    });
+
+    test(
+      'optional download returns null when both locations return 404',
+      () async {
+        final target = File(join(root.path, 'missing.zip'));
+
+        final snapshot = await buildClient().downloadIfExists(target.path);
+        expect(snapshot.archivePath, isNull);
+        expect(target.existsSync(), isFalse);
+        expect(server.requests.map((request) => request.path), [
+          '/FlClashX/backup.zip',
+          '/FlClash/backup.zip',
+        ]);
+      },
+    );
+
+    for (final alreadyExists in [true, false]) {
+      test(
+        'upload preserves a remote archive changed after download ($alreadyExists)',
+        () async {
+          const path = '/FlClashX/backup.zip';
+          if (alreadyExists) {
+            server.files[path] = [1, 2, 3];
+            server.etags[path] = '"original"';
+          }
+          final client = buildClient();
+          final snapshot = await client.downloadIfExists(
+            join(root.path, 'existing.zip'),
+          );
+          server.files[path] = [4, 5, 6];
+          server.etags[path] = '"changed"';
+          final archive = writeArchive([7, 8, 9]);
+
+          await expectLater(
+            client.upload(archive.path, previous: snapshot),
+            throwsA(
+              isA<DAVException>().having(
+                (error) => error.statusCode,
+                'status',
+                HttpStatus.preconditionFailed,
+              ),
+            ),
+          );
+          expect(server.files[path], [4, 5, 6]);
+        },
+      );
+    }
+
+    test(
+      'optional download propagates failure from the legacy location',
+      () async {
+        server.responses.addAll([
+          (method: 'GET', status: HttpStatus.notFound, headers: const {}),
+          (method: 'GET', status: HttpStatus.forbidden, headers: const {}),
+        ]);
+
+        await expectLater(
+          buildClient().downloadIfExists(join(root.path, 'rejected.zip')),
+          throwsA(
+            isA<DAVException>().having(
+              (error) => error.statusCode,
+              'status',
+              HttpStatus.forbidden,
+            ),
+          ),
+        );
+      },
+    );
 
     test('a redirected download keeps the method', () async {
       final payload = List<int>.generate(8, (index) => index);

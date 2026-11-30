@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/method.dart';
@@ -8,6 +6,7 @@ import 'package:fl_clash/features/features.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/core.dart';
+import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/views/connection/requests.dart';
 import 'package:fl_clash/views/dashboard/layout.dart';
 import 'package:fl_clash/views/dashboard/style.dart';
@@ -18,6 +17,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'card.dart';
 import 'current_outbound.dart';
+import 'traffic_beat.dart';
 
 /// Enough to fill the tallest card several times over; the full feed is a
 /// tap away.
@@ -96,8 +96,6 @@ mixin ConnectionsPolling<T extends ConsumerStatefulWidget>
 
   bool get pollsConnections;
 
-  bool get sortsConnections => true;
-
   CoreController get _core => ref.read(coreHandlerProvider);
 
   @override
@@ -131,15 +129,12 @@ mixin ConnectionsPolling<T extends ConsumerStatefulWidget>
     }
     try {
       if (pollsConnections) {
-        final next = [...await _core.getConnections()];
+        final lineage = ref.read(requestsProvider).lineage;
+        final requestedAt = DateTime.now();
+        final (:next, :tcp) = await _core.getConnectionsWith(_newestFirst);
         if (!isCurrent()) return;
+        ref.read(requestsProvider.notifier).sync(next, requestedAt, lineage);
         final sampledAt = DateTime.now();
-        if (sortsConnections) {
-          next.sort((a, b) => b.start.compareTo(a.start));
-        }
-        final tcp = next
-            .where((item) => item.metadata.network.toLowerCase() == 'tcp')
-            .length;
         connectionCount.value = next.length;
         updateWhenRouteSettled(
           () => setState(() {
@@ -167,6 +162,16 @@ mixin ConnectionsPolling<T extends ConsumerStatefulWidget>
   }
 }
 
+({List<TrackerInfo> next, int tcp}) _newestFirst(
+  List<TrackerInfo> connections,
+) {
+  final next = [...connections]..sort((a, b) => b.start.compareTo(a.start));
+  final tcp = next
+      .where((item) => item.metadata.network.toLowerCase() == 'tcp')
+      .length;
+  return (next: next, tcp: tcp);
+}
+
 /// Follows a counter the Core moves per event, at the cadence the feed's own
 /// list repaints at.
 class ThrottledCount extends ConsumerStatefulWidget {
@@ -183,49 +188,18 @@ class ThrottledCount extends ConsumerStatefulWidget {
   ConsumerState<ThrottledCount> createState() => _ThrottledCountState();
 }
 
-class _ThrottledCountState extends ConsumerState<ThrottledCount> {
+class _ThrottledCountState extends ConsumerState<ThrottledCount>
+    with TrafficBeatMixin<ThrottledCount> {
   late var _count = ref.read(widget.provider);
-  late var _latest = _count;
-  Timer? _repaint;
-  var _active = true;
 
   @override
   void initState() {
     super.initState();
-    ref.listenManual(widget.provider, (_, next) {
-      _latest = next;
-      if (!_active) {
-        return;
-      }
-      _repaint ??= Timer(renderThrottleDuration, _showLatest);
+    ref.listenManual(widget.provider, (_, _) {
+      showOnTrafficBeat(
+        () => setState(() => _count = ref.read(widget.provider)),
+      );
     });
-  }
-
-  void _showLatest() {
-    _repaint = null;
-    setState(() => _count = _latest);
-  }
-
-  // A card can stay deactivated across timer ticks; a repaint there throws.
-  @override
-  void deactivate() {
-    _active = false;
-    _repaint?.cancel();
-    _repaint = null;
-    super.deactivate();
-  }
-
-  @override
-  void activate() {
-    super.activate();
-    _active = true;
-    _count = _latest;
-  }
-
-  @override
-  void dispose() {
-    _repaint?.cancel();
-    super.dispose();
   }
 
   @override
@@ -245,11 +219,11 @@ class _ConnectionsTableCardState extends ConsumerState<ConnectionsTableCard>
         WidgetsBindingObserver,
         ActivePollingMixin<ConnectionsTableCard>,
         RouteMotionHoldMixin<ConnectionsTableCard>,
-        ConnectionsPolling<ConnectionsTableCard> {
+        ConnectionsPolling<ConnectionsTableCard>,
+        TrafficBeatMixin<ConnectionsTableCard> {
   var _feed = DashboardFeed.connections;
   List<TrackerInfo> _requests = const [];
   List<DnsQuery> _queries = const [];
-  Timer? _snapshot;
 
   @override
   bool get pollsConnections => _feed == DashboardFeed.connections;
@@ -268,17 +242,12 @@ class _ConnectionsTableCardState extends ConsumerState<ConnectionsTableCard>
     );
   }
 
-  @override
-  void dispose() {
-    _snapshot?.cancel();
-    super.dispose();
-  }
-
   void _scheduleSnapshot(DashboardFeed feed) {
     if (feed != _feed) return;
-    _snapshot ??= Timer(renderThrottleDuration, () {
-      _snapshot = null;
-      if (mounted) updateWhenRouteSettled(() => setState(_takeSnapshot));
+    showOnTrafficBeat(() {
+      updateWhenRouteSettled(() {
+        if (feed == _feed) setState(_takeSnapshot);
+      });
     });
   }
 
@@ -714,16 +683,21 @@ class _Source extends StatelessWidget {
   }
 }
 
-class _Exit extends StatelessWidget {
+class _Exit extends ConsumerWidget {
   const _Exit(this.info);
 
   final TrackerInfo info;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final exit = info.chains.firstOrNull ?? '';
     return EmojiText(
-      exit.isEmpty ? '—' : exit,
+      exit.isEmpty
+          ? '—'
+          : profileOutboundLabel(
+              exit,
+              ref.watch(outboundProfileLabelsProvider),
+            ),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: isBuiltinOutbound(exit) ? _muted(context) : null,

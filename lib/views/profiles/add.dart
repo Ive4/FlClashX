@@ -154,12 +154,118 @@ class AddProfileMenu extends ConsumerWidget {
             ),
           CommonPopupMenuItem(
             section: const CommonPopupMenuSection(),
+            glyph: AppGlyphs.proxies,
+            label: appLocalizations.localProxies,
+            onPressed: () => showFormSheet<void>(
+              context: context,
+              builder: (_) => const _LocalProxyForm(),
+            ),
+          ),
+          CommonPopupMenuItem(
             glyph: AppGlyphs.customize,
             label: appLocalizations.customProfile,
             onPressed: () => _toAddCustom(context, ref),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _LocalProxyForm extends ConsumerStatefulWidget {
+  const _LocalProxyForm();
+
+  @override
+  ConsumerState<_LocalProxyForm> createState() => _LocalProxyFormState();
+}
+
+class _LocalProxyFormState extends ConsumerState<_LocalProxyForm> {
+  var _name = '';
+  var _address = '';
+  var _username = '';
+  final _password = TextEditingController();
+  var _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    final labels = context.appLocalizations;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await ref
+          .read(profilesActionProvider.notifier)
+          .addLocalProxyProfile(
+            name: _name,
+            address: _address,
+            username: _username,
+            password: _password.text,
+          );
+      if (mounted) Navigator.of(context).pop();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = error is MessageException
+            ? error.toString()
+            : labels.importConfigInvalid;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final labels = context.appLocalizations;
+    return FormPage(
+      title: labels.localProxies,
+      saving: _saving,
+      error: _error,
+      onSave: () => unawaited(_save()),
+      children: [
+        generateSection(
+          items: [
+            FormRow(
+              title: labels.name,
+              trailing: FormRowTextField(
+                autofocus: true,
+                onChanged: (value) => _name = value,
+              ),
+            ),
+            FormRow(
+              title: labels.address,
+              trailing: FormRowTextField(
+                hintText: 'http://127.0.0.1:7899',
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                onChanged: (value) => _address = value,
+              ),
+            ),
+            FormRow(
+              title: labels.username,
+              trailing: FormRowTextField(
+                hintText: labels.optional,
+                autocorrect: false,
+                onChanged: (value) => _username = value,
+              ),
+            ),
+            FormRow(
+              title: labels.password,
+              trailing: FormRowSecretTextField(
+                controller: _password,
+                hintText: labels.optional,
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

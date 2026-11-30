@@ -1,12 +1,13 @@
-import 'package:fl_clash/common/app_update.dart';
 import 'dart:async';
 
+import 'package:fl_clash/common/app_update.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
+import 'package:fl_clash/widgets/config_item.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -26,20 +27,6 @@ class AboutView extends ConsumerWidget {
     Contributor(avatar: 'assets/images/avatar/arue.jpg', name: 'Arue'),
   ];
 
-  Future<void> _checkUpdate(BuildContext context, WidgetRef ref) async {
-    if (ref.read(loadingProvider(LoadingTag.checkUpdate))) return;
-    final commonAction = ref.read(commonActionProvider.notifier);
-    final result = await globalState.loadingRun(
-      () async => (release: await appUpdater.check()),
-      title: context.appLocalizations.checkUpdate,
-      tag: LoadingTag.checkUpdate,
-    );
-    if (result == null) return;
-    unawaited(
-      commonAction.checkUpdateResultHandle(data: result.release, isUser: true),
-    );
-  }
-
   Widget _buildLinkItem({
     required Glyph glyph,
     required String title,
@@ -47,7 +34,7 @@ class AboutView extends ConsumerWidget {
     required String label,
   }) {
     return ListItem(
-      leading: _LinkBadge(glyph: glyph),
+      leading: _GlyphBadge(glyph: glyph),
       title: Text(title),
       subtitle: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
       trailing: const GlyphIcon(AppGlyphs.openExternal),
@@ -60,7 +47,12 @@ class AboutView extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
-    final isLoading = ref.watch(loadingProvider(LoadingTag.checkUpdate));
+    final badgeRowHeight = MeasureScope.of(context).listTwoLineRowHeight;
+    final isLoading = ref.watch(
+      appUpdateActivityProvider.select(
+        (activity) => activity?.phase == AppUpdatePhase.checking,
+      ),
+    );
     return CommonScaffold(
       isLoading: isLoading,
       title: appLocalizations.about,
@@ -73,7 +65,11 @@ class AboutView extends ConsumerWidget {
           _AboutHero(
             isCheckingUpdate: isLoading,
             onCheckUpdate: () {
-              _checkUpdate(context, ref);
+              unawaited(
+                ref
+                    .read(commonActionProvider.notifier)
+                    .checkUpdate(isUser: true),
+              );
             },
             onEnterDeveloperMode: () {
               ref
@@ -86,6 +82,39 @@ class AboutView extends ConsumerWidget {
             },
           ),
           const SizedBox(height: 8),
+          generateSection(
+            title: appLocalizations.update,
+            items: [
+              ConfigToggleItem(
+                leading: const _GlyphBadge(glyph: AppGlyphs.autoCheckUpdate),
+                minTileHeight: badgeRowHeight,
+                title: (l) => l.autoCheckUpdate,
+                selector: appSettingProvider.select(
+                  (state) => state.autoCheckUpdate,
+                ),
+                onChanged: (ref, value) => ref
+                    .read(appSettingProvider.notifier)
+                    .update((state) => state.copyWith(autoCheckUpdate: value)),
+              ),
+              ConfigOptionsItem<UpdateChannel>(
+                leading: const _GlyphBadge(glyph: AppGlyphs.updateChannel),
+                minTileHeight: badgeRowHeight,
+                title: (l) => l.updateChannel,
+                options: UpdateChannel.values,
+                textBuilder: (channel) => switch (channel) {
+                  UpdateChannel.stable => appLocalizations.updateChannelStable,
+                  UpdateChannel.prerelease =>
+                    appLocalizations.updateChannelPrerelease,
+                },
+                selector: appSettingProvider.select(
+                  (state) => state.updateChannel,
+                ),
+                onChanged: (ref, value) => ref
+                    .read(appSettingProvider.notifier)
+                    .update((state) => state.copyWith(updateChannel: value)),
+              ),
+            ],
+          ),
           generateSection(
             title: appLocalizations.more,
             items: [
@@ -179,7 +208,9 @@ class _AboutHero extends StatelessWidget {
             alignment: WrapAlignment.center,
             children: [
               _Pill(
-                label: 'v${globalState.packageInfo.version}',
+                label: installedUpdateVersionLabel(
+                  globalState.packageInfo.version,
+                ),
                 color: colorScheme.primary,
                 foregroundColor: colorScheme.onPrimary,
               ),
@@ -242,10 +273,10 @@ class _Pill extends StatelessWidget {
   }
 }
 
-class _LinkBadge extends StatelessWidget {
+class _GlyphBadge extends StatelessWidget {
   final Glyph glyph;
 
-  const _LinkBadge({required this.glyph});
+  const _GlyphBadge({required this.glyph});
 
   @override
   Widget build(BuildContext context) {

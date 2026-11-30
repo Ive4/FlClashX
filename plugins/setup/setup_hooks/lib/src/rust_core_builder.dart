@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:logging/logging.dart';
@@ -48,13 +49,20 @@ class RustCoreBuilder {
   final RustCompile compile;
   final Map<String, String> environment;
 
-  String get _crate => p.normalize(p.join(rootDir, config.coreDir));
+  String get _crate => p.normalize(p.join(rootDir, config.coreDir, 'rust'));
 
   Future<BuildExecution> build(Target target) async {
     final triple = target.rustTriple;
+    final buildEnvironment = rustBuildEnvironment({
+      ...environment,
+      if (target.goos == 'windows' && Platform.isWindows)
+        ..._windowsEnvironment(target),
+    });
     final cargoTarget = p.normalize(
       p.absolute(
-        environment['FLCLASH_CORE_TARGET_DIR'] ?? p.join(_crate, 'target'),
+        environment['FLCLASH_CORE_TARGET_DIR'] ??
+            environment['CARGO_TARGET_DIR'] ??
+            p.join(_crate, 'target'),
       ),
     );
     final arguments = [
@@ -67,12 +75,8 @@ class RustCoreBuilder {
       triple,
       '--target-dir',
       cargoTarget,
-      if (config.coreFeatures.isNotEmpty) ...[
-        '--features',
-        config.coreFeatures,
-      ],
     ];
-    final fileName = '${config.coreName}${target.executableExtension}';
+    final fileName = 'FlClashCoreRust${target.executableExtension}';
     final destination = p.join(
       rootDir,
       config.outputDir,
@@ -88,8 +92,8 @@ class RustCoreBuilder {
           ..addValue('target', triple)
           ..addValue('arguments', arguments)
           ..addValue('config', config.toFingerprintMap())
-          ..addValue('environment', rustBuildEnvironment(environment))
-          ..addValue('native_tools', rustNativeTools(environment));
+          ..addValue('environment', buildEnvironment)
+          ..addValue('native_tools', rustNativeTools(buildEnvironment));
         for (final tool in const ['cargo', 'rustc']) {
           fingerprint.addValue(
             tool,
@@ -97,7 +101,7 @@ class RustCoreBuilder {
               tool,
               tool == 'rustc' ? ['-Vv'] : ['--version', '--verbose'],
               workingDirectory: _crate,
-              environment: rustBuildEnvironment(environment),
+              environment: buildEnvironment,
             ).stdout,
           );
         }
@@ -115,7 +119,7 @@ class RustCoreBuilder {
           'cargo',
           arguments,
           workingDirectory: _crate,
-          environment: rustBuildEnvironment(environment),
+          environment: buildEnvironment,
         );
         final built = p.join(
           cargoTarget,
@@ -128,6 +132,30 @@ class RustCoreBuilder {
         return [destination];
       },
     );
+  }
+
+  Map<String, String> _windowsEnvironment(Target target) {
+    final result = command(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        p.join(rootDir, 'tool', 'rust_windows.ps1'),
+        '-Architecture',
+        target.goarch,
+        '-PrintEnvironment',
+      ],
+      workingDirectory: _crate,
+      environment: environment,
+    );
+    final values = jsonDecode(result.stdout as String) as Map<String, Object?>;
+    return {
+      for (final MapEntry(:key, :value) in values.entries)
+        if (value is String) key: value,
+    };
   }
 }
 
@@ -186,6 +214,7 @@ Map<String, String> rustBuildEnvironment(Map<String, String> environment) {
     'WINDIR',
     'ComSpec',
     'USERPROFILE',
+    'HOME',
     'ProgramFiles',
     'ProgramFiles(x86)',
     'INCLUDE',

@@ -2,6 +2,7 @@ import { vpnExtension } from '@kit.NetworkKit';
 import { Want } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { MethodCall, MethodCallHandler, MethodResult } from '@ohos/flutter_ohos';
+import bridge from 'libflclash_vpn.so';
 import { CoreRequest, VpnCommand, VpnRequest, writeVpnState } from '../vpn/VpnState';
 import DiagnosticLog from '../vpn/DiagnosticLog';
 import BackgroundTransfer from '../vpn/BackgroundTransfer';
@@ -9,6 +10,7 @@ import BackgroundTransfer from '../vpn/BackgroundTransfer';
 export default class VpnPlugin implements MethodCallHandler {
   private want: Want = { bundleName: 'com.follow.fl_clash', abilityName: 'FlClashVpnAbility' };
   private active: boolean = false;
+  private stopping: boolean = false;
   private status: string = '';
   private control: string = '';
   private sequence: number = 0;
@@ -41,8 +43,11 @@ export default class VpnPlugin implements MethodCallHandler {
 
   private async handle(call: MethodCall, result: MethodResult): Promise<void> {
     switch (call.method) {
+      case 'isEngineAvailable':
+        result.success(bridge.isEngineAvailable(call.argument('engine') as string));
+        break;
       case 'enterLightweight':
-        if (!this.active || !this.control) throw new Error('VPN Core is not running');
+        if (!this.active || this.stopping || !this.control) throw new Error('VPN Core is not running');
         const lightStatus = `${this.control}.light-${++this.sequence}`;
         const lightCommand: VpnCommand = {
           action: 'lightweight', status: lightStatus,
@@ -54,7 +59,9 @@ export default class VpnPlugin implements MethodCallHandler {
         result.success(true);
         break;
       case 'resumeCore':
-        this.control = call.argument('control') as string;
+        const control = call.argument('control') as string;
+        if (this.stopping || (this.active && this.control !== control)) throw new Error('VPN Core is already running');
+        this.control = control;
         this.status = call.argument('status') as string ?? '';
         this.active = true;
         if (this.status) await this.backgroundTransfer.setRunning(true);
@@ -62,6 +69,7 @@ export default class VpnPlugin implements MethodCallHandler {
         break;
       case 'startCore':
         this.diagnostics.record('core_start_requested');
+        if (this.active || this.stopping) throw new Error('VPN Core is already running');
         const core = JSON.parse(call.argument('request') as string) as CoreRequest;
         this.control = core.control;
         await vpnExtension.startVpnExtensionAbility({
@@ -74,43 +82,25 @@ export default class VpnPlugin implements MethodCallHandler {
         result.success(true);
         break;
       case 'stopCore':
-        this.diagnostics.record('core_stop_requested');
-        if (call.argument('control') !== this.control) {
-          result.success(true);
-          break;
-        }
-        if (call.argument('disconnected') !== true) await this.backgroundTransfer.setRunning(false);
-        if (this.active) {
-          const disconnected = call.argument('disconnected') === true;
-          if (!fileIo.accessSync(`${this.control}.core`) || fileIo.readTextSync(`${this.control}.core`) !== 'stopped') {
-            try {
-              await vpnExtension.stopVpnExtensionAbility(this.want);
-            } catch (error) {
-              if (!disconnected) throw error as Error;
-            }
-          }
-          if (!disconnected) await this.wait(`${this.control}.core`, 'stopped');
-          this.active = false;
-          this.status = '';
-        }
+        await this.stopCore(call.argument('control') as string, call.argument('disconnected') === true);
         result.success(true);
         break;
       case 'start':
         this.diagnostics.record('tunnel_start_requested');
-        if (!this.active) throw new Error('VPN Core is not running');
+        if (!this.active || this.stopping) throw new Error('VPN Core is not running');
         const request = JSON.parse(call.argument('request') as string) as VpnRequest;
         this.status = request.status;
         const command: VpnCommand = { action: 'start', status: this.status, request };
         writeVpnState(this.control, JSON.stringify(command));
         await this.wait(this.status, 'ready');
         this.diagnostics.record('tunnel_ready');
-        await this.backgroundTransfer.setRunning(true);
+        if (!this.stopping && this.status === request.status) await this.backgroundTransfer.setRunning(true);
         result.success(true);
         break;
       case 'stop':
         this.diagnostics.record('tunnel_stop_requested');
         await this.backgroundTransfer.setRunning(false);
-        if (this.active && this.status && fileIo.accessSync(`${this.control}.core`) &&
+        if (this.active && !this.stopping && this.status && fileIo.accessSync(`${this.control}.core`) &&
           fileIo.readTextSync(`${this.control}.core`) === 'ready') {
           this.sequence++;
           const status = `${this.control}.stop-${this.sequence}`;
@@ -143,6 +133,41 @@ export default class VpnPlugin implements MethodCallHandler {
         break;
       default:
         result.notImplemented();
+    }
+  }
+
+  private async stopCore(control: string, disconnected: boolean): Promise<void> {
+    this.diagnostics.record('core_stop_requested');
+    if (control !== this.control) return;
+    this.stopping = true;
+    try {
+      if (!disconnected) await this.backgroundTransfer.setRunning(false);
+      if (!this.active) return;
+      const status = `${control}.core`;
+      const state = fileIo.accessSync(status) ? fileIo.readTextSync(status) : '';
+      if (!disconnected && state === 'ready') {
+        const command: VpnCommand = { action: 'shutdown', status };
+        try {
+          writeVpnState(control, JSON.stringify(command));
+          await this.wait(status, 'stopped');
+        } catch (error) {
+          this.diagnostics.record('core_graceful_stop_failed', (error as Error).message);
+        }
+      }
+      if (state !== 'stopped') {
+        try {
+          await vpnExtension.stopVpnExtensionAbility(this.want);
+        } catch (error) {
+          if (!disconnected && (!fileIo.accessSync(status) || fileIo.readTextSync(status) !== 'stopped')) {
+            throw error as Error;
+          }
+        }
+      }
+      if (!disconnected) await this.wait(status, 'stopped');
+      this.active = false;
+      this.status = '';
+    } finally {
+      this.stopping = false;
     }
   }
 }

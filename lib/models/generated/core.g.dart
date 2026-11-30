@@ -28,10 +28,27 @@ Map<String, dynamic> _$SetupParamsToJson(_SetupParams instance) =>
 _SetupBase _$SetupBaseFromJson(Map<String, dynamic> json) => _SetupBase(
   path: json['path'] as String,
   overlay: json['overlay'] as String,
+  sources: (json['sources'] as List<dynamic>?)
+      ?.map((e) => e as Map<String, dynamic>)
+      .toList(),
+  accessRules: (json['access-rules'] as List<dynamic>?)
+      ?.map((e) => e as String)
+      .toList(),
+  applicationRoutes: (json['application-routes'] as List<dynamic>?)
+      ?.map((e) => e as Map<String, dynamic>)
+      .toList(),
+  testUrl: json['test-url'] as String?,
 );
 
 Map<String, dynamic> _$SetupBaseToJson(_SetupBase instance) =>
-    <String, dynamic>{'path': instance.path, 'overlay': instance.overlay};
+    <String, dynamic>{
+      'path': instance.path,
+      'overlay': instance.overlay,
+      'sources': ?instance.sources,
+      'access-rules': ?instance.accessRules,
+      'application-routes': ?instance.applicationRoutes,
+      'test-url': ?instance.testUrl,
+    };
 
 _ProfileBase _$ProfileBaseFromJson(Map<String, dynamic> json) => _ProfileBase(
   config: json['config'] as Map<String, dynamic>,
@@ -112,6 +129,7 @@ Map<String, dynamic> _$UpdateParamsToJson(_UpdateParams instance) =>
     };
 
 const _$FindProcessModeEnumMap = {
+  FindProcessMode.strict: 'strict',
   FindProcessMode.always: 'always',
   FindProcessMode.off: 'off',
 };
@@ -210,12 +228,14 @@ _RouteSnapshot _$RouteSnapshotFromJson(Map<String, dynamic> json) =>
     _RouteSnapshot(
       coreEpoch: (json['core-epoch'] as num?)?.toInt() ?? 0,
       routeVersion: (json['route-version'] as num?)?.toInt() ?? 0,
+      running: json['running'] as bool?,
     );
 
 Map<String, dynamic> _$RouteSnapshotToJson(_RouteSnapshot instance) =>
     <String, dynamic>{
       'core-epoch': instance.coreEpoch,
       'route-version': instance.routeVersion,
+      'running': instance.running,
     };
 
 _RouteHit _$RouteHitFromJson(Map<String, dynamic> json) => _RouteHit(
@@ -420,6 +440,7 @@ _ServiceCheckItem _$ServiceCheckItemFromJson(Map<String, dynamic> json) =>
       name: json['name'] as String? ?? '',
       status: json['status'] as String? ?? '',
       region: json['region'] as String? ?? '',
+      ip: json['ip'] as String? ?? '',
       delay: (json['delay'] as num?)?.toInt() ?? 0,
       chains:
           (json['chains'] as List<dynamic>?)
@@ -441,6 +462,7 @@ Map<String, dynamic> _$ServiceCheckItemToJson(_ServiceCheckItem instance) =>
       'name': instance.name,
       'status': instance.status,
       'region': instance.region,
+      'ip': instance.ip,
       'delay': instance.delay,
       'chains': instance.chains,
       'checked-at': instance.checkedAt,

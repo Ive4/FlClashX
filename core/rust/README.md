@@ -1,6 +1,6 @@
 # FlClash Rust Core
 
-This crate replaces the active Mihomo runtime with the MIT-licensed meow-rs 0.28.0 crates. Cargo.lock pins registry
+This crate provides the selectable Rust backend alongside Go mihomo. It uses the MIT-licensed meow-rs 0.28.0 crates. Cargo.lock pins registry
 checksums; the corresponding upstream source revision is `80816302e7ad8f868fdf1619a11bf3c8121696dd`.
 `vendor/meow-listener` contains that release with the narrow task-ownership patch documented in
 `FLCLASH-PATCHES.md`: listener stop cancels and joins accepted clients and UDP relays before rebinding.
@@ -18,13 +18,13 @@ only real TUN metadata; HTTP, SOCKS, TProxy and internal tunnel connections reta
 Process path/name regex rules preserve exact Windows paths and macOS bundle boundaries, including punctuation,
 without broadening a selection to unrelated programs with the same executable name.
 The upstream notice is bundled at `assets/data/meow-rs-license.txt` and registered in Flutter's license registry.
-The old Go Core remains an inactive protocol reference. `services/desktop` remains the separate background owner.
+Go mihomo is the default backend. The two backends use the same FlClash protocol and the same lifecycle owners.
 
 ## Runtime boundaries
 
 | Surface | Implementation | Ownership |
 | --- | --- | --- |
-| Windows, macOS, Linux | `FlClashCore` executable, `ipc.rs`, `engine.rs` | Existing desktop lifecycle, process lease and Helper |
+| Windows, macOS, Linux | `FlClashCoreRust` executable, `ipc.rs`, `engine.rs` | Existing desktop lifecycle, process lease and Helper |
 | Android | `mobile.rs` JNI and the authored `android/core` Java interfaces | Existing `ServiceState` and VPN service |
 | HarmonyOS | `ohos.rs` exports consumed by `vpn_bridge.cpp` | Existing VPN extension and authenticated lightweight reattachment |
 | Mobile TUN | `mobile_tun.rs`, shared lwIP TCP/UDP/DNS stack | Owned duplicate fd, cancellation and joined stack teardown |
@@ -47,10 +47,10 @@ independent of these TCP settings.
 
 ## Builds and checks
 
-The normal Flutter setup hook builds the desktop Rust executable and hashes it into the Helper. Android's
-`:core` Gradle module builds and merges the three Rust JNI ABIs. `tool/build_rust_ohos.ps1` cross-builds the
-HarmonyOS cdylib, and `tool/build_ohos.ps1` includes it in the app build. Native compiler, SDK, libclang,
-CMake and NASM requirements are recorded in `.agents/project.md` and `.agents/commands.md`.
+With `FLCLASH_BUILD_RUST_CORE=true`, the Flutter setup hook stages the Rust executable beside Go and embeds
+both hashes in the Helper on Windows and Linux. Android's `:core` Gradle module packages Rust JNI alongside
+Go for the selected ABIs. The HarmonyOS scripts build Rust as a separate extension library.
+See `.agents/commands.md` for the local build flag and native toolchains.
 
 ```text
 cargo test --locked --all-targets -- --test-threads=1

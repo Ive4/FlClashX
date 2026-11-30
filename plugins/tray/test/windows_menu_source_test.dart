@@ -25,7 +25,9 @@ void main() {
   late String pluginSource;
 
   setUpAll(() {
-    pluginSource = _resolveSource('windows/tray_plugin.cpp').readAsStringSync();
+    pluginSource = _resolveSource(
+      'windows/tray_plugin.cpp',
+    ).readAsLinesSync().join('\n');
   });
 
   test('windows menu clicks come from TrackPopupMenu, not WM_COMMAND', () {

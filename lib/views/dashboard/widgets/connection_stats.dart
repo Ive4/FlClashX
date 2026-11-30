@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'card.dart';
 import 'connections_table.dart';
+import 'traffic_beat.dart';
 
 class ConnectionStatsCard extends ConsumerStatefulWidget {
   const ConnectionStatsCard({super.key});
@@ -22,8 +23,42 @@ class _ConnectionStatsCardState extends ConsumerState<ConnectionStatsCard>
         WidgetsBindingObserver,
         ActivePollingMixin<ConnectionStatsCard>,
         RouteMotionHoldMixin<ConnectionStatsCard>,
-        ConnectionsPolling<ConnectionStatsCard> {
+        ConnectionsPolling<ConnectionStatsCard>,
+        TrafficBeatMixin<ConnectionStatsCard> {
   static const _inset = 8.0;
+  late int _connections = connectionCount.value;
+  late int _requests = ref.read(requestCountProvider);
+  late int _queries = ref.read(dnsQueryCountProvider);
+
+  @override
+  void initState() {
+    super.initState();
+    connectionCount.addListener(_connectionsChanged);
+    ref.listenManual(requestCountProvider, (_, _) => _countsChanged());
+    ref.listenManual(dnsQueryCountProvider, (_, _) => _countsChanged());
+  }
+
+  @override
+  void dispose() {
+    connectionCount.removeListener(_connectionsChanged);
+    super.dispose();
+  }
+
+  void _connectionsChanged() =>
+      _countsChanged(immediately: ref.read(runTimeProvider) == null);
+
+  void _countsChanged({bool immediately = false}) {
+    showOnTrafficBeat(
+      () => updateWhenRouteSettled(() {
+        setState(() {
+          _connections = connectionCount.value;
+          _requests = ref.read(requestCountProvider);
+          _queries = ref.read(dnsQueryCountProvider);
+        });
+      }),
+      immediately: immediately,
+    );
+  }
 
   @override
   bool get pollsConnections => false;
@@ -41,27 +76,14 @@ class _ConnectionStatsCardState extends ConsumerState<ConnectionStatsCard>
           _Stat(
             feed: DashboardFeed.connections,
             shape: shape,
-            count: ValueListenableBuilder(
-              valueListenable: connectionCount,
-              builder: (context, count, _) => _Count(count),
-            ),
+            count: _Count(_connections),
           ),
           _Stat(
             feed: DashboardFeed.requests,
             shape: shape,
-            count: ThrottledCount(
-              provider: requestCountProvider,
-              builder: (_, count) => _Count(count),
-            ),
+            count: _Count(_requests),
           ),
-          _Stat(
-            feed: DashboardFeed.dns,
-            shape: shape,
-            count: ThrottledCount(
-              provider: dnsQueryCountProvider,
-              builder: (_, count) => _Count(count),
-            ),
-          ),
+          _Stat(feed: DashboardFeed.dns, shape: shape, count: _Count(_queries)),
         ],
       ),
     );

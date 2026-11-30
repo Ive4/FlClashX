@@ -106,8 +106,30 @@ type SetupParams struct {
 }
 
 type SetupBase struct {
-	Path    string `json:"path"`
-	Overlay string `json:"overlay"`
+	Path              string                   `json:"path"`
+	Overlay           string                   `json:"overlay"`
+	Sources           []FusionSource           `json:"sources,omitempty"`
+	AccessRules       []string                 `json:"access-rules,omitempty"`
+	ApplicationRoutes []FusionApplicationRoute `json:"application-routes,omitempty"`
+	TestURL           string                   `json:"test-url,omitempty"`
+}
+
+type FusionSource struct {
+	ID   int64  `json:"id"`
+	Path string `json:"path,omitempty"`
+	YAML string `json:"yaml"`
+}
+
+type FusionApplicationRoute struct {
+	Name    string              `json:"name"`
+	Rule    string              `json:"rule"`
+	Sources []FusionRouteSource `json:"sources"`
+}
+
+type FusionRouteSource struct {
+	ID      int64  `json:"id"`
+	Group   string `json:"group"`
+	Keyword string `json:"keyword,omitempty"`
 }
 
 type ProfileBase struct {
@@ -183,6 +205,7 @@ type ChangeProxyResult struct {
 type RouteState struct {
 	CoreEpoch    uint64 `json:"core-epoch"`
 	RouteVersion uint64 `json:"route-version"`
+	Running      bool   `json:"running"`
 }
 
 type TestDelayParams struct {

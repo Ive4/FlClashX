@@ -272,11 +272,21 @@ pub fn validate(document: &Value) -> protocol::Result<()> {
         for (name, provider) in providers {
             if let Some(overrides) = provider["override"].as_object() {
                 for (key, value) in overrides {
-                    if key != "dialer-proxy" && !value.is_null() {
+                    if !(value.is_null()
+                        || key == "dialer-proxy"
+                        || (key == "additional-prefix" && value.is_string()))
+                    {
                         unsupported_options
                             .record(&format!("proxy-providers.{name}.override.{key}"), value);
                     }
                 }
+            }
+        }
+    }
+    if let Some(groups) = document["proxy-groups"].as_array() {
+        for group in groups {
+            if group["type"] == "app-route" {
+                unsupported_options.record("proxy-groups.app-route", &group["type"]);
             }
         }
     }
@@ -498,17 +508,28 @@ pub async fn proxy_definition(core: &Core, name: &str) -> protocol::Result<Value
             continue;
         }
         let mapping = &document["proxy-providers"][&provider.name];
+        let overrides = &mapping["override"];
+        let prefix = overrides["additional-prefix"].as_str().unwrap_or("");
+        let Some(original_name) = name.strip_prefix(prefix) else {
+            continue;
+        };
         let payload =
             profile::read(&provider_path(core, mapping, &provider.name)?.to_string_lossy())?;
         if let Some(proxy) = payload["proxies"].as_array().and_then(|proxies| {
             proxies
                 .iter()
-                .find(|proxy| proxy["name"].as_str() == Some(name))
+                .find(|proxy| proxy["name"].as_str() == Some(original_name))
         }) {
             let mut proxy = proxy.clone();
-            if let Some(overrides) = mapping["override"].as_object() {
+            proxy["name"] = json!(name);
+            if let Some(dialer) = mapping.get("dialer-proxy").filter(|value| !value.is_null()) {
+                proxy["dialer-proxy"] = dialer.clone();
+            }
+            if let Some(overrides) = overrides.as_object() {
                 for (key, value) in overrides {
-                    proxy[key] = value.clone();
+                    if key != "additional-prefix" && !value.is_null() {
+                        proxy[key] = value.clone();
+                    }
                 }
             }
             return Ok(proxy);

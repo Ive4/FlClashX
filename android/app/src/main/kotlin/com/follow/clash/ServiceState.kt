@@ -1,5 +1,6 @@
 package com.follow.clash
 
+import com.follow.clash.core.CoreEngine
 import com.follow.clash.models.SharedState
 import io.flutter.embedding.engine.FlutterEngine
 import kotlinx.coroutines.Deferred
@@ -31,6 +32,9 @@ object ServiceState {
     fun requestStart(): Deferred<Boolean> = machine.requestStart()
 
     fun requestStop(): Deferred<Boolean> = machine.requestStop()
+
+    suspend fun selectCoreEngine(engine: CoreEngine) =
+        machine.selectCoreEngine(engine)
 
     fun syncSharedState(state: SharedState) = machine.syncSharedState(state)
 

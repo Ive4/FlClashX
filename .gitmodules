@@ -1,4 +1,3 @@
 [submodule "core/Clash.Meta"]
 	path = core/Clash.Meta
-	url = https://github.com/Ive4/Clash.Meta.git
-	branch = FlClash
+	url = https://github.com/MetaCubeX/mihomo.git

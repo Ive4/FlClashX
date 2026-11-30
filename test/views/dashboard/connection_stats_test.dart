@@ -1,5 +1,4 @@
 import 'package:fl_clash/core/controller.dart';
-import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/features/connection/tracker_info_list.dart';
 import 'package:fl_clash/models/models.dart';
@@ -14,10 +13,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
 
+import '../../helpers/core_connections.dart';
 import '../../helpers/test_app.dart';
 import '../../helpers/test_profiles.dart';
-
-class _MockCore extends Mock implements CoreHandlerInterface {}
 
 const _mobileSize = Size(400, 800);
 
@@ -46,11 +44,11 @@ Finder _stat(String label) => find.descendant(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  late _MockCore core;
+  late MockCoreWithConnections core;
   late ProviderContainer container;
 
   setUp(() {
-    core = _MockCore();
+    core = MockCoreWithConnections();
     when(() => core.getConnectionCount()).thenAnswer((_) async => 0);
     when(() => core.getConnections()).thenAnswer((_) async => []);
     container = ProviderContainer(
@@ -120,6 +118,27 @@ void main() {
 
     expect(find.text('1,284'), findsOneWidget);
     expect(find.text('42'), findsOneWidget);
+
+    await teardownCard(tester);
+  });
+
+  testWidgets('running Core counts repaint together with the next sample', (
+    tester,
+  ) async {
+    container.read(runTimeProvider.notifier).value = 1000;
+    await pumpCard(tester);
+
+    container.read(requestCountProvider.notifier).value = 100;
+    container.read(requestCountProvider.notifier).value = 110;
+    container.read(dnsQueryCountProvider.notifier).value = 20;
+    await tester.pump(const Duration(milliseconds: 310));
+    expect(find.text('110'), findsNothing);
+    expect(find.text('20'), findsNothing);
+
+    container.read(trafficsProvider.notifier).addTraffic(const Traffic());
+    await tester.pump();
+    expect(find.text('110'), findsOneWidget);
+    expect(find.text('20'), findsOneWidget);
 
     await teardownCard(tester);
   });

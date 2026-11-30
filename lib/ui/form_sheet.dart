@@ -20,10 +20,12 @@ class FormSheetRoute<T> extends PopupRoute<T>
     required this.barrierColor,
     required this.barrierLabel,
     this.backgroundColor,
+    this.maxWidth,
   });
 
   final WidgetBuilder builder;
   final Color? backgroundColor;
+  final double? maxWidth;
 
   @override
   final Color barrierColor;
@@ -58,6 +60,7 @@ class FormSheetRoute<T> extends PopupRoute<T>
     return ElevatedSurfaceTheme(
       child: _FormSheet(
         backgroundColor: backgroundColor,
+        maxWidth: maxWidth ?? _width,
         dismissHandler: _dismissHandler,
         builder: builder,
       ),
@@ -74,11 +77,13 @@ class FormSheetRoute<T> extends PopupRoute<T>
 class _FormSheet extends StatelessWidget {
   const _FormSheet({
     required this.backgroundColor,
+    required this.maxWidth,
     required this.dismissHandler,
     required this.builder,
   });
 
   final Color? backgroundColor;
+  final double maxWidth;
   final ValueNotifier<SheetDismissHandler?> dismissHandler;
   final WidgetBuilder builder;
 
@@ -96,8 +101,8 @@ class _FormSheet extends StatelessWidget {
           ).copyWith(bottom: _margin + keyboard),
           child: Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(
-                maxWidth: _width,
+              constraints: BoxConstraints(
+                maxWidth: maxWidth,
                 maxHeight: _maxHeight,
               ),
               child: SizedBox(

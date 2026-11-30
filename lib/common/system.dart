@@ -132,14 +132,14 @@ class System {
   bool get hasHelperService =>
       isWindows || (isLinux && !isAppImage && _hasSystemd);
 
-  Future<bool> checkIsAdmin() async {
+  Future<bool> checkIsAdmin({String? coreExecutablePath}) async {
     if (hasHelperService) {
       return await helperClient.readiness() == HelperReadiness.ready;
     }
     if (system.isMacOS) {
       final result = await runProcess(
         'stat',
-        statArguments(appPath.corePath, isMacOS: true),
+        statArguments(coreExecutablePath ?? appPath.corePath, isMacOS: true),
       );
       return isPrivilegedStatOutput(
         result.stdout.toString(),
@@ -149,7 +149,7 @@ class System {
     if (system.isLinux) {
       final result = await runProcess(
         'stat',
-        statArguments(appPath.corePath, isMacOS: false),
+        statArguments(coreExecutablePath ?? appPath.corePath, isMacOS: false),
       );
       return isPrivilegedStatOutput(
         result.stdout.toString(),
@@ -204,7 +204,7 @@ class System {
     return "'${value.replaceAll("'", "'\\''")}'";
   }
 
-  Future<AuthorizeCode> authorizeCore() async {
+  Future<AuthorizeCode> authorizeCore({String? coreExecutablePath}) async {
     if (system.isAndroid) {
       return AuthorizeCode.error;
     }
@@ -222,7 +222,7 @@ class System {
       );
       return AuthorizeCode.error;
     }
-    final isAdmin = await checkIsAdmin();
+    final isAdmin = await checkIsAdmin(coreExecutablePath: coreExecutablePath);
     if (isAdmin) {
       return AuthorizeCode.none;
     }
@@ -236,7 +236,7 @@ class System {
         );
         return AuthorizeCode.error;
       }
-      final shell = macOSElevationShell(appPath.corePath);
+      final shell = macOSElevationShell(coreExecutablePath ?? appPath.corePath);
       final arguments = [
         '-e',
         'do shell script "$shell" with administrator privileges',
@@ -250,7 +250,7 @@ class System {
       final elevated = await linuxElevation.elevate([
         '/bin/sh',
         '-c',
-        linuxElevationShell(appPath.corePath),
+        linuxElevationShell(coreExecutablePath ?? appPath.corePath),
       ]);
       return elevated ? AuthorizeCode.success : AuthorizeCode.error;
     }
@@ -454,66 +454,12 @@ class MacOS implements SystemDnsPort {
   }
 
   @visibleForTesting
-  static String? parseDefaultInterface(String routeOutput) {
-    final deviceLine = routeOutput
-        .split('\n')
-        .firstWhere((s) => s.contains('interface:'), orElse: () => '');
-    final lineSplits = deviceLine.trim().split(' ');
-    if (lineSplits.length != 2) {
-      return null;
-    }
-    return lineSplits[1];
-  }
-
-  @visibleForTesting
-  static String? parseServiceName(String serviceOrderOutput, String device) {
-    final currentService = serviceOrderOutput
-        .split('\n\n')
-        .firstWhere((s) => s.contains('Device: $device'), orElse: () => '');
-    if (currentService.isEmpty) {
-      return null;
-    }
-    final nameLine = currentService
-        .split('\n')
-        .firstWhere(
-          (line) => RegExp(r'^\(\d+\).*').hasMatch(line),
-          orElse: () => '',
-        );
-    final name = RegExp(
-      r'^\(\d+\)\s+(.+)$',
-    ).firstMatch(nameLine.trim())?.group(1)?.trim();
-    if (name == null || name.isEmpty) {
-      return null;
-    }
-    return name;
-  }
-
-  @visibleForTesting
   static List<String> parseDnsServers(String getDnsServersOutput) {
     final output = getDnsServersOutput.trim();
     if (output.startsWith("There aren't any DNS Servers set on")) {
       return [];
     }
     return output.split('\n');
-  }
-
-  @override
-  Future<String?> resolveDefaultService() async {
-    final result = await _run('route', ['-n', 'get', 'default']);
-    if (result == null) {
-      return null;
-    }
-    final device = parseDefaultInterface(result.stdout.toString());
-    if (device == null) {
-      return null;
-    }
-    final serviceResult = await _run('networksetup', [
-      '-listnetworkserviceorder',
-    ]);
-    if (serviceResult == null) {
-      return null;
-    }
-    return parseServiceName(serviceResult.stdout.toString(), device);
   }
 
   @override

@@ -118,6 +118,9 @@ install(PROGRAMS
 install(FILES "${CORE_ARTIFACTS_DIR}/manifest.json"
   DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
+install(PROGRAMS "${CORE_ARTIFACTS_DIR}/FlClashCoreRust"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}"
+  OPTIONAL COMPONENT Runtime)
 
 # Copy the native assets provided by the build.dart from all packages.
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}native_assets/linux/")

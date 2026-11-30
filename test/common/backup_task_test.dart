@@ -532,7 +532,9 @@ void main() {
       for (final MapEntry(:key, :value) in files.entries) {
         archive.addFile(ArchiveFile.bytes(key, value));
       }
-      await File(archivePath).writeAsBytes(await encodeBackupXz(TarEncoder().encodeBytes(archive)));
+      await File(
+        archivePath,
+      ).writeAsBytes(await encodeBackupXz(TarEncoder().encodeBytes(archive)));
       return archivePath;
     }
 
@@ -561,7 +563,9 @@ void main() {
       final archivePath = await backup();
 
       final names = TarDecoder()
-          .decodeBytes(await decodeBackupXz(await File(archivePath).readAsBytes()))
+          .decodeBytes(
+            await decodeBackupXz(await File(archivePath).readAsBytes()),
+          )
           .files
           .map((file) => file.name)
           .toSet();

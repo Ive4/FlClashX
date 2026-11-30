@@ -144,13 +144,21 @@ pub fn merge(base: &Value, home: &Path) -> Result<Value> {
     if base.is_null() {
         return read(&home.join("config.yaml").to_string_lossy());
     }
+    if let Some(fusion) = crate::fusion::decode(base)? {
+        return fusion.build();
+    }
     let path = base["path"].as_str().context("Missing profile path")?;
-    let profile = read(path)?;
-    let mut overlay = parse(
+    merge_overlay(
+        path,
         base["overlay"]
             .as_str()
             .context("Missing profile overlay")?,
-    )?;
+    )
+}
+
+pub(crate) fn merge_overlay(path: &str, overlay: &str) -> Result<Value> {
+    let profile = read(path)?;
+    let mut overlay = parse(overlay)?;
     let mut rules = array(&overlay, "rules")?;
     rules.extend(array(&profile, "rules")?);
     for key in &["proxies", "proxy-groups", "sub-rules"] {

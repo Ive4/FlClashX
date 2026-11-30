@@ -7,6 +7,7 @@ import 'package:fl_clash/ui/fade_box.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/inherited.dart';
 import 'package:fl_clash/ui/l10n.dart';
+import 'package:fl_clash/ui/loading.dart';
 import 'package:fl_clash/ui/metrics.dart';
 import 'package:fl_clash/ui/navigator.dart';
 import 'package:fl_clash/ui/typography.dart';
@@ -99,7 +100,7 @@ class _NullStatusSwitcherState extends State<NullStatusSwitcher> {
   @override
   Widget build(BuildContext context) {
     if (!_loaded && !_showsLoadingStatus) {
-      return const SizedBox.expand();
+      return const Center(child: CommonCircleLoading.page());
     }
     final slot = switch ((widget.isEmpty, widget.isSearching)) {
       _ when !_loaded => _NullStatusSlot.loading,

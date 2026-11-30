@@ -180,6 +180,8 @@ class Window implements WindowPort {
     }
   }
 
+  ValueListenable<bool> get shown => desktopWindow.shown;
+
   @override
   Future<void> show() => _visibility.show();
 

@@ -14,6 +14,7 @@ List<RecordColumn<TrackerInfo>> trackerInfoColumns(
   required double width,
   required bool isLive,
   Widget? Function(TrackerInfo trackerInfo)? actionBuilder,
+  ValueChanged<String>? onExitSelected,
 }) {
   final appLocalizations = context.appLocalizations;
   final wide = width >= recordWideTableWidth;
@@ -24,14 +25,47 @@ List<RecordColumn<TrackerInfo>> trackerInfoColumns(
     if (!isLive)
       RecordColumn(
         TableColumn('time', appLocalizations.time, width: 80),
-        cell: (_, info) =>
-            RecordCellText(info.start.showTime.trim(), muted: true),
+        cell: (context, info) {
+          final status = info.connectionStatus;
+          final time = RecordCellText(info.start.showTime.trim(), muted: true);
+          if (status == ConnectionStatus.active) return time;
+          final colors = context.colorScheme;
+          return Row(
+            spacing: 4,
+            children: [
+              Tooltip(
+                message: connectionStatusLabel(context, status),
+                child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                    shape: AppShape.circle,
+                    color: status == ConnectionStatus.failed
+                        ? colors.error
+                        : colors.outline,
+                  ),
+                  child: const SizedBox.square(dimension: 6),
+                ),
+              ),
+              Expanded(child: time),
+            ],
+          );
+        },
         sortKey: (info) => info.start,
         descendingFirst: true,
       ),
     RecordColumn(
       TableColumn('process', appLocalizations.process, width: wide ? 160 : 140),
-      cell: (_, info) => RecordCellText(info.progressText),
+      cell: (_, info) {
+        final icon = desktopTrackerIcon(info, 20);
+        final text = RecordCellText(info.progressText);
+        if (icon == null) return text;
+        return Row(
+          spacing: 6,
+          children: [
+            icon,
+            Expanded(child: text),
+          ],
+        );
+      },
       sortKey: (info) => info.progressText.toLowerCase(),
     ),
     RecordColumn(
@@ -58,7 +92,10 @@ List<RecordColumn<TrackerInfo>> trackerInfoColumns(
       ),
     RecordColumn(
       TableColumn('exit', appLocalizations.outboundExit, width: 120),
-      cell: (_, info) => _ExitChip(exit: info.chains.firstOrNull ?? ''),
+      cell: (_, info) => _ExitChip(
+        exit: info.chains.firstOrNull ?? '',
+        onSelected: onExitSelected,
+      ),
       sortKey: (info) => (info.chains.firstOrNull ?? '').toLowerCase(),
     ),
     if (isLive) ...[
@@ -185,8 +222,9 @@ class TrackerInfoTableRow extends StatelessWidget {
 
 class _ExitChip extends StatelessWidget {
   final String exit;
+  final ValueChanged<String>? onSelected;
 
-  const _ExitChip({required this.exit});
+  const _ExitChip({required this.exit, this.onSelected});
 
   @override
   Widget build(BuildContext context) {
@@ -194,11 +232,14 @@ class _ExitChip extends StatelessWidget {
       return const RecordCellText('');
     }
     final colorScheme = context.colorScheme;
+    final select = onSelected;
     return TonalChip(
       label: exit,
       color: context.raisedSurfaceLevel.colorOf(colorScheme),
       foregroundColor: colorScheme.onSurfaceVariant,
-      onPressed: () => context.commonScaffoldState?.addKeyword(exit),
+      onPressed: select != null
+          ? () => select(exit)
+          : () => context.commonScaffoldState?.addKeyword(exit),
     );
   }
 }

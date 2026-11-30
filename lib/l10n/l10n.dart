@@ -55,11 +55,151 @@ class AppLocalizations {
     return Localizations.of<AppLocalizations>(context, AppLocalizations);
   }
 
+  /// `Core selection`
+  String get coreSelection {
+    return Intl.message(
+      'Core selection',
+      name: 'coreSelection',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `The selected core could not apply the active profile.`
+  String get coreSwitchFailed {
+    return Intl.message(
+      'The selected core could not apply the active profile.',
+      name: 'coreSwitchFailed',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Start the core to preview nodes from providers.`
+  String get applicationProxyProviderNodesAfterStart {
+    return Intl.message(
+      'Start the core to preview nodes from providers.',
+      name: 'applicationProxyProviderNodesAfterStart',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Clear selection`
+  String get applicationProxyClearSelection {
+    return Intl.message(
+      'Clear selection',
+      name: 'applicationProxyClearSelection',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Manual selection`
+  String get applicationProxyManualSelect {
+    return Intl.message(
+      'Manual selection',
+      name: 'applicationProxyManualSelect',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Automatic selection`
+  String get applicationProxyAutoSelect {
+    return Intl.message(
+      'Automatic selection',
+      name: 'applicationProxyAutoSelect',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Choose one group from any profile. Clear all selections to follow the default rules.`
+  String get applicationProxyManualSelectHint {
+    return Intl.message(
+      'Choose one group from any profile. Clear all selections to follow the default rules.',
+      name: 'applicationProxyManualSelectHint',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Uses one available group at a time. Switches when the current group becomes unavailable.`
+  String get applicationProxyAutoSelectHint {
+    return Intl.message(
+      'Uses one available group at a time. Switches when the current group becomes unavailable.',
+      name: 'applicationProxyAutoSelectHint',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Node preview`
+  String get applicationProxyNodePreview {
+    return Intl.message(
+      'Node preview',
+      name: 'applicationProxyNodePreview',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Selected`
+  String get applicationProxyPreviewSelected {
+    return Intl.message(
+      'Selected',
+      name: 'applicationProxyPreviewSelected',
+      desc: '',
+      args: [],
+    );
+  }
+
   /// `Application proxy`
   String get applicationProxyFeature {
     return Intl.message(
       'Application proxy',
       name: 'applicationProxyFeature',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `App proxy groups`
+  String get applicationProxyGroups {
+    return Intl.message(
+      'App proxy groups',
+      name: 'applicationProxyGroups',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Node name contains`
+  String get applicationProxyNodeNameContains {
+    return Intl.message(
+      'Node name contains',
+      name: 'applicationProxyNodeNameContains',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Proxy group unavailable`
+  String get applicationProxyGroupUnavailable {
+    return Intl.message(
+      'Proxy group unavailable',
+      name: 'applicationProxyGroupUnavailable',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `No matching nodes`
+  String get applicationProxyNoMatchingNodes {
+    return Intl.message(
+      'No matching nodes',
+      name: 'applicationProxyNoMatchingNodes',
       desc: '',
       args: [],
     );
@@ -328,6 +468,26 @@ class AppLocalizations {
   /// `Profiles`
   String get profiles {
     return Intl.message('Profiles', name: 'profiles', desc: '', args: []);
+  }
+
+  /// `{count} profiles enabled`
+  String enabledProfileCount(Object count) {
+    return Intl.message(
+      '$count profiles enabled',
+      name: 'enabledProfileCount',
+      desc: '',
+      args: [count],
+    );
+  }
+
+  /// `No profiles enabled`
+  String get noEnabledProfiles {
+    return Intl.message(
+      'No profiles enabled',
+      name: 'noEnabledProfiles',
+      desc: '',
+      args: [],
+    );
   }
 
   /// `Tools`
@@ -725,6 +885,96 @@ class AppLocalizations {
     return Intl.message(
       'Auto check for updates',
       name: 'autoCheckUpdate',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `The update could not be installed. You can download it from the release page instead.`
+  String get updateInstallFailed {
+    return Intl.message(
+      'The update could not be installed. You can download it from the release page instead.',
+      name: 'updateInstallFailed',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Open release page`
+  String get updateOpenReleasePage {
+    return Intl.message(
+      'Open release page',
+      name: 'updateOpenReleasePage',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Update channel`
+  String get updateChannel {
+    return Intl.message(
+      'Update channel',
+      name: 'updateChannel',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Stable`
+  String get updateChannelStable {
+    return Intl.message(
+      'Stable',
+      name: 'updateChannelStable',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Prerelease`
+  String get updateChannelPrerelease {
+    return Intl.message(
+      'Prerelease',
+      name: 'updateChannelPrerelease',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `All`
+  String get connectionsAll {
+    return Intl.message('All', name: 'connectionsAll', desc: '', args: []);
+  }
+
+  /// `Active`
+  String get connectionsActive {
+    return Intl.message(
+      'Active',
+      name: 'connectionsActive',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Failed`
+  String get connectionsFailed {
+    return Intl.message(
+      'Failed',
+      name: 'connectionsFailed',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Closed`
+  String get connectionClosed {
+    return Intl.message('Closed', name: 'connectionClosed', desc: '', args: []);
+  }
+
+  /// `Related connections`
+  String get relatedConnections {
+    return Intl.message(
+      'Related connections',
+      name: 'relatedConnections',
       desc: '',
       args: [],
     );
@@ -1576,10 +1826,10 @@ class AppLocalizations {
     );
   }
 
-  /// `The external controller lets you control the core on port 9090.`
+  /// `The external controller listens on port 9090.`
   String get externalControllerDesc {
     return Intl.message(
-      'The external controller lets you control the core on port 9090.',
+      'The external controller listens on port 9090.',
       name: 'externalControllerDesc',
       desc: '',
       args: [],
@@ -2286,10 +2536,10 @@ class AppLocalizations {
     );
   }
 
-  /// `Write to system also sets the system clock; Android ignores it.`
+  /// `Write to system has no effect on Android.`
   String get writeToSystemDesc {
     return Intl.message(
-      'Write to system also sets the system clock; Android ignores it.',
+      'Write to system has no effect on Android.',
       name: 'writeToSystemDesc',
       desc: '',
       args: [],
@@ -2336,16 +2586,6 @@ class AppLocalizations {
     return Intl.message(
       'Force DNS mapping',
       name: 'forceDnsMapping',
-      desc: '',
-      args: [],
-    );
-  }
-
-  /// `Force DNS mapping also sniffs connections whose domain came from a DNS mapping.`
-  String get forceDnsMappingDesc {
-    return Intl.message(
-      'Force DNS mapping also sniffs connections whose domain came from a DNS mapping.',
-      name: 'forceDnsMappingDesc',
       desc: '',
       args: [],
     );
@@ -2461,10 +2701,10 @@ class AppLocalizations {
     );
   }
 
-  /// `Entries added here replace the DNS of every URL and file profile; anything not added keeps the profile's own setting. Custom profiles set their DNS in their content.`
+  /// `Added entries replace the DNS of URL and file profiles.`
   String get dnsOverrideDesc {
     return Intl.message(
-      'Entries added here replace the DNS of every URL and file profile; anything not added keeps the profile\'s own setting. Custom profiles set their DNS in their content.',
+      'Added entries replace the DNS of URL and file profiles.',
       name: 'dnsOverrideDesc',
       desc: '',
       args: [],
@@ -2566,10 +2806,10 @@ class AppLocalizations {
     );
   }
 
-  /// `Respect rules routes DNS connections by the rules and needs a Proxy Server Nameserver.`
+  /// `Respect rules needs a Proxy Server Nameserver.`
   String get respectRulesDesc {
     return Intl.message(
-      'Respect rules routes DNS connections by the rules and needs a Proxy Server Nameserver.',
+      'Respect rules needs a Proxy Server Nameserver.',
       name: 'respectRulesDesc',
       desc: '',
       args: [],
@@ -2821,10 +3061,10 @@ class AppLocalizations {
     );
   }
 
-  /// `The Software is an open-source network proxy client built on the meow-rs core. It only provides local tooling such as configuration management, rule-based routing, and traffic forwarding.`
+  /// `The Software is an open-source network proxy client built on the Clash.Meta (mihomo) core. It only provides local tooling such as configuration management, rule-based routing, and traffic forwarding.`
   String get disclaimerSoftwareContent {
     return Intl.message(
-      'The Software is an open-source network proxy client built on the meow-rs core. It only provides local tooling such as configuration management, rule-based routing, and traffic forwarding.',
+      'The Software is an open-source network proxy client built on the Clash.Meta (mihomo) core. It only provides local tooling such as configuration management, rule-based routing, and traffic forwarding.',
       name: 'disclaimerSoftwareContent',
       desc: '',
       args: [],
@@ -2971,10 +3211,10 @@ class AppLocalizations {
     );
   }
 
-  /// `The Software is open source under the GPL-3.0 license. You may use, modify, and distribute it freely as long as you comply with that license, which requires derivative works to be released under GPL-3.0 as well and the original copyright notices to be kept.\n\nThird-party components in the Software, including the meow-rs core, follow their own licenses. The original authors are not responsible for any issue arising from modified or redistributed versions.`
+  /// `The Software is open source under the GPL-3.0 license. Under that license you may run, study, modify, and distribute it; when you distribute the Software or a modified version, you must provide its source code under GPL-3.0 as well and keep the original copyright notices.\n\nThird-party components in the Software, including the Clash.Meta core, follow their own licenses. The original authors are not responsible for any problem arising from versions modified or distributed by others.`
   String get disclaimerLicenseContent {
     return Intl.message(
-      'The Software is open source under the GPL-3.0 license. You may use, modify, and distribute it freely as long as you comply with that license, which requires derivative works to be released under GPL-3.0 as well and the original copyright notices to be kept.\n\nThird-party components in the Software, including the meow-rs core, follow their own licenses. The original authors are not responsible for any issue arising from modified or redistributed versions.',
+      'The Software is open source under the GPL-3.0 license. Under that license you may run, study, modify, and distribute it; when you distribute the Software or a modified version, you must provide its source code under GPL-3.0 as well and keep the original copyright notices.\n\nThird-party components in the Software, including the Clash.Meta core, follow their own licenses. The original authors are not responsible for any problem arising from versions modified or distributed by others.',
       name: 'disclaimerLicenseContent',
       desc: '',
       args: [],
@@ -3991,6 +4231,56 @@ class AppLocalizations {
     return Intl.message(
       'Compatible',
       name: 'restoreStrategyCompatible',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Cloud app rule restore`
+  String get applicationRuleSyncMode {
+    return Intl.message(
+      'Cloud app rule restore',
+      name: 'applicationRuleSyncMode',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Merge`
+  String get applicationRuleSyncMerge {
+    return Intl.message(
+      'Merge',
+      name: 'applicationRuleSyncMerge',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Local only`
+  String get applicationRuleSyncLocalOnly {
+    return Intl.message(
+      'Local only',
+      name: 'applicationRuleSyncLocalOnly',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Remote only`
+  String get applicationRuleSyncRemoteOnly {
+    return Intl.message(
+      'Remote only',
+      name: 'applicationRuleSyncRemoteOnly',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Applies to app access lists and routing rules from the same operating system. Merge adds cloud entries and keeps local choices when they conflict. Local only keeps this device’s rules. Remote only uses the cloud rules when available.`
+  String get applicationRuleSyncHelp {
+    return Intl.message(
+      'Applies to app access lists and routing rules from the same operating system. Merge adds cloud entries and keeps local choices when they conflict. Local only keeps this device’s rules. Remote only uses the cloud rules when available.',
+      name: 'applicationRuleSyncHelp',
       desc: '',
       args: [],
     );
@@ -7239,10 +7529,10 @@ class AppLocalizations {
     );
   }
 
-  /// `Strict route keeps traffic such as DNS from bypassing TUN, and with IPv6 off it blocks this device's IPv6 connections.`
+  /// `With IPv6 off, strict route also blocks this device’s IPv6 connections.`
   String get strictRouteDesc {
     return Intl.message(
-      'Strict route keeps traffic such as DNS from bypassing TUN, and with IPv6 off it blocks this device\'s IPv6 connections.',
+      'With IPv6 off, strict route also blocks this device’s IPv6 connections.',
       name: 'strictRouteDesc',
       desc: '',
       args: [],
@@ -7334,10 +7624,10 @@ class AppLocalizations {
     );
   }
 
-  /// `With ICMP forwarding disabled, TUN answers ping itself, so ping no longer shows the real latency.`
+  /// `With ICMP forwarding disabled, ping no longer shows the real latency.`
   String get disableIcmpForwardingDesc {
     return Intl.message(
-      'With ICMP forwarding disabled, TUN answers ping itself, so ping no longer shows the real latency.',
+      'With ICMP forwarding disabled, ping no longer shows the real latency.',
       name: 'disableIcmpForwardingDesc',
       desc: '',
       args: [],
@@ -7374,10 +7664,10 @@ class AppLocalizations {
     );
   }
 
-  /// `Only traffic arriving on included interfaces goes through TUN, and excluded interfaces no longer apply.`
+  /// `Once set, excluded interfaces no longer apply.`
   String get includeInterfaceDesc {
     return Intl.message(
-      'Only traffic arriving on included interfaces goes through TUN, and excluded interfaces no longer apply.',
+      'Once set, excluded interfaces no longer apply.',
       name: 'includeInterfaceDesc',
       desc: '',
       args: [],
@@ -7489,30 +7779,30 @@ class AppLocalizations {
     );
   }
 
-  /// `Entries added here replace the TUN settings of every profile; anything not added keeps the profile's own setting. Entries a custom profile adds itself take precedence.`
+  /// `Added entries override every profile; a custom profile’s own entries win.`
   String get tunOverrideDesc {
     return Intl.message(
-      'Entries added here replace the TUN settings of every profile; anything not added keeps the profile\'s own setting. Entries a custom profile adds itself take precedence.',
+      'Added entries override every profile; a custom profile’s own entries win.',
       name: 'tunOverrideDesc',
       desc: '',
       args: [],
     );
   }
 
-  /// `Entries added here replace the setting of every profile; anything not added keeps the profile's own setting, or the core default when the profile has none.`
+  /// `Added entries replace every profile’s own setting.`
   String get generalOverrideDesc {
     return Intl.message(
-      'Entries added here replace the setting of every profile; anything not added keeps the profile\'s own setting, or the core default when the profile has none.',
+      'Added entries replace every profile’s own setting.',
       name: 'generalOverrideDesc',
       desc: '',
       args: [],
     );
   }
 
-  /// `Applies to this profile only and takes precedence over the TUN override entries in the network settings.`
+  /// `For this profile only; wins over the TUN overrides in network settings.`
   String get profileTunSettingsDesc {
     return Intl.message(
-      'Applies to this profile only and takes precedence over the TUN override entries in the network settings.',
+      'For this profile only; wins over the TUN overrides in network settings.',
       name: 'profileTunSettingsDesc',
       desc: '',
       args: [],
@@ -8003,16 +8293,6 @@ class AppLocalizations {
     return Intl.message('Not running', name: 'notRunning', desc: '', args: []);
   }
 
-  /// `Peak {value}`
-  String trafficPeak(Object value) {
-    return Intl.message(
-      'Peak $value',
-      name: 'trafficPeak',
-      desc: '',
-      args: [value],
-    );
-  }
-
   /// `Total {value}`
   String trafficTotal(Object value) {
     return Intl.message(
@@ -8283,7 +8563,8 @@ class AppLocalizations {
   String customImportDroppedSubRules(num count, Object label) {
     return Intl.plural(
       count,
-      one: '1 SUB-RULE rule was dropped, since custom profiles do not support sub-rules',
+      one:
+          '1 SUB-RULE rule was dropped, since custom profiles do not support sub-rules',
       other:
           '$label SUB-RULE rules were dropped, since custom profiles do not support sub-rules',
       name: 'customImportDroppedSubRules',
@@ -8497,6 +8778,126 @@ class AppLocalizations {
     return Intl.message(
       'No history yet. Identified app connections are recorded automatically',
       name: 'applicationHistoryEmpty',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Discovered apps`
+  String get desktopAccessCandidates {
+    return Intl.message(
+      'Discovered apps',
+      name: 'desktopAccessCandidates',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Request history`
+  String get desktopAccessRequestHistory {
+    return Intl.message(
+      'Request history',
+      name: 'desktopAccessRequestHistory',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Add application`
+  String get desktopAccessAddApplication {
+    return Intl.message(
+      'Add application',
+      name: 'desktopAccessAddApplication',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Process name or full path`
+  String get desktopAccessManualEntry {
+    return Intl.message(
+      'Process name or full path',
+      name: 'desktopAccessManualEntry',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Group apps by name`
+  String get desktopAccessGroupByName {
+    return Intl.message(
+      'Group apps by name',
+      name: 'desktopAccessGroupByName',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Last request`
+  String get desktopAccessLastSeen {
+    return Intl.message(
+      'Last request',
+      name: 'desktopAccessLastSeen',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Use default rule`
+  String get desktopAccessRestoreDefault {
+    return Intl.message(
+      'Use default rule',
+      name: 'desktopAccessRestoreDefault',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Use app name rule`
+  String get desktopAccessRestoreNameRule {
+    return Intl.message(
+      'Use app name rule',
+      name: 'desktopAccessRestoreNameRule',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `By app name`
+  String get desktopAccessByName {
+    return Intl.message(
+      'By app name',
+      name: 'desktopAccessByName',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Follows default rule`
+  String get desktopAccessFollowsDefault {
+    return Intl.message(
+      'Follows default rule',
+      name: 'desktopAccessFollowsDefault',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Path exceptions`
+  String get desktopAccessPathExceptions {
+    return Intl.message(
+      'Path exceptions',
+      name: 'desktopAccessPathExceptions',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Allow proxy`
+  String get desktopAccessAllowProxy {
+    return Intl.message(
+      'Allow proxy',
+      name: 'desktopAccessAllowProxy',
       desc: '',
       args: [],
     );
@@ -8792,6 +9193,56 @@ class AppLocalizations {
     );
   }
 
+  /// `Current backup password`
+  String get snippetCurrentPassword {
+    return Intl.message(
+      'Current backup password',
+      name: 'snippetCurrentPassword',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Enter the current password to keep app rules saved by devices on other operating systems.`
+  String get snippetCurrentPasswordHelp {
+    return Intl.message(
+      'Enter the current password to keep app rules saved by devices on other operating systems.',
+      name: 'snippetCurrentPasswordHelp',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Replace the selected cloud backup with local data. App rules saved by devices on other operating systems are kept.`
+  String get snippetReplaceUpload {
+    return Intl.message(
+      'Replace the selected cloud backup with local data. App rules saved by devices on other operating systems are kept.',
+      name: 'snippetReplaceUpload',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Keep local-only records. Cloud records and files win for the same ID. Keep this device’s app settings. Individual YAML files are replaced as a whole. The cloud app rule restore option controls app access lists and routing rules.`
+  String get snippetMergeDownload {
+    return Intl.message(
+      'Keep local-only records. Cloud records and files win for the same ID. Keep this device’s app settings. Individual YAML files are replaced as a whole. The cloud app rule restore option controls app access lists and routing rules.',
+      name: 'snippetMergeDownload',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Replace local profiles, rules and app settings. Local-only records are removed. The cloud app rule restore option controls app access lists and routing rules.`
+  String get snippetReplaceDownload {
+    return Intl.message(
+      'Replace local profiles, rules and app settings. Local-only records are removed. The cloud app rule restore option controls app access lists and routing rules.',
+      name: 'snippetReplaceDownload',
+      desc: '',
+      args: [],
+    );
+  }
+
   /// `Remove this device’s token? Cloud backups are kept. Revoke the token on the service’s website if needed.`
   String get snippetLogout {
     return Intl.message(
@@ -8922,24 +9373,39 @@ class AppLocalizations {
     );
   }
 
-  /// `Apps outside the proxy list use Core DIRECT. Traffic still passes through TUN.`
+  /// `Checked apps follow the current profile. Unchecked apps connect directly through TUN.`
   String get desktopAccessDirectDesc {
     return Intl.message(
-      'Apps outside the proxy list use Core DIRECT. Traffic still passes through TUN.',
+      'Checked apps follow the current profile. Unchecked apps connect directly through TUN.',
       name: 'desktopAccessDirectDesc',
       desc: '',
       args: [],
     );
   }
 
-  /// `Enable TUN and Rule mode for the application lists to take effect.`
+  /// `Enable TUN and Rule mode to apply rules by app.`
   String get desktopAccessRequiresTun {
     return Intl.message(
-      'Enable TUN and Rule mode for the application lists to take effect.',
+      'Enable TUN and Rule mode to apply rules by app.',
       name: 'desktopAccessRequiresTun',
       desc: '',
       args: [],
     );
+  }
+
+  /// `Default proxy rule`
+  String get desktopAccessDefaultProxyRule {
+    return Intl.message(
+      'Default proxy rule',
+      name: 'desktopAccessDefaultProxyRule',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Proxy`
+  String get proxy {
+    return Intl.message('Proxy', name: 'proxy', desc: '', args: []);
   }
 
   /// `Match by program name: {name}`
@@ -8950,6 +9416,126 @@ class AppLocalizations {
       desc: '',
       args: [name],
     );
+  }
+
+  /// `The mixed port cannot be {value}, so it was set back to {port}`
+  String mixedPortReset(Object value, Object port) {
+    return Intl.message(
+      'The mixed port cannot be $value, so it was set back to $port',
+      name: 'mixedPortReset',
+      desc: '',
+      args: [value, port],
+    );
+  }
+
+  /// `VPN permission was not granted, so the VPN did not start. An always-on VPN set for another app also blocks it.`
+  String get vpnPermissionNotGranted {
+    return Intl.message(
+      'VPN permission was not granted, so the VPN did not start. An always-on VPN set for another app also blocks it.',
+      name: 'vpnPermissionNotGranted',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `The VPN service could not start.`
+  String get vpnServiceStartFailed {
+    return Intl.message(
+      'The VPN service could not start.',
+      name: 'vpnServiceStartFailed',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Connection to the core was lost ({reason}).`
+  String coreConnectionLost(String reason) {
+    return Intl.message(
+      'Connection to the core was lost ($reason).',
+      name: 'coreConnectionLost',
+      desc: '',
+      args: [reason],
+    );
+  }
+
+  /// `Always`
+  String get findProcessAlways {
+    return Intl.message(
+      'Always',
+      name: 'findProcessAlways',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Rules and script`
+  String get combinedProfileExtension {
+    return Intl.message(
+      'Rules and script',
+      name: 'combinedProfileExtension',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Run the script, then apply the added rules.`
+  String get combinedProfileExtensionDesc {
+    return Intl.message(
+      'Run the script, then apply the added rules.',
+      name: 'combinedProfileExtensionDesc',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `PAC mode`
+  String get pacMode {
+    return Intl.message('PAC mode', name: 'pacMode', desc: '', args: []);
+  }
+
+  /// `PAC script`
+  String get pacScript {
+    return Intl.message('PAC script', name: 'pacScript', desc: '', args: []);
+  }
+
+  /// `Named exit`
+  String get namedExit {
+    return Intl.message('Named exit', name: 'namedExit', desc: '', args: []);
+  }
+
+  /// `Named exits`
+  String get namedExits {
+    return Intl.message('Named exits', name: 'namedExits', desc: '', args: []);
+  }
+
+  /// `Exit name`
+  String get exitName {
+    return Intl.message('Exit name', name: 'exitName', desc: '', args: []);
+  }
+
+  /// `An exit name cannot contain commas or line breaks.`
+  String get invalidExitName {
+    return Intl.message(
+      'An exit name cannot contain commas or line breaks.',
+      name: 'invalidExitName',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Continue in background`
+  String get updateContinueInBackground {
+    return Intl.message(
+      'Continue in background',
+      name: 'updateContinueInBackground',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Timeline`
+  String get timeline {
+    return Intl.message('Timeline', name: 'timeline', desc: '', args: []);
   }
 }
 

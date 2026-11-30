@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' show Locale;
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/providers/config.dart' show enabledProfileIdsProvider;
 import 'package:fl_clash/providers/core.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart'
+    show ProviderListenableSelect;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'generated/app.g.dart';
@@ -52,40 +56,172 @@ class Logs extends _$Logs with AutoDisposeNotifierMixin {
 @Riverpod(keepAlive: true)
 class Requests extends _$Requests with AutoDisposeNotifierMixin {
   @override
-  FixedList<TrackerInfo> build() {
-    return FixedList(maxRequestsLength);
+  ConnectionLog build() => ConnectionLog(maxRequestsLength);
+
+  void clear() {
+    value = ConnectionLog(maxRequestsLength);
+    ref.invalidate(profileProxyTrafficProvider);
   }
 
   void addRequest(TrackerInfo value) {
-    if (!ref.mounted) {
-      return;
-    }
-    this.value = state.append(value);
+    _apply((log) {
+      if (log[value.id] == null) {
+        ref
+            .read(profileProxyTrafficProvider.notifier)
+            .recordRequest(log, value);
+      }
+      return log.open([value]);
+    });
   }
 
   void updateTraffic(Map<String, RequestTraffic> traffic) {
-    if (!ref.mounted) {
-      return;
-    }
-    final pending = Map.of(traffic);
-    final updated = <int, TrackerInfo>{};
-    for (
-      var index = state.length - 1;
-      index >= 0 && pending.isNotEmpty;
-      index--
-    ) {
-      final request = state[index];
-      final item = pending.remove(request.id);
-      if (item != null) {
-        updated[index] = request.copyWith(
-          upload: item.upload,
-          download: item.download,
+    _apply((log) {
+      ref
+          .read(profileProxyTrafficProvider.notifier)
+          .recordTraffic(log, traffic);
+      return log.updateTraffic(traffic);
+    });
+  }
+
+  void close(Iterable<String> ids) =>
+      _apply((log) => log.close(ids, DateTime.now()));
+
+  void sync(List<TrackerInfo> active, DateTime requestedAt, Object lineage) {
+    if (!ref.mounted || !identical(state.lineage, lineage)) return;
+    _apply((log) {
+      if (log.acceptsSnapshot(requestedAt)) {
+        ref
+            .read(profileProxyTrafficProvider.notifier)
+            .recordSnapshot(log, active);
+      }
+      return log.sync(active, requestedAt);
+    });
+  }
+
+  void _apply(ConnectionLog Function(ConnectionLog) change) {
+    if (!ref.mounted) return;
+    final next = change(state);
+    if (!identical(next, state)) value = next;
+  }
+}
+
+typedef ProxyTrafficStats = ({Traffic rate, Traffic total});
+
+@Riverpod(keepAlive: true)
+class ProfileProxyTraffic extends _$ProfileProxyTraffic {
+  static const _interval = Duration(seconds: 1);
+  static const _nonProxyExits = {
+    'DIRECT',
+    'COMPATIBLE',
+    'REJECT',
+    'REJECT-DROP',
+    'PASS',
+    'GLOBAL',
+  };
+
+  final _pending = <int, Traffic>{};
+  Timer? _ticker;
+
+  @override
+  Map<int, ProxyTrafficStats> build() {
+    ref.watch(runTimeProvider.select((value) => value != null));
+    ref.onDispose(() {
+      _ticker?.cancel();
+      _ticker = null;
+      _pending.clear();
+    });
+    return const {};
+  }
+
+  bool get _running => ref.read(runTimeProvider) != null;
+
+  void recordRequest(ConnectionLog log, TrackerInfo request) {
+    if (!_running) return;
+    _record(log, request, request.upload, request.download, opening: true);
+  }
+
+  void recordTraffic(ConnectionLog log, Map<String, RequestTraffic> traffic) {
+    if (!_running) return;
+    for (final MapEntry(key: id, value: totals) in traffic.entries) {
+      if (log[id] case final request?) {
+        _record(
+          log,
+          request,
+          totals.upload - request.upload,
+          totals.download - request.download,
         );
       }
     }
-    if (updated.isNotEmpty) {
-      value = state.replace(updated);
+  }
+
+  void recordSnapshot(ConnectionLog log, List<TrackerInfo> active) {
+    if (!_running) return;
+    for (final request in active) {
+      final previous = log[request.id];
+      if (previous != null &&
+          previous.connectionStatus != ConnectionStatus.active) {
+        continue;
+      }
+      _record(
+        log,
+        request,
+        request.upload - (previous?.upload ?? 0),
+        request.download - (previous?.download ?? 0),
+        opening: previous == null,
+      );
     }
+  }
+
+  void _record(
+    ConnectionLog log,
+    TrackerInfo request,
+    int upload,
+    int download, {
+    bool opening = false,
+  }) {
+    if ((!opening && upload <= 0 && download <= 0) ||
+        request.failure != null ||
+        request.chains.isEmpty ||
+        _nonProxyExits.contains(request.chains.first)) {
+      return;
+    }
+    final profileId =
+        request.chains.map(profileIdOfOutbound).nonNulls.firstOrNull ??
+        log.rememberUnscopedProfile(
+          request.id,
+          ref.read(enabledProfileIdsProvider).singleOrNull,
+        );
+    if (profileId == null || (upload <= 0 && download <= 0)) return;
+    final previous = _pending[profileId] ?? const Traffic();
+    _pending[profileId] = Traffic(
+      up: previous.up + math.max(0, upload),
+      down: previous.down + math.max(0, download),
+    );
+    _ticker ??= Timer.periodic(_interval, _publish);
+  }
+
+  void _publish(Timer ticker) {
+    final next = {
+      for (final entry in state.entries)
+        entry.key: (rate: const Traffic(), total: entry.value.total),
+    };
+    for (final entry in _pending.entries) {
+      final previous = next[entry.key]?.total ?? const Traffic();
+      final rate = entry.value;
+      next[entry.key] = (
+        rate: rate,
+        total: Traffic(
+          up: previous.up + rate.up,
+          down: previous.down + rate.down,
+        ),
+      );
+    }
+    if (_pending.isEmpty) {
+      ticker.cancel();
+      _ticker = null;
+    }
+    _pending.clear();
+    state = next;
   }
 }
 
@@ -223,6 +359,26 @@ class RunningVpnOptions extends _$RunningVpnOptions
 /// background; work that only feeds the UI waits for it to come back.
 @Riverpod(keepAlive: true)
 class AppVisible extends _$AppVisible with AutoDisposeNotifierMixin {
+  var _shown = true;
+
+  @override
+  bool build() {
+    ref.listen(screensSeenProvider, (_, _) => _publish());
+    return _shown && ref.read(screensSeenProvider);
+  }
+
+  set shown(bool shown) {
+    _shown = shown;
+    _publish();
+  }
+
+  void _publish() {
+    value = _shown && ref.read(screensSeenProvider);
+  }
+}
+
+@Riverpod(keepAlive: true)
+class ScreensSeen extends _$ScreensSeen with AutoDisposeNotifierMixin {
   @override
   bool build() {
     return true;

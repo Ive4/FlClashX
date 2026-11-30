@@ -114,8 +114,9 @@ static bool arg_string(FlValue* args, const char* key, const char** out) {
   return true;
 }
 
-static FlMethodResponse* handle_ensure_initialized(WindowPlugin*,
+static FlMethodResponse* handle_ensure_initialized(WindowPlugin* self,
                                                     FlValue*) {
+  window_screens_start(self);
   return success_null();
 }
 
@@ -619,6 +620,7 @@ static void window_plugin_dispose(GObject* object) {
     }
   }
   window_drag_dispose(self);
+  window_screens_dispose(self);
   window_geometry_dispose(&self->geometry);
   window_style_dispose(&self->style);
 

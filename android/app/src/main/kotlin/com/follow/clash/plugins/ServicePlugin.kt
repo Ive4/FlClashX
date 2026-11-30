@@ -2,8 +2,11 @@ package com.follow.clash.plugins
 
 import com.follow.clash.ServiceController
 import com.follow.clash.ServiceState
+import com.follow.clash.StartFailure
 import com.follow.clash.common.Components
+import com.follow.clash.common.GlobalState
 import com.follow.clash.core.Core
+import com.follow.clash.core.CoreEngine
 import com.follow.clash.models.SharedState
 import com.follow.clash.service.NetworkObserver
 import com.google.gson.Gson
@@ -25,6 +28,7 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private lateinit var coreChannel: MethodChannel
     private lateinit var scope: CoroutineScope
     private val gson = Gson()
+    private val eventListener = ::sendEvent
     private var commandRevision = 0
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -67,7 +71,10 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         coreChannel.setMethodCallHandler(null)
         backupChannel.setMethodCallHandler(null)
         scope.cancel()
-        ServiceController.setEventListener(null)
+        GlobalState.launch {
+            runCatching { Core.clearEventListener(eventListener) }
+                .onFailure { error -> GlobalState.log("Unable to detach the Core event listener: $error") }
+        }
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -75,10 +82,30 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             "init" -> initialize(result)
             "shutdown" -> shutdown(result)
             "getRunTime" -> getRunTime(result)
+            "isEngineAvailable", "selectEngine" -> handleEngine(call, result)
             "syncState" -> syncState(call, result)
             "start" -> start(call, result)
             "stop" -> stop(call, result)
             else -> result.notImplemented()
+        }
+    }
+
+    private fun handleEngine(call: MethodCall, result: MethodChannel.Result) {
+        val engine = CoreEngine.entries.firstOrNull { it.id == call.arguments }
+        if (engine == null) {
+            result.error("INVALID_ARGUMENT", "Unknown Core engine", null)
+            return
+        }
+        scope.launch {
+            runCatching {
+                if (call.method == "isEngineAvailable") {
+                    Core.isEngineAvailable(engine)
+                } else {
+                    ServiceState.selectCoreEngine(engine)
+                    null
+                }
+            }.onSuccess(result::success)
+                .onFailure { error -> result.error("CORE_ERROR", error.message, null) }
         }
     }
 
@@ -90,15 +117,20 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     private fun initialize(result: MethodChannel.Result) {
-        NetworkObserver.start()
-        ServiceController.setEventListener(::sendEvent)
-            .onSuccess { result.success("") }
-            .onFailure { error -> result.success(error.message.orEmpty()) }
+        scope.launch {
+            NetworkObserver.start()
+            ServiceController.setEventListener(eventListener)
+                .onSuccess { result.success("") }
+                .onFailure { error -> result.success(error.message.orEmpty()) }
+        }
     }
 
     private fun shutdown(result: MethodChannel.Result) {
-        ServiceController.setEventListener(null)
-        result.success(true)
+        scope.launch {
+            runCatching { Core.clearEventListener(eventListener) }
+                .onSuccess { result.success(true) }
+                .onFailure { error -> result.error("CORE_ERROR", error.message, null) }
+        }
     }
 
     private fun invokeMethod(call: MethodCall, result: MethodChannel.Result) {
@@ -148,10 +180,13 @@ class ServicePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     // Read on the platform thread, where start and stop arrive: revision and intent are one instant.
-    fun notifyStopped() {
+    internal fun notifyStopped(failure: StartFailure?) {
         scope.launch(Dispatchers.Main) {
             if (!ServiceState.isRunRequested) {
-                channel.invokeMethod("stopped", commandRevision)
+                channel.invokeMethod(
+                    "stopped",
+                    mapOf("revision" to commandRevision, "failure" to failure?.code),
+                )
             }
         }
     }

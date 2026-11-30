@@ -6,6 +6,7 @@ import 'package:archive/archive_io.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:drift_flutter/drift_flutter.dart';
+import 'package:fl_clash/common/cloud_backup.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/backup_xz.dart';
 import 'package:fl_clash/common/migration.dart';
@@ -96,6 +97,7 @@ Future<void> writeCompressedBackupArchive(BackupArchiveRequest request) async {
     }
     archive.addFile(ArchiveFile(name, bytes.length, bytes));
   }
+
   Future<void> addFile(String name, String path) async {
     final file = File(path);
     if (await file.length() + size > backupMaxExpandedBytes - 4096) {
@@ -103,6 +105,7 @@ Future<void> writeCompressedBackupArchive(BackupArchiveRequest request) async {
     }
     add(name, await file.readAsBytes());
   }
+
   add(configJsonName, utf8.encode(jsonEncode(request.configMap)));
   await addFile(backupDatabaseName, request.databaseSnapshotPath);
   for (final entry in request.entries) {
@@ -132,10 +135,12 @@ Future<void> mergeBackupArchives(MergeBackupRequest request) async {
   final localDir = join(request.workDir, 'merge-local');
   final remoteDir = join(request.workDir, 'merge-remote');
   final local = await readBackupArchive(
-    archivePath: request.localPath, stagingDirPath: localDir,
+    archivePath: request.localPath,
+    stagingDirPath: localDir,
   );
   final remote = await readBackupArchive(
-    archivePath: request.remotePath, stagingDirPath: remoteDir,
+    archivePath: request.remotePath,
+    stagingDirPath: remoteDir,
   );
   final mergedDir = join(request.workDir, 'merge-result');
   await Directory(mergedDir).create(recursive: true);
@@ -145,9 +150,14 @@ Future<void> mergeBackupArchives(MergeBackupRequest request) async {
   try {
     for (final data in [remote, local]) {
       await merged.restore(
-        data.profiles, data.scripts, data.rules, data.disabledRules,
-        data.proxyGroups, clashProviders: data.clashProviders,
-        customProxies: data.customProxies, proxyDialers: data.proxyDialers,
+        data.profiles,
+        data.scripts,
+        data.rules,
+        data.disabledRules,
+        data.proxyGroups,
+        clashProviders: data.clashProviders,
+        customProxies: data.customProxies,
+        proxyDialers: data.proxyDialers,
       );
     }
     entries = BackupEntries.of(
@@ -161,9 +171,12 @@ Future<void> mergeBackupArchives(MergeBackupRequest request) async {
   }
   final localEntries = BackupEntries.ofData(local).toSet();
   for (final entry in entries) {
-    final source = File(BackupEntries.resolve(
-      localEntries.contains(entry) ? localDir : remoteDir, entry,
-    ));
+    final source = File(
+      BackupEntries.resolve(
+        localEntries.contains(entry) ? localDir : remoteDir,
+        entry,
+      ),
+    );
     if (!await source.exists()) continue;
     final target = File(BackupEntries.resolve(mergedDir, entry));
     await target.parent.create(recursive: true);
@@ -171,7 +184,10 @@ Future<void> mergeBackupArchives(MergeBackupRequest request) async {
   }
   await writeCompressedBackupArchive((
     archivePath: request.outputPath,
-    configMap: {...?local.configMap, 'version': Migration.currentVersion},
+    configMap: retainCloudApplicationScopes({
+      ...?local.configMap,
+      'version': Migration.currentVersion,
+    }, remote.configMap),
     databaseSnapshotPath: snapshot,
     homeDirPath: mergedDir,
     entries: entries,
@@ -187,6 +203,19 @@ Future<MigrationData> _restoreTask(RestoreArchiveRequest request) {
     archivePath: request.archivePath,
     stagingDirPath: request.stagingDirPath,
   );
+}
+
+Future<Map<String, Object?>> readBackupConfigTask(
+  RestoreArchiveRequest request,
+) {
+  return runBackupWorker(_readBackupConfig, request);
+}
+
+Future<Map<String, Object?>> _readBackupConfig(
+  RestoreArchiveRequest request,
+) async {
+  await _extract(request.archivePath, request.stagingDirPath, configOnly: true);
+  return _readStagedConfig(request.stagingDirPath);
 }
 
 @visibleForTesting
@@ -214,6 +243,19 @@ Future<MigrationData> readBackupArchive({
   required String stagingDirPath,
 }) async {
   await _extract(archivePath, stagingDirPath);
+  final configMap = await _readStagedConfig(stagingDirPath);
+  final version = configMap['version'] ?? 0;
+  if (version == 0) {
+    return migrateLegacyConfig(
+      configMap: configMap,
+      sourcePath: stagingDirPath,
+      targetPath: stagingDirPath,
+    );
+  }
+  return _readBackupDatabase(stagingDirPath, configMap);
+}
+
+Future<Map<String, Object?>> _readStagedConfig(String stagingDirPath) async {
   final configFile = File(join(stagingDirPath, configJsonName));
   if (!await configFile.exists()) {
     throw const BackupException(BackupFailure.invalid);
@@ -226,13 +268,13 @@ Future<MigrationData> readBackupArchive({
   if (version > Migration.currentVersion) {
     throw const BackupException(BackupFailure.newerVersion);
   }
-  if (version == 0) {
-    return migrateLegacyConfig(
-      configMap: configMap,
-      sourcePath: stagingDirPath,
-      targetPath: stagingDirPath,
-    );
-  }
+  return configMap;
+}
+
+Future<MigrationData> _readBackupDatabase(
+  String stagingDirPath,
+  Map<String, Object?> configMap,
+) async {
   final databaseFile = File(join(stagingDirPath, backupDatabaseName));
   if (!await databaseFile.exists()) {
     return MigrationData(configMap: configMap);
@@ -290,7 +332,11 @@ Future<MigrationData> readBackupArchive({
   }
 }
 
-Future<void> _extract(String archivePath, String stagingDirPath) async {
+Future<void> _extract(
+  String archivePath,
+  String stagingDirPath, {
+  bool configOnly = false,
+}) async {
   await Directory(stagingDirPath).create(recursive: true);
   if (await File(archivePath).length() > backupMaxExpandedBytes + 1024 * 1024) {
     throw const BackupException(BackupFailure.invalid);
@@ -309,7 +355,8 @@ Future<void> _extract(String archivePath, String stagingDirPath) async {
         continue;
       }
       final outPath = _stagedEntryPath(stagingDirPath, file.name);
-      if (outPath == null) {
+      if (outPath == null ||
+          (configOnly && outPath != join(stagingDirPath, configJsonName))) {
         continue;
       }
       await Directory(dirname(outPath)).create(recursive: true);

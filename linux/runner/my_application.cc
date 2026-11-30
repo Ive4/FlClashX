@@ -7,6 +7,7 @@
 
 #include <window/window_plugin.h>
 
+#include "application_icon.h"
 #include "flutter/generated_plugin_registrant.h"
 
 struct _MyApplication {
@@ -87,6 +88,8 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+  register_application_icon_channel(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)));
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

@@ -12,6 +12,8 @@ enum WindowEvent {
   enterFullScreen('enter-full-screen'),
   leaveFullScreen('leave-full-screen'),
   shouldTerminate('should-terminate'),
+  screensSeen('screens-seen'),
+  screensUnseen('screens-unseen'),
   activate('activate');
 
   const WindowEvent(this.wireName);

@@ -41,7 +41,7 @@ Future<void> showProxiesSheet(BuildContext context, {String? groupName}) async {
 /// Drawn in the proportions of the proxies page's group header, always
 /// filled: the icon style chosen there is that page's own, and the dashboard
 /// would look bare without icons.
-class _GroupIcon extends StatelessWidget {
+class _GroupIcon extends ConsumerWidget {
   const _GroupIcon({
     required this.group,
     required this.size,
@@ -57,8 +57,12 @@ class _GroupIcon extends StatelessWidget {
   static const _inset = 0.15;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = context.colorScheme;
+    final label = profileOutboundLabel(
+      group.name,
+      ref.watch(outboundProfileLabelsProvider),
+    );
     final ring = this.ring;
     final inset = size * _inset;
     return Container(
@@ -86,7 +90,7 @@ class _GroupIcon extends StatelessWidget {
           ),
           child: CommonTargetIcon(
             src: group.icon,
-            fallback: GroupMonogram(group.name),
+            fallback: GroupMonogram(label),
           ),
         ),
       ),
@@ -103,7 +107,12 @@ class _SelectedName extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final name = ref.watch(selectedProxyNameProvider(group.name)) ?? '';
     return EmojiText(
-      name.isEmpty ? '—' : name,
+      name.isEmpty
+          ? '—'
+          : profileOutboundLabel(
+              name,
+              ref.watch(outboundProfileLabelsProvider),
+            ),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: DashboardText.label(context),
@@ -462,7 +471,7 @@ class _GroupTiles extends StatelessWidget {
   }
 }
 
-class _GroupTile extends StatelessWidget {
+class _GroupTile extends ConsumerWidget {
   const _GroupTile({
     required this.group,
     required this.iconSize,
@@ -474,12 +483,16 @@ class _GroupTile extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final label = profileOutboundLabel(
+      group.name,
+      ref.watch(outboundProfileLabelsProvider),
+    );
     return DashboardBlock(
       radius: DashboardCorner.block,
       padding: const EdgeInsetsDirectional.fromSTEB(_blockInset, 0, 14, 0),
       onTap: onTap,
-      semanticLabel: group.name,
+      semanticLabel: label,
       child: Row(
         spacing: 12,
         children: [
@@ -494,7 +507,7 @@ class _GroupTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 EmojiText(
-                  group.name,
+                  label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: DashboardText.rowTitle(context),

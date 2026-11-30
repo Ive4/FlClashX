@@ -46,14 +46,16 @@ void main() {
     windowVisible = true;
     windowMinimized = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-          windowChannel,
-          (call) async => switch (call.method) {
+        .setMockMethodCallHandler(windowChannel, (call) async {
+          if (call.method == 'hide') {
+            windowVisible = false;
+          }
+          return switch (call.method) {
             'isVisible' => windowVisible,
             'isMinimized' => windowMinimized,
             _ => null,
-          },
-        );
+          };
+        });
   });
 
   tearDown(() {
@@ -72,12 +74,17 @@ void main() {
     container.read(appVisibleProvider.notifier).value = visible;
   }
 
-  Future<void> mount(WidgetTester tester, {bool isDesktop = false}) async {
+  Future<void> mount(
+    WidgetTester tester, {
+    bool isDesktop = false,
+    bool immediatelyOnClose = false,
+  }) async {
     await tester.pumpWidget(
       UncontrolledProviderScope(
         container: container,
         child: LightweightManager(
           isDesktop: isDesktop,
+          immediatelyOnClose: immediatelyOnClose,
           child: const SizedBox(),
         ),
       ),
@@ -109,6 +116,38 @@ void main() {
     await tester.pump(const Duration(minutes: 2));
     expect(action.entries, 0);
   });
+
+  testWidgets('closing macOS enters as soon as the window is hidden', (
+    tester,
+  ) async {
+    setMinutes(5);
+    await mount(tester, isDesktop: true, immediatelyOnClose: true);
+    await tester.pump();
+
+    desktopWindow.listeners.last.onWindowClose();
+    await tester.pump(Duration.zero);
+    expect(action.entries, 0);
+    await desktopWindow.hide();
+    await tester.pump(Duration.zero);
+    expect(action.entries, 1);
+    expect(action.automaticEntry, isTrue);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'a completed desktop hide starts handoff without a window event',
+    (tester) async {
+      await mount(tester, isDesktop: true);
+      await tester.pump();
+
+      await desktopWindow.hide();
+      await tester.pump(Duration.zero);
+
+      expect(action.entries, 1);
+      expect(action.automaticEntry, isTrue);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('desktop starts hidden even when Flutter reports visible', (
     tester,

@@ -59,18 +59,21 @@ final class SetupPatchProvider
           ({
             bool appendSystemDns,
             AccessControlProps applicationAccessControl,
+            bool autoSetSystemDns,
             bool bypassPrivateRoute,
             PatchClashConfig patchConfig,
           }),
           ({
             bool appendSystemDns,
             AccessControlProps applicationAccessControl,
+            bool autoSetSystemDns,
             bool bypassPrivateRoute,
             PatchClashConfig patchConfig,
           }),
           ({
             bool appendSystemDns,
             AccessControlProps applicationAccessControl,
+            bool autoSetSystemDns,
             bool bypassPrivateRoute,
             PatchClashConfig patchConfig,
           })
@@ -80,6 +83,7 @@ final class SetupPatchProvider
           ({
             bool appendSystemDns,
             AccessControlProps applicationAccessControl,
+            bool autoSetSystemDns,
             bool bypassPrivateRoute,
             PatchClashConfig patchConfig,
           })
@@ -104,6 +108,7 @@ final class SetupPatchProvider
     ({
       bool appendSystemDns,
       AccessControlProps applicationAccessControl,
+      bool autoSetSystemDns,
       bool bypassPrivateRoute,
       PatchClashConfig patchConfig,
     })
@@ -114,6 +119,7 @@ final class SetupPatchProvider
   ({
     bool appendSystemDns,
     AccessControlProps applicationAccessControl,
+    bool autoSetSystemDns,
     bool bypassPrivateRoute,
     PatchClashConfig patchConfig,
   })
@@ -126,6 +132,7 @@ final class SetupPatchProvider
     ({
       bool appendSystemDns,
       AccessControlProps applicationAccessControl,
+      bool autoSetSystemDns,
       bool bypassPrivateRoute,
       PatchClashConfig patchConfig,
     })
@@ -138,6 +145,7 @@ final class SetupPatchProvider
             ({
               bool appendSystemDns,
               AccessControlProps applicationAccessControl,
+              bool autoSetSystemDns,
               bool bypassPrivateRoute,
               PatchClashConfig patchConfig,
             })
@@ -146,7 +154,7 @@ final class SetupPatchProvider
   }
 }
 
-String _$setupPatchHash() => r'4ebb65e4bcd29c4759c61aaed3e5b0dbc3354b54';
+String _$setupPatchHash() => r'79ca68868bbdcbc36fe6f3c751f2bb370169200d';
 
 @ProviderFor(trayState)
 final trayStateProvider = TrayStateProvider._();
@@ -363,48 +371,6 @@ final class GetHotKeyActionFamily extends $Family
   @override
   String toString() => r'getHotKeyActionProvider';
 }
-
-@ProviderFor(shouldPatchSystemDns)
-final shouldPatchSystemDnsProvider = ShouldPatchSystemDnsProvider._();
-
-final class ShouldPatchSystemDnsProvider
-    extends $FunctionalProvider<bool, bool, bool>
-    with $Provider<bool> {
-  ShouldPatchSystemDnsProvider._()
-    : super(
-        from: null,
-        argument: null,
-        retry: null,
-        name: r'shouldPatchSystemDnsProvider',
-        isAutoDispose: true,
-        dependencies: null,
-        $allTransitiveDependencies: null,
-      );
-
-  @override
-  String debugGetCreateSourceHash() => _$shouldPatchSystemDnsHash();
-
-  @$internal
-  @override
-  $ProviderElement<bool> $createElement($ProviderPointer pointer) =>
-      $ProviderElement(pointer);
-
-  @override
-  bool create(Ref ref) {
-    return shouldPatchSystemDns(ref);
-  }
-
-  /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(bool value) {
-    return $ProviderOverride(
-      origin: this,
-      providerOverride: $SyncValueProvider<bool>(value),
-    );
-  }
-}
-
-String _$shouldPatchSystemDnsHash() =>
-    r'f74bcdbae504e9528b2e960b8620d097c27f3ca9';
 
 @ProviderFor(sharedState)
 final sharedStateProvider = SharedStateProvider._();
@@ -1801,7 +1767,7 @@ final class ProxyStateProvider
   }
 }
 
-String _$proxyStateHash() => r'76a71ab5da07dca9aeb351282c5c03ab222d0760';
+String _$proxyStateHash() => r'cb9d2ed3109f213556a9862e83679e54c5b69e3e';
 
 /// Watching the delay map instead would drop nodes one probe at a time, and
 /// reading it on any other rebuild would drop them whenever something
@@ -2453,6 +2419,53 @@ final class DelayTestPhaseFamily extends $Family
   String toString() => r'delayTestPhaseProvider';
 }
 
+@ProviderFor(outboundProfileLabels)
+final outboundProfileLabelsProvider = OutboundProfileLabelsProvider._();
+
+final class OutboundProfileLabelsProvider
+    extends
+        $FunctionalProvider<
+          Map<int, String>,
+          Map<int, String>,
+          Map<int, String>
+        >
+    with $Provider<Map<int, String>> {
+  OutboundProfileLabelsProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'outboundProfileLabelsProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$outboundProfileLabelsHash();
+
+  @$internal
+  @override
+  $ProviderElement<Map<int, String>> $createElement($ProviderPointer pointer) =>
+      $ProviderElement(pointer);
+
+  @override
+  Map<int, String> create(Ref ref) {
+    return outboundProfileLabels(ref);
+  }
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(Map<int, String> value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<Map<int, String>>(value),
+    );
+  }
+}
+
+String _$outboundProfileLabelsHash() =>
+    r'fc217179ef288a20c2ce88e19d56c00763a3fb58';
+
 @ProviderFor(selectedMap)
 final selectedMapProvider = SelectedMapProvider._();
 
@@ -2498,7 +2511,7 @@ final class SelectedMapProvider
   }
 }
 
-String _$selectedMapHash() => r'd4438d8d87d0c7ec7d9c5d02f577cdba6ba2a785';
+String _$selectedMapHash() => r'83d2ad1a8589454d81194c8f14462bfbb6459613';
 
 @ProviderFor(unfoldSet)
 final unfoldSetProvider = UnfoldSetProvider._();
@@ -3432,7 +3445,7 @@ final class ClashConfigProvider
   }
 }
 
-String _$clashConfigHash() => r'ed8cfcf34801fae6f54b28ddcf5ea31bc49ad0ba';
+String _$clashConfigHash() => r'0db67c6b79aec51dabefe7110dde22d0ba99009e';
 
 final class ClashConfigFamily extends $Family
     with $FunctionalFamilyOverride<FutureOr<ClashConfig>, int> {
@@ -3506,7 +3519,7 @@ final class SetupStateProvider
   }
 }
 
-String _$setupStateHash() => r'eef9f0d2ec0ecb6196c699b1e2c2a73d922f8964';
+String _$setupStateHash() => r'e007a6e3dc96af49150ea40fab0ffbdf705fb1a3';
 
 final class SetupStateFamily extends $Family
     with $FunctionalFamilyOverride<FutureOr<SetupState>, int?> {

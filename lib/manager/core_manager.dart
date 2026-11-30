@@ -70,11 +70,45 @@ class _CoreContainerState extends ConsumerState<CoreManager>
     // A rejected profile stays selected on purpose: silently reverting to
     // the previous one hides the error and looks like the switch was lost.
     ref.listenManual(currentProfileIdProvider, (prev, next) {
-      if (prev == next) return;
+      if (prev == next ||
+          ref.read(profileRoutingProvider).enabledProfileIds != null) {
+        return;
+      }
       runAfterFrame(() {
         unawaited(ref.read(setupActionProvider.notifier).fullSetup());
       });
     });
+    ref.listenManual(
+      profileRoutingProvider.select(
+        (state) => SelectValue(state.enabledProfileIds),
+      ),
+      (prev, next) => runAfterFrame(() {
+        unawaited(ref.read(setupActionProvider.notifier).fullSetup());
+      }),
+    );
+    ref.listenManual(
+      profileRoutingProvider.select(
+        (state) => SelectValue(state.applicationRoutes),
+      ),
+      (prev, next) {
+        ref.read(setupActionProvider.notifier).applyProfileDebounce();
+      },
+    );
+    ref.listenManual(
+      profilesProvider.select(
+        (profiles) =>
+            SelectValue(profiles.map((profile) => profile.id).toList()),
+      ),
+      (prev, next) {
+        final enabled = ref.read(enabledProfileIdsProvider);
+        if (enabled.length < 2) return;
+        final before = prev?.value.where(enabled.contains).toList();
+        final after = next.value.where(enabled.contains).toList();
+        if (SelectValue(before) != SelectValue(after)) {
+          ref.read(setupActionProvider.notifier).applyProfileDebounce();
+        }
+      },
+    );
     ref.listenManual(updateParamsProvider, (prev, next) {
       if (prev != next) {
         ref.read(setupActionProvider.notifier).updateConfigDebounce();
@@ -224,14 +258,15 @@ class _CoreContainerState extends ConsumerState<CoreManager>
 
   @override
   void onRequest(TrackerInfo trackerInfo) async {
-    if (system.isWindows || system.isMacOS) {
+    if (trackerInfo.failure == null && (system.isWindows || system.isMacOS)) {
       unawaited(
         ref
             .read(applicationHistoryProvider)
             .record(
               applicationConnectionsOf([trackerInfo]),
               system.isWindows,
-              DateTime.now(),
+              null,
+              persist: false,
             )
             .catchError((Object error) {
               commonPrint.log('application history: $error');
@@ -247,6 +282,12 @@ class _CoreContainerState extends ConsumerState<CoreManager>
   void onRequestTraffic(Map<String, RequestTraffic> traffic) {
     ref.read(requestsProvider.notifier).updateTraffic(traffic);
     super.onRequestTraffic(traffic);
+  }
+
+  @override
+  void onRequestsClosed(Set<String> ids) {
+    ref.read(requestsProvider.notifier).close(ids);
+    super.onRequestsClosed(ids);
   }
 
   @override
@@ -277,10 +318,18 @@ class _CoreContainerState extends ConsumerState<CoreManager>
     if (ref.read(coreStatusProvider) != CoreStatus.connected) {
       return;
     }
+    final reason = _recovery == null
+        ? currentAppLocalizations.coreConnectionLost(message)
+        : message;
     ref.read(coreStatusProvider.notifier).value = CoreStatus.disconnected;
-    _recovery?.request();
+    ref.read(coreStopReasonProvider.notifier).value = reason;
+    if (_recovery case final recovery?) {
+      recovery.request();
+    } else {
+      ref.read(setupActionProvider.notifier).onCoreLost();
+    }
     if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-      context.showNotifier(message, level: MessageLevel.error);
+      context.showNotifier(reason, level: MessageLevel.error);
     }
     super.onCrash(message);
   }

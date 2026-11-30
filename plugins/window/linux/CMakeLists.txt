@@ -9,6 +9,7 @@ find_package(PkgConfig REQUIRED)
 add_library(${PLUGIN_NAME} SHARED
   "window_plugin.cc"
   "window_geometry.cc"
+  "window_screens.cc"
   "window_style.cc"
   "window_drag.cc"
 )

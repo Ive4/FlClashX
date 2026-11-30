@@ -23,7 +23,7 @@ const helperPortKey =
 const helperPortValue = 'Port';
 const helperSocketPath = '/run/flclash/helper.sock';
 const helperProtocolVersionHeader = 'x-flclash-helper-protocol';
-final helperProtocolVersion = Platform.isWindows ? '8' : '6';
+final helperProtocolVersion = Platform.isWindows ? '9' : '7';
 const maxTextScale = 1.4;
 const minTextScale = 0.8;
 
@@ -72,6 +72,7 @@ const probeThrottleDuration = Duration(seconds: 5);
 /// Covers a start, which moves the route three times within about 150 ms
 /// (`proxied`, then the listeners, then the Android TUN).
 const probeMoveSettleDuration = Duration(milliseconds: 300);
+const probeConfirmDelay = Duration(seconds: 1);
 
 const downloadTimeoutDuration = Duration(seconds: 20);
 

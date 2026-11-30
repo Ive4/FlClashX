@@ -36,7 +36,7 @@ class _ExtendViewState extends ConsumerState<ExtendView> {
     super.initState();
     _setupAction = ref.read(setupActionProvider.notifier);
     ref.listenManual(clashConfigProvider(widget.profileId), (_, _) {});
-    if (ref.read(currentProfileIdProvider) == widget.profileId) {
+    if (ref.read(enabledProfileIdsProvider).contains(widget.profileId)) {
       unawaited(_checkUnappliedOnOpen());
     }
   }
@@ -54,7 +54,12 @@ class _ExtendViewState extends ConsumerState<ExtendView> {
     final profileId = widget.profileId;
     final profile = ref.watch(
       profileProvider(profileId).select(
-        (state) => (state?.extendType, state?.scriptId, state?.matchTarget),
+        (state) => (
+          state?.extendType,
+          state?.scriptId,
+          state?.matchTarget,
+          state?.exitTargets,
+        ),
       ),
     );
     final rules = ref.watch(profileRulesProvider(profileId)).value;
@@ -102,7 +107,9 @@ class _ExtendViewState extends ConsumerState<ExtendView> {
     if (inputs != null) {
       _applied ??= inputs;
     }
-    final isCurrent = ref.watch(currentProfileIdProvider) == widget.profileId;
+    final isCurrent = ref
+        .watch(enabledProfileIdsProvider)
+        .contains(widget.profileId);
     final hasChanges =
         isCurrent &&
         inputs != null &&
@@ -122,17 +129,25 @@ class _ExtendViewState extends ConsumerState<ExtendView> {
               child: Text(appLocalizations.applyNow),
             ),
         ],
-        body: ScrollConfiguration(
-          behavior: const ShowBarScrollBehavior(),
-          child: CustomScrollView(
-            slivers: [
-              SliverToBoxAdapter(
-                child: SizedBox(height: context.sectionsTopPadding),
+        body: NullStatusSwitcher(
+          isLoading: inputs == null,
+          child: ArrivalCacheExtentBuilder(
+            builder: (cacheExtent) => ScrollConfiguration(
+              behavior: const ShowBarScrollBehavior(),
+              child: CustomScrollView(
+                scrollCacheExtent: cacheExtent,
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: SizedBox(height: context.sectionsTopPadding),
+                  ),
+                  const _ModeSection(),
+                  const _Content(),
+                  SliverToBoxAdapter(
+                    child: SizedBox(height: context.bottomInset),
+                  ),
+                ],
               ),
-              const _ModeSection(),
-              const _Content(),
-              SliverToBoxAdapter(child: SizedBox(height: context.bottomInset)),
-            ],
+            ),
           ),
         ),
       ),
@@ -152,11 +167,13 @@ class _ModeSection extends ConsumerWidget {
   String _label(AppLocalizations l, ExtendType type) => switch (type) {
     ExtendType.standard => l.standard,
     ExtendType.script => l.script,
+    ExtendType.combined => l.combinedProfileExtension,
   };
 
   String _description(AppLocalizations l, ExtendType type) => switch (type) {
     ExtendType.standard => l.standardModeDesc,
     ExtendType.script => l.scriptModeDesc,
+    ExtendType.combined => l.combinedProfileExtensionDesc,
   };
 
   void _handleChangeType(WidgetRef ref, int profileId, ExtendType type) {
@@ -203,6 +220,9 @@ class _Content extends ConsumerWidget {
     return switch (extendType) {
       ExtendType.standard => const StandardContent(),
       ExtendType.script => const ScriptContent(),
+      ExtendType.combined => const SliverMainAxisGroup(
+        slivers: [ScriptContent(), StandardContent()],
+      ),
     };
   }
 }

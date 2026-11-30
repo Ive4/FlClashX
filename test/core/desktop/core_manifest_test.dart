@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:fl_clash/core/desktop/core_manifest.dart';
+import 'package:fl_clash/core/engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -28,6 +29,24 @@ void main() {
       ..writeAsStringSync('{"coreSha256":"not-a-sha256"}');
 
     expect(await CoreManifest.readCoreSha256(path: file.path), isNull);
+  });
+
+  test('reads each backend digest from the dual core manifest', () async {
+    const go =
+        '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const rust =
+        'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
+    final file = File('${directory.path}/manifest.json')
+      ..writeAsStringSync('{"coreSha256":"$go","rustCoreSha256":"$rust"}');
+
+    expect(await CoreManifest.readCoreSha256(path: file.path), go);
+    expect(
+      await CoreManifest.readCoreSha256(
+        path: file.path,
+        engine: CoreEngine.rust,
+      ),
+      rust,
+    );
   });
 
   test('returns null when the manifest is missing', () async {

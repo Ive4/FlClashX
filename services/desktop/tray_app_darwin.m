@@ -28,6 +28,7 @@ bool flclashSetTrayTitle(const char *title) {
 			NSDictionary *attributes = @{
 				NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightMedium],
 				NSParagraphStyleAttributeName: style,
+				NSBaselineOffsetAttributeName: @(-4),
 			};
 			NSAttributedString *label = [[[NSAttributedString alloc] initWithString:text attributes:attributes] autorelease];
 			button.attributedTitle = label;

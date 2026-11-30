@@ -159,12 +159,20 @@ void WindowPlugin::HandleShow(const flutter::EncodableMap* args,
     return;
   }
   controller_.Show(*inactive);
+  if (!controller_.IsVisible()) {
+    result->Error("show_failed", "Window did not become visible");
+    return;
+  }
   result->Success();
 }
 
 void WindowPlugin::HandleHide(const flutter::EncodableMap*,
                               std::unique_ptr<Result> result) {
   controller_.Hide();
+  if (controller_.IsVisible()) {
+    result->Error("hide_failed", "Window did not become hidden");
+    return;
+  }
   result->Success();
 }
 

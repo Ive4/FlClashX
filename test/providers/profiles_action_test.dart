@@ -78,6 +78,45 @@ void main() {
     return [for (final proxy in config['proxies'] as List) proxy as Map];
   }
 
+  test('a local proxy import saves one group and a default route', () async {
+    await container
+        .read(profilesActionProvider.notifier)
+        .addLocalProxyProfile(
+          name: 'FatCat',
+          address: 'http://127.0.0.1:7899',
+          username: 'user',
+          password: 'pass',
+        );
+
+    final profile = container.read(profilesProvider).single;
+    final config = loadYaml(await (await profile.file).readAsString()) as Map;
+    expect(profile.label, 'FatCat');
+    final node = (config['proxies'] as List).single as Map;
+    expect(node['type'], 'http');
+    expect(node['server'], '127.0.0.1');
+    expect(node['port'], 7899);
+    expect(node['username'], 'user');
+    expect(node['password'], 'pass');
+    final group = (config['proxy-groups'] as List).single as Map;
+    expect(group['name'], 'FatCat');
+    expect(group['proxies'], [node['name']]);
+    expect(config['rules'], ['MATCH,FatCat']);
+  });
+
+  test('an invalid local proxy endpoint creates no profile', () async {
+    await expectLater(
+      container
+          .read(profilesActionProvider.notifier)
+          .addLocalProxyProfile(
+            name: 'FatCat',
+            address: 'http://127.0.0.1:7899/path',
+          ),
+      throwsA(isA<MessageException>()),
+    );
+    expect(container.read(profilesProvider), isEmpty);
+    verifyNever(() => core.validateConfig(any()));
+  });
+
   group('addProfileFromLink with a share link', () {
     test('saves a file profile named after the proxy it holds', () async {
       const link = 'vless://id@hk.example.com:443#HK';

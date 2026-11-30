@@ -34,7 +34,12 @@ ProxyState proxyState(Ref ref) {
     networkSettingProvider.select(
       (state) => SystemProxySelectorState(
         systemProxy: state.systemProxy,
-        bypassDomain: state.bypassDomain,
+        bypassDomain: state.pacMode ? const [] : state.bypassDomain,
+        pacScript: state.pacMode
+            ? (state.pacScript.trim().isEmpty
+                  ? defaultPacScript
+                  : state.pacScript)
+            : null,
       ),
     ),
   );
@@ -46,6 +51,7 @@ ProxyState proxyState(Ref ref) {
     systemProxy: systemProxySelector.systemProxy,
     bassDomain: systemProxySelector.bypassDomain,
     port: mixedPort,
+    pacScript: systemProxySelector.pacScript,
   );
 }
 
@@ -212,7 +218,30 @@ DelayTestPhase? delayTestPhase(
 }
 
 @riverpod
+Map<int, String> outboundProfileLabels(Ref ref) {
+  final ids = ref.watch(enabledProfileIdsProvider);
+  if (ids.isEmpty) return const {};
+  return {
+    for (final profile in ref.watch(profilesProvider))
+      if (ids.contains(profile.id)) profile.id: profile.realLabel,
+  };
+}
+
+@riverpod
 Map<String, String> selectedMap(Ref ref) {
+  final ids = ref.watch(enabledProfileIdsProvider);
+  if (ids.length > 1) {
+    final profiles = ref.watch(profilesProvider);
+    return {
+      for (final profile in profiles)
+        if (ids.contains(profile.id))
+          for (final entry in profile.selectedMap.entries)
+            scopedProfileOutbound(profile.id, entry.key): scopedProfileOutbound(
+              profile.id,
+              entry.value,
+            ),
+    };
+  }
   final selectedMap = ref.watch(
     currentProfileProvider.select((state) => state?.selectedMap ?? {}),
   );

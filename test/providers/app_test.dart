@@ -17,6 +17,20 @@ void main() {
     container.dispose();
   });
 
+  test('screen availability and window visibility both gate live updates', () {
+    final screens = container.read(screensSeenProvider.notifier);
+    final app = container.read(appVisibleProvider.notifier);
+    expect(container.read(appVisibleProvider), isTrue);
+
+    screens.value = false;
+    expect(container.read(appVisibleProvider), isFalse);
+    app.shown = false;
+    screens.value = true;
+    expect(container.read(appVisibleProvider), isFalse);
+    app.shown = true;
+    expect(container.read(appVisibleProvider), isTrue);
+  });
+
   group('AuthorizedTunEnable provider', () {
     test('default is none', () {
       expect(
@@ -261,7 +275,7 @@ void main() {
     });
 
     test('Requests.addRequest reaches listeners', () {
-      container.read(requestsProvider.notifier).value = FixedList(3);
+      container.read(requestsProvider.notifier).value = ConnectionLog(3);
       var notifications = 0;
       final subscription = container.listen(
         requestsProvider.select((state) => state.revision),
@@ -297,7 +311,7 @@ void main() {
         rulePayload: 'example.com',
       );
       final notifier = container.read(requestsProvider.notifier);
-      notifier.value = FixedList(3);
+      notifier.value = ConnectionLog(3);
       notifier.addRequest(request('a'));
       notifier.addRequest(request('b'));
       var notifications = 0;

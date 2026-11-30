@@ -1,4 +1,5 @@
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/core/engine.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/models/models.dart';
@@ -18,6 +19,12 @@ import 'config/custom_resources.dart';
 import 'developer.dart';
 import 'disclaimer.dart';
 import 'theme.dart';
+
+final _canSwitchCoreProvider = FutureProvider.autoDispose<bool>((ref) async {
+  final core = ref.watch(coreHandlerProvider);
+  return await core.isEngineAvailable(CoreEngine.go) &&
+      await core.isEngineAvailable(CoreEngine.rust);
+});
 
 class ToolsView extends ConsumerStatefulWidget {
   const ToolsView({super.key});
@@ -53,6 +60,16 @@ class _ToolViewState extends ConsumerState<ToolsView> {
       title: appLocalizations.settings,
       items: [
         const _LocaleItem(),
+        if (ref.watch(_canSwitchCoreProvider).value == true)
+          ConfigOptionsItem<CoreEngine>(
+            selector: appSettingProvider.select((state) => state.coreEngine),
+            title: (localizations) => localizations.coreSelection,
+            options: CoreEngine.values,
+            textBuilder: (engine) => engine.label,
+            onChanged: (ref, engine) {
+              ref.read(coreActionProvider.notifier).selectEngine(engine);
+            },
+          ),
         const _ThemeItem(),
         const _BackupItem(),
         if (system.isDesktop) const _HotkeyItem(),

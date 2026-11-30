@@ -99,6 +99,9 @@ func isMatchRule(rule string) bool {
 }
 
 func loadConfigWithBase(base *SetupBase, configPath string) (*config.Config, error) {
+	if base.usesFusion() {
+		return loadFusedProfiles(base, configPath)
+	}
 	document, err := mergeProfileBase(base)
 	if err != nil {
 		return nil, err
@@ -118,6 +121,9 @@ func loadConfigWithBase(base *SetupBase, configPath string) (*config.Config, err
 }
 
 func mergeProfileBase(base *SetupBase) (*yaml.Node, error) {
+	if base.usesFusion() {
+		return mergeProfileSources(base)
+	}
 	buf, err := os.ReadFile(base.Path)
 	if err != nil {
 		return nil, err

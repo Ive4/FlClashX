@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/pages/editor.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -109,6 +110,8 @@ mixin ConfigCountsWatch<T extends ConsumerStatefulWidget> on ConsumerState<T> {
     var failed = false;
     try {
       counts = await _loadCounts();
+    } on PathNotFoundException {
+      failed = true;
     } catch (error) {
       commonPrint.log('read applied config error: $error');
       failed = true;
@@ -148,38 +151,50 @@ class ProfileDetailSheet extends ConsumerStatefulWidget {
 
 class _ProfileDetailSheetState extends ConsumerState<ProfileDetailSheet>
     with ConfigCountsWatch<ProfileDetailSheet> {
-  void _handlePreview(Profile profile) {
-    unawaited(
-      BaseNavigator.push<String>(context, PreviewProfileView(profile: profile)),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     watchConfigCounts();
-    final profile = ref.watch(currentProfileProvider);
-    if (profile == null) {
+    final ids = ref.watch(enabledProfileIdsProvider);
+    final combined = ids.length > 1;
+    final profile = combined
+        ? null
+        : ref.watch(profileProvider(ids.firstOrNull));
+    if (!combined && profile == null) {
       return const SizedBox.shrink();
     }
+    final labels = combined
+        ? ref.watch(outboundProfileLabelsProvider).values.toList()
+        : const <String>[];
     final providers = ref.watch(providersProvider);
-    final isUpdating = ref.watch(isUpdatingProvider(profile.updatingKey));
     final appLocalizations = context.appLocalizations;
-    final subscriptionInfo = profile.subscriptionInfo;
+    final subscriptionInfo = profile?.subscriptionInfo;
     return CommonScaffold(
-      title: profile.realLabel,
+      title:
+          profile?.realLabel ??
+          appLocalizations.enabledProfileCount(ids.length),
       iconActions: [
-        if (profile.type == ProfileType.url)
+        if (profile case final source? when source.type == ProfileType.url)
           IconButtonData(
             glyph: AppGlyphs.sync,
             tooltip: appLocalizations.sync,
-            isLoading: isUpdating,
-            onPressed: () => syncProfile(ref, profile),
+            isLoading: ref.watch(isUpdatingProvider(source.updatingKey)),
+            onPressed: () => syncProfile(ref, source),
           ),
-        IconButtonData(
-          glyph: AppGlyphs.eye,
-          tooltip: appLocalizations.runtimeConfig,
-          onPressed: () => _handlePreview(profile),
-        ),
+        if (profile != null || globalState.lastConfigMd5 != null)
+          IconButtonData(
+            glyph: AppGlyphs.eye,
+            tooltip: appLocalizations.runtimeConfig,
+            onPressed: () => BaseNavigator.push<String>(
+              context,
+              profile != null
+                  ? PreviewProfileView(profile: profile)
+                  : EditorPage(
+                      title: appLocalizations.runtimeConfig,
+                      load: () async =>
+                          openEditorFile(await appPath.configFilePath),
+                    ),
+            ),
+          ),
       ],
       body: CustomScrollView(
         slivers: [
@@ -210,26 +225,37 @@ class _ProfileDetailSheetState extends ConsumerState<ProfileDetailSheet>
                           ),
                         ],
                       ),
-                    generateSection(
-                      title: appLocalizations.profile,
-                      items: [
-                        _InfoRow(
-                          label: appLocalizations.lastUpdated,
-                          value: LastUpdateTimeText(
-                            lastUpdateDate: profile.lastUpdateDate,
-                          ),
-                        ),
-                        if (profile.type != ProfileType.custom)
+                    if (profile != null)
+                      generateSection(
+                        title: appLocalizations.profile,
+                        items: [
                           _InfoRow(
-                            label: appLocalizations.extendMode,
-                            value: Text(
-                              _extendLabel(context, profile.extendType),
+                            label: appLocalizations.lastUpdated,
+                            value: LastUpdateTimeText(
+                              lastUpdateDate: profile.lastUpdateDate,
                             ),
                           ),
-                      ],
-                    ),
+                          if (profile.type != ProfileType.custom)
+                            _InfoRow(
+                              label: appLocalizations.extendMode,
+                              value: Text(
+                                _extendLabel(context, profile.extendType),
+                              ),
+                            ),
+                        ],
+                      ),
                   ],
                 ),
+                if (labels.isNotEmpty) ...[
+                  SliverToBoxAdapter(
+                    child: ListHeader(title: appLocalizations.profiles),
+                  ),
+                  SliverList.builder(
+                    itemCount: labels.length,
+                    itemBuilder: (_, index) =>
+                        ListItem(title: EmojiText(labels[index])),
+                  ),
+                ],
                 if (providers.isNotEmpty)
                   ExternalProvidersSliver(providers: providers),
               ],
@@ -245,6 +271,7 @@ String _extendLabel(BuildContext context, ExtendType type) {
   return switch (type) {
     ExtendType.standard => context.appLocalizations.standard,
     ExtendType.script => context.appLocalizations.script,
+    ExtendType.combined => context.appLocalizations.combinedProfileExtension,
   };
 }
 

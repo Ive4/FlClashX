@@ -7,13 +7,16 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
-import '../desktop/transport.dart';
 import '../desktop/model.dart';
+import '../desktop/transport.dart';
+import '../engine.dart';
 import 'diagnostics.dart';
 
 final class OhosCoreTransport implements DesktopCoreTransport {
   @override
   String address;
+  final CoreEngine engine;
+  final bool reuseSession;
   static CoreResumeState? resumeState;
   @override
   DesktopTransportState state = DesktopTransportState.idle;
@@ -29,7 +32,11 @@ final class OhosCoreTransport implements DesktopCoreTransport {
   late String _token;
   static const _channel = MethodChannel('com.follow.clash/vpn');
 
-  OhosCoreTransport(this.address) {
+  OhosCoreTransport(
+    this.address, {
+    this.engine = CoreEngine.go,
+    this.reuseSession = true,
+  }) {
     unawaited(
       _connected.future.then<void>(
         (_) {},
@@ -49,6 +56,7 @@ final class OhosCoreTransport implements DesktopCoreTransport {
       throw StateError('HarmonyOS Core transport already opened');
     }
     state = DesktopTransportState.starting;
+    resumeState = null;
     unawaited(OhosDiagnostics.record('transport_open'));
     if (await _resume()) {
       return;
@@ -91,6 +99,7 @@ final class OhosCoreTransport implements DesktopCoreTransport {
               'control': address,
             }),
             'control': address,
+            'engine': engine.name,
           }),
         })
         .then<void>((_) {})
@@ -117,6 +126,11 @@ final class OhosCoreTransport implements DesktopCoreTransport {
     final endpoint = record['address'];
     final token = record['token'];
     final control = record['control'];
+    final session = control is String
+        ? RegExp(
+            r'^core-(?:(go|rust)-)?[0-9]+-[0-9]+\.control$',
+          ).firstMatch(p.basename(control))
+        : null;
     final uri = endpoint is String ? Uri.tryParse('tcp://$endpoint') : null;
     if (uri == null ||
         uri.host != '127.0.0.1' ||
@@ -128,7 +142,8 @@ final class OhosCoreTransport implements DesktopCoreTransport {
         token is! String ||
         !RegExp(r'^[0-9a-f]{64}$').hasMatch(token) ||
         control is! String ||
-        p.dirname(control) != p.dirname(address)) {
+        p.dirname(control) != p.dirname(address) ||
+        session == null) {
       throw const FormatException('Invalid HarmonyOS backend session');
     }
     final Socket socket;
@@ -155,32 +170,50 @@ final class OhosCoreTransport implements DesktopCoreTransport {
       socket.destroy();
       throw StateError('HarmonyOS Core transport is closed');
     }
-    address = control;
     _token = token;
     _candidates.add(socket);
     unawaited(
       socket.done.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
     );
-    final reader = _readFrames(socket);
+    final resumed = Completer<bool>();
+    final reuse = reuseSession && (session.group(1) ?? 'go') == engine.name;
+    final reader = _readFrames(
+      socket,
+      resumed: resumed,
+      onAuthenticated: () async {
+        if (reuse) address = control;
+        if (await _channel.invokeMethod<bool>('resumeCore', {
+              'control': control,
+              if (reuse) 'status': record['tunnelStatus'],
+            }) !=
+            true) {
+          throw StateError('HarmonyOS VPN did not adopt the Core session');
+        }
+        if (!reuse) {
+          if (await _channel.invokeMethod<bool>('stopCore', {
+                'control': control,
+              }) !=
+              true) {
+            throw StateError('HarmonyOS VPN did not stop the previous Core');
+          }
+          return false;
+        }
+        resumeState = CoreResumeState(
+          coreReused: true,
+          runningSince: switch (record['runningSince']) {
+            final int value => DateTime.fromMillisecondsSinceEpoch(value),
+            _ => null,
+          },
+        );
+        return true;
+      },
+    );
     _readers.add(reader);
     unawaited(reader.whenComplete(() => _readers.remove(reader)));
     final header = ByteData(4)..setUint32(0, 64, Endian.little);
     socket.add(header.buffer.asUint8List());
     socket.add(utf8.encode(token));
-    await socket.flush();
-    await _connected.future.timeout(const Duration(seconds: 3));
-    await _channel.invokeMethod<bool>('resumeCore', {
-      'control': control,
-      'status': record['tunnelStatus'],
-    });
-    resumeState = CoreResumeState(
-      coreReused: true,
-      runningSince: switch (record['runningSince']) {
-        final int value => DateTime.fromMillisecondsSinceEpoch(value),
-        _ => null,
-      },
-    );
-    return true;
+    return resumed.future;
   }
 
   static Future<void> enterLightweight(DateTime? runningSince) async {
@@ -192,7 +225,11 @@ final class OhosCoreTransport implements DesktopCoreTransport {
     }
   }
 
-  Future<void> _readFrames(Socket socket) async {
+  Future<void> _readFrames(
+    Socket socket, {
+    Completer<bool>? resumed,
+    Future<bool> Function()? onAuthenticated,
+  }) async {
     final chunks = StreamIterator<Uint8List>(socket);
     Uint8List chunk = Uint8List(0);
     var offset = 0;
@@ -226,15 +263,26 @@ final class OhosCoreTransport implements DesktopCoreTransport {
         final token = await read(64);
         return token != null && utf8.decode(token) == _token;
       })().timeout(const Duration(seconds: 5));
-      if (!authentication || _socket != null || _closeOperation != null) return;
+      if (!authentication || _socket != null || _closeOperation != null) {
+        if (resumed == null) return;
+        throw StateError('Could not authenticate the HarmonyOS Core session');
+      }
+      if (onAuthenticated != null && !await onAuthenticated()) {
+        resumed!.complete(false);
+        return;
+      }
+      if (_closeOperation != null) {
+        throw StateError('HarmonyOS Core transport is closed');
+      }
       _socket = socket;
       _candidates.remove(socket);
       state = DesktopTransportState.connected;
       const connection = TransportConnected(pid: null, generation: 1);
       _connected.complete(connection);
+      resumed?.complete(true);
       _events.add(connection);
       unawaited(OhosDiagnostics.record('transport_connected'));
-      while (_closeOperation == null) {
+      while (true) {
         final header = await read(4);
         if (header == null) break;
         final size = ByteData.sublistView(header).getUint32(0, Endian.little);
@@ -243,9 +291,12 @@ final class OhosCoreTransport implements DesktopCoreTransport {
         }
         final frame = await read(size);
         if (frame == null) throw const FormatException('Missing Core frame');
-        _frames.add(frame);
+        if (_closeOperation == null) _frames.add(frame);
       }
     } catch (error, stack) {
+      if (resumed != null && !resumed.isCompleted) {
+        resumed.completeError(error, stack);
+      }
       if (_closeOperation == null && identical(socket, _socket)) {
         state = DesktopTransportState.failed;
         unawaited(OhosDiagnostics.record('transport_failed', error.toString()));
@@ -287,19 +338,31 @@ final class OhosCoreTransport implements DesktopCoreTransport {
     final disconnected =
         state == DesktopTransportState.closed ||
         state == DesktopTransportState.failed;
-    _socket?.destroy();
-    for (final socket in _candidates.toList()) {
-      socket.destroy();
+    final graceful = state == DesktopTransportState.connected;
+    try {
+      if (graceful) {
+        await _channel.invokeMethod<bool>('stopCore', {'control': address});
+      }
+    } finally {
+      _socket?.destroy();
+      for (final socket in _candidates.toList()) {
+        socket.destroy();
+      }
+      await _server?.close();
+      await Future.wait(_readers.toList());
+      await _run;
+      try {
+        if (!graceful) {
+          await _channel.invokeMethod<bool>('stopCore', {
+            'control': address,
+            'disconnected': disconnected,
+          });
+        }
+      } finally {
+        state = DesktopTransportState.closed;
+        await _events.close();
+        await _frames.close();
+      }
     }
-    await _server?.close();
-    await Future.wait(_readers.toList());
-    await _run;
-    await _channel.invokeMethod<bool>('stopCore', {
-      'control': address,
-      'disconnected': disconnected,
-    });
-    state = DesktopTransportState.closed;
-    await _events.close();
-    await _frames.close();
   }
 }

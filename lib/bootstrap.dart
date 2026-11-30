@@ -36,6 +36,7 @@ class Bootstrap {
   }
 
   BootDecision _bootDecision = const BootDecision();
+  Object? _resetMixedPort;
 
   Future<ProviderContainer> init(int version) async {
     globalState.appEnv = const String.fromEnvironment(
@@ -103,12 +104,22 @@ class Bootstrap {
   ) async {
     await _claimDataDirectory();
     globalState.packageInfo = await PackageInfo.fromPlatform();
+    final storedConfig = await preferences.getConfigMap();
+    _resetMixedPort = unusableMixedPort(storedConfig?['patchClashConfig']);
     var config = await migration.run();
+    if (_resetMixedPort != null && !safeModeBuild) {
+      await preferences.saveConfig(config);
+    }
     _bootDecision = await bootGuard.evaluate(
       profileId: config.currentProfileId,
     );
     if (_bootDecision.recovery == BootRecovery.clearProfile) {
-      config = config.copyWith(currentProfileId: null);
+      config = config.copyWith(
+        currentProfileId: null,
+        profileRouting: config.profileRouting.copyWith(
+          enabledProfileIds: const [],
+        ),
+      );
       await preferences.saveConfig(config);
     }
     final patchClashConfig = config.patchClashConfig.ensureControllerSecret();
@@ -120,7 +131,7 @@ class Bootstrap {
       brightness: WidgetsBinding.instance.platformDispatcher.platformBrightness,
       version: version,
       viewSize: Size.zero,
-      requests: FixedList(maxRequestsLength),
+      requests: ConnectionLog(maxRequestsLength),
       logs: FixedList(maxLogsLength),
       traffics: FixedList(trafficSampleLength),
       totalTraffic: const Traffic(),
@@ -167,7 +178,10 @@ class Bootstrap {
     unawaited(
       _container.read(profilesActionProvider.notifier).autoUpdateProfiles(),
     );
-    unawaited(_container.read(commonActionProvider.notifier).autoCheckUpdate());
+    final updater = _container.read(commonActionProvider.notifier);
+    unawaited(
+      updater.reportMacosUpdateFailure().then((_) => updater.autoCheckUpdate()),
+    );
     unawaited(
       autoLaunch?.updateStatus(_container.read(appSettingProvider).autoLaunch),
     );
@@ -182,16 +196,27 @@ class Bootstrap {
       return;
     }
     await _showCrashRecoveryTip();
-    await _container.read(coreActionProvider.notifier).startCore();
+    if (_resetMixedPort case final value?) {
+      dialogs.showNotifier(
+        currentAppLocalizations.mixedPortReset(
+          value,
+          _container.read(patchClashConfigProvider).mixedPort,
+        ),
+        level: MessageLevel.warning,
+      );
+    }
+    await restoreLegacySystemDns();
+    await _container
+        .read(coreActionProvider.notifier)
+        .startCore(
+          initialEngine: _container.read(appSettingProvider).coreEngine,
+        );
     if (!_bootDecision.isDegraded) {
       await _container.read(setupActionProvider.notifier).initStatus();
     }
     if (desktopBackground.restorePending) {
       desktopBackground.restorePending = false;
       await systemProxyQueue?.apply(_container.read(proxyStateProvider));
-      await systemDnsCoordinator?.sync(
-        _container.read(shouldPatchSystemDnsProvider),
-      );
     }
     _container.read(initProvider.notifier).value = true;
     unawaited(_container.read(resourcesActionProvider.notifier).autoUpdate());

@@ -7,7 +7,7 @@ the same upgrade change.
 ## Recorded Baseline
 
 - Baseline: meow-rs crates `0.28.0`, upstream revision `80816302e7ad8f868fdf1619a11bf3c8121696dd`.
-- Recorded: 2026-11-02. No later upstream release has been evaluated by this ledger.
+- Recorded: 2026-11-02. The source review below compares the local patch set with the 2026-11-26 stable release.
 - Exact versions, active local overrides and resolved checksums live in
   [Cargo.toml](../core/rust/Cargo.toml) and [Cargo.lock](../core/rust/Cargo.lock).
 - Ten vendor crates are tracked below. The direct-resolver work in `meow-config`, `meow-proxy` and `meow-api`
@@ -33,6 +33,56 @@ the same upgrade change.
 
 These are compatibility requirements of the FlClash integration. Some require upstream lifecycle or resolver hooks;
 FlClash-specific IPC, platform ownership and configuration transactions remain integration responsibilities.
+
+## Stable 0.30.0 Source Review
+
+Reviewed 2026-11-30 against release commit `8e4e948464656380f46f3a98cb168fc35d7708db`. The restored backend
+continues to pin 0.28.0. The catalog below records candidate behavior from source, which still needs verification
+against FlClash's regressions before an upgrade. [Stable release](https://github.com/meow-rs/meow-rs/releases/tag/v0.30.0).
+
+| Requirement | Source evidence and migration work |
+| --- | --- |
+| V1 listener ownership | Mixed still spawns accepted connection handlers independently. Port the generation scope and test idle/authenticating TCP and UDP teardown. [Mixed listener](https://github.com/meow-rs/meow-rs/blob/v0.30.0/crates/meow-listener/src/mixed.rs) |
+| V2 outbound keepalive | Upstream has a configured outbound policy for ordinary, protected and bound sockets. It applies that policy after connect. Retain the pre-connect, fallible behavior and platform readback until the exact socket contract passes. [Socket dispatch](https://github.com/meow-rs/meow-rs/blob/v0.30.0/crates/meow-common/src/socket_protect.rs) |
+| V3 AnyTLS keepalive | The AnyTLS client now preserves the supplied dialer's policy and uses its defaults for standalone dials. Run the existing enabled/disabled socket tests through both paths before dropping the override. [AnyTLS client](https://github.com/meow-rs/meow-rs/blob/v0.30.0/crates/meow-anytls/src/client/client.rs) |
+| V4 route plans | The candidate reads and warns about include/exclude fields, which still need the FlClash route planner and transactional installer. [TUN config builder](https://github.com/meow-rs/meow-rs/blob/v0.30.0/crates/meow-config/src/lib.rs) |
+| V5 preferred DoH | Upstream maps `prefer-h3` to its preferred HTTP/3 mode. Its parser rejects a proxied QUIC upstream with a hostname. Compare SNI, hostname/proxy/protection behavior and reload rollback with the local engine before replacing this hook. [DNS config builder](https://github.com/meow-rs/meow-rs/blob/v0.30.0/crates/meow-config/src/dns_parser.rs) |
+| V6 direct DNS | A distinct direct resolver and optional follow-policy are now upstream. Verify encrypted/TCP bootstrap, legacy fragments, UDP write-address bookkeeping and merged observations with actual queries. [DNS config builder](https://github.com/meow-rs/meow-rs/blob/v0.30.0/crates/meow-config/src/dns_parser.rs) |
+| V7 runtime DNS references | The candidate's runtime-dependency scan includes `direct_nameserver`. Re-test same-URL rebinding and rejected reload with the FlClash mutation guard. [API reload dependency scan](https://github.com/meow-rs/meow-rs/blob/v0.30.0/crates/meow-api/src/routes.rs) |
+| V8 REALITY | The candidate sends version bytes `[26, 10, 31]`. FlClash's baseline regression expects `[1, 8, 2]`. Keep the wire-version patch until deployed servers with version bounds are exercised. [REALITY ClientHello](https://github.com/meow-rs/meow-rs/blob/v0.30.0/crates/meow-transport/src/reality_tls.rs) |
+| V9 application inbound rules | The candidate inbound rule parser still omits `TUN`. Carry the local rule and verify nested application rules. [Inbound type parser](https://github.com/meow-rs/meow-rs/blob/v0.30.0/crates/meow-rules/src/in_type.rs) |
+| V10 process discovery | The candidate implements live `find-process-mode`, carries lookup state in flow metadata and uses it in statistics. Compare real process identity across all inbounds, including mobile, before choosing which local code to remove. [Tunnel routing](https://github.com/meow-rs/meow-rs/blob/v0.30.0/crates/meow-tunnel/src/tunnel.rs) |
+| Windows TUN DNS | The candidate still selects DNS through the all-interface guard. Keep the adapter-scoped FlClash implementation and verify crash cleanup. [DNS guard](https://github.com/meow-rs/meow-rs/blob/v0.30.0/crates/meow-listener/src/tun/dns.rs) |
+
+The release also adds inherited client fingerprints and HTTP User-Agent, scheduled provider health checks and more
+Mihomo compatibility options. Provider share-links, filters and overrides were added separately after that tag in
+[upstream PR 1032](https://github.com/meow-rs/meow-rs/pull/1032). Treat them as a distinct candidate if carrying a fork.
+The app-specific multi-profile composition, route snapshots and platform bridges belong to FlClash even if
+meow-rs replaces more vendor patches. The 0.30.0 source has no Go `app-route` group, so a fork or a custom Rust group
+would still need keyword filtering over live nested groups, health-based failover, route pinning and reporting.
+
+## Restored Core Compatibility With The Current Host
+
+- The Rust dispatch covers each application RPC currently registered by the Go Core. `watchRoute` and the
+  `routeChanged` event carry listener state in the same snapshot as the epoch. Both start and stop advance the
+  epoch even before a configuration is applied.
+- `buildProfile` and `setupConfig` accept the current multi-source payload. Fusion preserves source-scoped
+  groups, proxies, providers and references, and orders access rules before the concatenated source rules.
+  Runtime provider nodes use their source's prefix while provider group filters inspect the unscoped name.
+  The Rust apply can retry after a source-level validation failure and continues to commit only after the
+  runtime accepts the candidate. Compiled routing and actual provider load failures can still reject the
+  whole candidate. [Fusion](../core/rust/src/fusion.rs) and [RPC regression](../core/rust/tests/methods_contract.rs).
+- `buildProfile` can export the application route document. Applying a document with `app-route` returns
+  `unsupported_config` and preserves the live configuration until the Rust backend supports the Go group semantics.
+- Go also persists background desktop application discovery to `application-history.json` and emits a dedicated
+  `dialerLoop` event. Rust provides live process metadata to the existing Flutter consumer and checks declared
+  dialer cycles during configuration, with background history and runtime loop notifications still open. The
+  historical README lists DNS-event, memory-statistics and public-controller differences.
+  [Rust Core limits](../core/rust/README.md)
+- Windows x64 verification of the restored 0.28.0 build used an isolated GNU toolchain. The root Rust suite passed
+  117 tests. One test requiring a separately created Windows DNS adapter remained ignored. The suite covered the
+  provider scope through refresh, fused setup rollback, route events, process IPC and local DNS. The DNS
+  authoritative-negative fixture disables GeoIP fallback lookup so it can run solely against its loopback servers.
 
 ## Vendored Requirements
 

@@ -11,6 +11,7 @@ import 'package:fl_clash/common/l10n_labels.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:path/path.dart' as p;
 
+import '../engine.dart';
 import 'helper_client.dart';
 import 'launcher.dart';
 import 'model.dart';
@@ -198,7 +199,11 @@ class DesktopBackgroundClient {
       return;
     }
     final host = executablePath;
-    final core = appPath.corePath;
+    final cores = [
+      appPath.corePath,
+      if (File(appPath.coreExecutable(CoreEngine.rust)).existsSync())
+        appPath.coreExecutable(CoreEngine.rust),
+    ];
     final home = await appPath.homeDirPath;
     final trayAssets = p.join(
       appPath.executableDirPath,
@@ -216,12 +221,15 @@ class DesktopBackgroundClient {
     // AppImage unmounts its bundle when the Flutter process exits.
     _runtimeDir = await Isolate.run(() async {
       final hostHash = await sha256.bind(File(host).openRead()).first;
-      final coreHash = await sha256.bind(File(core).openRead()).first;
+      final coreHashes = [
+        for (final core in cores)
+          await sha256.bind(File(core).openRead()).first,
+      ];
       final directory = Directory(
-        p.join(home, '.desktop-runtime', '$hostHash-$coreHash'),
+        p.join(home, '.desktop-runtime', [hostHash, ...coreHashes].join('-')),
       );
       await directory.create(recursive: true);
-      for (final source in [host, core, ...icons]) {
+      for (final source in [host, ...cores, ...icons]) {
         final isIcon = icons.contains(source);
         final destination = p.join(
           isIcon ? p.join(directory.path, 'tray') : directory.path,
@@ -248,6 +256,7 @@ class DesktopBackgroundClient {
   Future<CoreProcessLease> attach({
     required String sessionId,
     required String address,
+    CoreEngine engine = CoreEngine.go,
   }) async {
     await _ensureStarted();
     final helperReady =
@@ -261,10 +270,14 @@ class DesktopBackgroundClient {
         'address': address,
         'uiPid': pid,
         'helperUrl': helperReady ? helperClient.baseUrl : '',
+        if (engine != CoreEngine.go) 'coreEngine': engine.name,
       },
     );
     if (response['pid'] != _pid) {
       throw StateError('Desktop backend PID changed');
+    }
+    if ((response['coreEngine'] ?? CoreEngine.go.name) != engine.name) {
+      throw StateError('Desktop backend attached to the wrong core');
     }
     _sessionId = sessionId;
     resumeState = response['wasLightweight'] == true
@@ -315,6 +328,18 @@ class DesktopBackgroundClient {
 
   Future<void> cancelEnter() async {
     await _request('/cancel-lightweight', body: {'sessionId': _sessionId});
+  }
+
+  Future<Uri?> servePac(String script) async {
+    final sessionId = _sessionId;
+    if (sessionId == null) {
+      return null;
+    }
+    final response = await _request(
+      '/pac',
+      body: {'sessionId': sessionId, 'script': script},
+    );
+    return Uri.parse(response['url'] as String);
   }
 
   Map<String, String> get trayLabels => {
@@ -416,27 +441,35 @@ class DesktopBackgroundClient {
 }
 
 class BackgroundLauncherResolver implements DesktopCoreLauncherResolver {
-  const BackgroundLauncherResolver(this.fallback, this.client);
+  const BackgroundLauncherResolver(
+    this.fallback,
+    this.client, {
+    this.engine = CoreEngine.go,
+  });
 
   final DesktopCoreLauncherResolver fallback;
   final DesktopBackgroundClient client;
+  final CoreEngine engine;
 
   @override
   Future<CoreProcessLauncher> resolve() async {
-    return client.available ? _BackgroundLauncher(client) : fallback.resolve();
+    return client.available
+        ? _BackgroundLauncher(client, engine)
+        : fallback.resolve();
   }
 }
 
 class _BackgroundLauncher implements CoreProcessLauncher {
-  const _BackgroundLauncher(this.client);
+  const _BackgroundLauncher(this.client, this.engine);
 
   final DesktopBackgroundClient client;
+  final CoreEngine engine;
 
   @override
   Future<CoreProcessLease> start({
     required String sessionId,
     required String address,
-  }) => client.attach(sessionId: sessionId, address: address);
+  }) => client.attach(sessionId: sessionId, address: address, engine: engine);
 }
 
 class _BackgroundCoreLease implements CoreProcessLease {

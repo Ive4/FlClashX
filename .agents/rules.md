@@ -170,9 +170,7 @@ leaving a repo-wide policy as a comment reaches only the reader of that one file
 
 ## Core API Safety
 
-The active engine is `core/rust/`, built against meow-rs. The Go wrapper and `core/Clash.Meta` remain inactive
-contract references; Go-specific implementation notes below apply to that reference code. Preserve the shared
-behavioral requirements in the Rust implementation. Current compatibility limits are in `core/rust/README.md`.
+The Go wrapper in `core/` embeds the mihomo revision in `core/Clash.Meta`.
 
 - `core/Clash.Meta` is a fork of mihomo, and changes to it are budgeted for features, not repairs. Fixing a bug there is
   low priority even when the bug is real and the fix is small: every patch is one more thing to carry across an upstream
@@ -181,24 +179,21 @@ behavioral requirements in the Rust implementation. Current compatibility limits
   themselves introduced — and say which of the two it is in the commit message.
 - Do not expose direct filesystem deletion APIs through Core or helper IPC; use
   a scope-specific cleanup API instead.
-- The desktop IPC socket in `plugins/rust_api` admits a Unix peer only when its effective uid is the app's own or root:
+- The desktop IPC socket in `plugins/go_api` admits a Unix peer only when its effective uid is the app's own or root:
   the socket lives in `/tmp`, and the Core connects as root whenever it runs setuid for TUN or under the Linux Helper.
   A launch mode that runs the Core as any other user has to widen `admit` in `ipc/access.rs`, and Windows
   keeps its identity check on the Dart side, which compares the named-pipe peer PID with the Core it launched.
-- Keep the shared `CoreMethodCall`/`CoreMethodResponse` JSON envelope structurally identical across Dart, Rust,
-  Android JNI, HarmonyOS C ABI, desktop IPC and the Go reference. Do not double-encode `arguments`, `result`, or event batches. A response whose
+- Keep the shared `CoreMethodCall`/`CoreMethodResponse` JSON envelope structurally identical across Dart, Go,
+  Android JNI, HarmonyOS C ABI and desktop IPC. Do not double-encode `arguments`, `result`, or event batches. A response whose
   `file` is set was spilled to disk; a transport resolves it with `resolveSpilledResponse` before reading `result`.
-- `core/rust/src/events.rs` carries three event queues, matching `core/message.go`; the split is load-bearing: state (loaded, geo-update,
+- `core/message.go` carries three event queues; the split is load-bearing: state (loaded, geo-update,
   route-changed), priority (every other event), and bulk (log, request, DNS). Priority and bulk evict their own oldest
   entry under backpressure, except DNS, which enters the bulk queue through `enqueueState` so a lookup burst cannot push
   out the request events the connection list is built from; state uses `enqueueState`, which never evicts, because a dropped `geoUpdate{updating:false}` leaves `isUpdatingProvider` stuck at true in the UI until
   `UpdatingAction` sweeps it as stale minutes later. Do not merge the tiers or give state eviction semantics. `enqueueState` drops silently on a full
   queue and must stay that way: reaching it means the host stopped reading, which `logDeliveryError` already reports,
   and reporting it from the message layer feeds the same batcher.
-- The Rust JNI bridge must check and clear Java callback exceptions before using JNI again, and translate failed
-  protect/owner/result callbacks into their defined failure values. Mobile FD teardown must join stack tasks before
-  replacing the stack; clearing callbacks must remain safe while outbound dials are in flight.
-- Every method of the reference callback interfaces in `core/mobile` (`TunHandler`, `ResultHandler`) returns an `error`. gobind
+- Every method of the callback interfaces in `core/mobile` (`TunHandler`, `ResultHandler`) returns an `error`. gobind
   clears a Java exception and hands it to Go only for a method that declares one; otherwise the exception stays pending
   and the next JNI call on that thread aborts the process, so a throw in `protect`/`resolveUid`/`resolvePackage`/
   `onResult` would crash unrelated code. `core/mobile` turns the error into the answer the system gives when it will not
@@ -254,7 +249,7 @@ behavioral requirements in the Rust implementation. Current compatibility limits
   mutual exclusion against each other and against `patchSelectGroup` — but not against a whole config apply, which is
   what `configMu` made a proxy switch wait for, provider downloads included. `patchSelectGroup` takes `selectMu` under
   `configMu`, fixing the order as `configMu` → `selectMu`.
-- The Rust probe shares one deadline across its Core semaphore and request. Report measured latency from the start of the
+- The Core probe shares one deadline across its Core semaphore and request. Report measured latency from the start of the
   request. A delay test that expires while waiting for a Core slot returns null and leaves the last measurement in place.
   A request that runs out of its remaining budget returns `-1`. The IPC guard outlasts the Core's maximum supported budget.
   The manual test uses the longest explicit timeout from checks covering that member and URL, or its requested timeout
@@ -280,7 +275,7 @@ behavioral requirements in the Rust implementation. Current compatibility limits
 - Package `init` in the Android library runs while the `.so` is being loaded, so a panic there takes the application
   down before it can report anything. `platform/limit.go` arms an fd-pressure probe and degrades to never blocking when
   it cannot; keep that shape for anything else `init` sets up that correctness does not depend on.
-- No file in `core/` uses cgo: the only C in the Android library is the glue gobind generates during `gomobile bind`.
+- Android uses cgo only for the glue that gobind generates during `gomobile bind`. HarmonyOS builds the C ABI in `core/cmd/ohos/`.
   Android-only files take `//go:build android` and desktop-only ones `!android`, so `GOOS=android CGO_ENABLED=0 go vet`
   checks the Android side without an NDK. Keep it that way; cgo in `core/` puts the NDK back in front of that vet and of
   `go build ./...` on every developer machine.
@@ -379,7 +374,7 @@ it there is.
   costs the UI isolate on every emission, and any write to that table makes it emit again.
 - Bounded work stays where it is: a provider recompute that reuses a cache, a single-item update, a search filter over
   a list sized for scrolling.
-- An editor document stays in the Rust rope. Open a file for `EditorPage` with `openEditorFile` rather than reading it
+- An editor document stays in the Go text buffer. Open a file for `EditorPage` with `openEditorFile` rather than reading it
   into a string, and read an edited one through `EditorContent`; a profile can be tens of megabytes.
 - Decide on measurements taken at the expected maximum. A `flutter test` probe that counts provider recomputes, times
   the provider body and hooks `debugOnRebuildDirtyWidget` shows what reruns and how it scales; its JIT timings are not

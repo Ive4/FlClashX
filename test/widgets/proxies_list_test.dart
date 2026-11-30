@@ -5,6 +5,7 @@ import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
 import 'package:fl_clash/views/proxies/card.dart';
 import 'package:fl_clash/views/proxies/list.dart';
+import 'package:fl_clash/views/proxies/unfold.dart';
 import 'package:fl_clash/widgets/widgets.dart' hide ListHeader;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -175,29 +176,32 @@ void main() {
     });
     await tester.pumpAndSettle();
     final radius = AppCorner.xl.ap(tester.element(find.text('G0')));
-    final unfolding = find.byType(UnfoldEntryTransition);
     final cards = find.byWidgetPredicate(
       (widget) => widget is ProxyCard && widget.groupName == 'G0',
     );
     BorderRadiusGeometry headerCorners() =>
         (surfaceOf(tester, 'G0').shape as RoundedSuperellipseBorder)
             .borderRadius;
+    UnfoldSliver unfolding() => tester.widget(
+      find.ancestor(of: cards.first, matching: find.byType(UnfoldSliver)),
+    );
 
     await tester.tap(find.text('G0'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
-    expect(unfolding, findsWidgets);
+    expect(unfolding().motion.isAnimating, isTrue);
+    final card = tester.widget<ProxyCard>(cards.first);
     expect(headerCorners(), AppRadius.all(radius));
 
     await tester.pumpAndSettle();
-    expect(unfolding, findsNothing);
-    expect(cards, findsWidgets);
+    expect(unfolding().motion.isCompleted, isTrue);
+    expect(find.byWidget(card), findsOneWidget);
     expect(headerCorners(), AppRadius.vertical(top: radius));
 
     await tester.tap(find.text('G0'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
-    expect(unfolding, findsWidgets);
+    expect(unfolding().motion.status, AnimationStatus.reverse);
     expect(headerCorners(), AppRadius.all(radius));
 
     await tester.pumpAndSettle();

@@ -33,13 +33,24 @@ ExtendType extendType(Ref ref, int? profileId) {
 
 @riverpod
 Future<ClashConfig> clashConfig(Ref ref, int profileId) async {
-  final type = ref.read(profileProvider(profileId))?.type;
-  if (type == ProfileType.custom) {
+  final profile = ref.watch(profileProvider(profileId));
+  if (profile?.type == ProfileType.custom) {
     return const ClashConfig();
   }
-  final outbounds = await ref
-      .read(coreHandlerProvider)
-      .getProfileOutbounds(profileId);
+  final core = ref.read(coreHandlerProvider);
+  if (profile case Profile(
+    extendType: final mode,
+    scriptId: final int id,
+  ) when mode.usesScript) {
+    final script = await database.scriptsDao.get(id).getSingleOrNull();
+    if (await script?.content case final String content
+        when content.isNotEmpty) {
+      return clashConfigTask(
+        await handleEvaluate(content, await core.getConfig(profileId)),
+      );
+    }
+  }
+  final outbounds = await core.getProfileOutbounds(profileId);
   return clashConfigTask(outbounds);
 }
 
@@ -80,22 +91,23 @@ Future<SetupState> setupState(Ref ref, int? profileId) async {
   Script? script;
   if (profileId != null) {
     if (profileType == ProfileType.custom) {
-      rules = await database.rulesDao.queryProfileRules(profileId).get();
-      proxyGroups = await database.proxyGroupsDao.query(profileId).get();
-      clashProviders = await database.clashProvidersDao.query().get();
+      final custom = await database.readApart(_customSetupReader(profileId));
+      rules = custom.rules;
+      proxyGroups = custom.proxyGroups;
+      clashProviders = custom.clashProviders;
       profileProviders = allProfileProviders;
-      appProxies = await database.customProxiesDao.query().get();
-      proxyDialers = {
-        for (final dialer
-            in await database.proxyDialersDao.query(profileId).get())
-          dialer.proxyId: dialer.target,
-      };
-    } else if (extendType == ExtendType.standard) {
-      addedRules = await database.rulesDao.queryAddedRules(profileId).get();
-    } else if (extendType == ExtendType.script) {
-      script = scriptId == null
-          ? null
-          : await database.scriptsDao.get(scriptId).getSingleOrNull();
+      appProxies = custom.appProxies;
+      proxyDialers = custom.proxyDialers;
+    } else {
+      final normal = await database.readApart(
+        _normalSetupReader(
+          profileId,
+          extendType.usesScript ? scriptId : null,
+          includeRules: extendType.usesRules,
+        ),
+      );
+      addedRules = normal.addedRules;
+      script = normal.script;
     }
   }
   return SetupState(
@@ -112,12 +124,49 @@ Future<SetupState> setupState(Ref ref, int? profileId) async {
     addedRules: addedRules,
     script: script,
     overrides: overrides,
-    matchTarget:
-        profileType != ProfileType.custom && extendType == ExtendType.standard
+    matchTarget: profileType != ProfileType.custom && extendType.usesRules
         ? profile?.matchTarget
         : null,
+    exitTargets: profileType != ProfileType.custom && extendType.usesRules
+        ? profile?.exitTargets ?? const {}
+        : const {},
   );
 }
+
+typedef _CustomSetupRead = ({
+  List<Rule> rules,
+  List<ProxyGroup> proxyGroups,
+  List<ClashProvider> clashProviders,
+  List<CustomProxy> appProxies,
+  Map<int, String> proxyDialers,
+});
+
+Future<_CustomSetupRead> Function(Database) _customSetupReader(int profileId) =>
+    (db) async => (
+      rules: await db.rulesDao.queryProfileRules(profileId).get(),
+      proxyGroups: await db.proxyGroupsDao.query(profileId).get(),
+      clashProviders: await db.clashProvidersDao.query().get(),
+      appProxies: await db.customProxiesDao.query().get(),
+      proxyDialers: {
+        for (final dialer in await db.proxyDialersDao.query(profileId).get())
+          dialer.proxyId: dialer.target,
+      },
+    );
+
+Future<({List<Rule> addedRules, Script? script})> Function(Database)
+_normalSetupReader(
+  int profileId,
+  int? scriptId, {
+  required bool includeRules,
+}) =>
+    (db) async => (
+      addedRules: includeRules
+          ? await db.rulesDao.queryAddedRules(profileId).get()
+          : const <Rule>[],
+      script: scriptId == null
+          ? null
+          : await db.scriptsDao.get(scriptId).getSingleOrNull(),
+    );
 
 /// Subscription profiles double as proxy providers for custom profiles.
 @riverpod

@@ -18,6 +18,27 @@ T roundTrip<T>(
 }
 
 void main() {
+  test('uses on-demand process lookup and preserves a saved off mode', () {
+    expect(
+      PatchClashConfig.fromJson({}).findProcessMode,
+      FindProcessMode.strict,
+    );
+    expect(
+      PatchClashConfig.fromJson({'find-process-mode': 'off'}).findProcessMode,
+      FindProcessMode.off,
+    );
+  });
+  test(
+    'defaults to automatic Geo resource updates and retains a saved off value',
+    () {
+      expect(PatchClashConfig.fromJson({}).geoAutoUpdate, isTrue);
+      expect(
+        PatchClashConfig.fromJson({'geo-auto-update': false}).geoAutoUpdate,
+        isFalse,
+      );
+    },
+  );
+
   group('GeoResource JSON', () {
     test('exposes mihomo raw config keys', () {
       expect(GeoResource.MMDB.configKey, 'mmdb');
@@ -117,6 +138,29 @@ void main() {
   });
 
   group('AppSettingProps JSON round-trip', () {
+    test('stores the cloud application rule mode and defaults to merging', () {
+      for (final mode in ApplicationRuleSyncMode.values) {
+        final setting = AppSettingProps(applicationRuleSyncMode: mode);
+        expect(
+          roundTrip(
+            setting.toJson,
+            AppSettingProps.fromJson,
+          ).applicationRuleSyncMode,
+          mode,
+        );
+      }
+      expect(
+        AppSettingProps.fromJson({}).applicationRuleSyncMode,
+        ApplicationRuleSyncMode.merge,
+      );
+      expect(
+        AppSettingProps.fromJson({
+          'applicationRuleSyncMode': 'futureMode',
+        }).applicationRuleSyncMode,
+        ApplicationRuleSyncMode.merge,
+      );
+    });
+
     test(
       'HarmonyOS disables automatic lightweight mode when no delay was saved',
       () {
@@ -543,6 +587,34 @@ void main() {
     });
   });
 
+  group('PatchClashConfig mixed port', () {
+    test('a stored 0 or a part of a port reads as the default', () {
+      for (final stored in <Object>[0, 0.5, -1, 70000, '7890']) {
+        expect(
+          PatchClashConfig.fromJson({'mixed-port': stored}).mixedPort,
+          defaultMixedPort,
+          reason: '$stored',
+        );
+        expect(unusableMixedPort({'mixed-port': stored}), stored);
+      }
+    });
+
+    test('a usable port and the other ports at 0 are kept', () {
+      final config = PatchClashConfig.fromJson({
+        'mixed-port': 7899,
+        'port': 0,
+        'socks-port': 0,
+      });
+
+      expect(config.mixedPort, 7899);
+      expect(config.port, 0);
+      expect(config.socksPort, 0);
+      expect(unusableMixedPort({'mixed-port': 7899}), isNull);
+      expect(unusableMixedPort(const <String, Object?>{}), isNull);
+      expect(unusableMixedPort('not a map'), isNull);
+    });
+  });
+
   group('PatchClashConfig.ensureControllerSecret', () {
     const open = PatchClashConfig(
       externalController: ExternalControllerStatus.open,
@@ -672,7 +744,7 @@ void main() {
         externalController: ExternalControllerStatus.open,
         secret: 'secret',
         unifiedDelay: false,
-        geoAutoUpdate: true,
+        geoAutoUpdate: false,
         geoUpdateInterval: 6,
         geoXUrl: {...defaultGeoXUrl, GeoResource.MMDB: 'https://mmdb.test'},
       );
@@ -905,6 +977,35 @@ void main() {
       expect(props.toString(), contains('password: ***'));
     });
 
+    test(
+      'config preserves explicit enabled profiles and application targets',
+      () {
+        final config = Config.fromJson({
+          'themeProps': <String, Object?>{},
+          'profileRouting': {
+            'enabledProfileIds': [4, 7],
+            'automaticApplicationRoutes': ['android:single.app'],
+            'applicationRoutes': {
+              'android:single.app': [
+                {'profileId': 4, 'group': 'Auto'},
+              ],
+              'android:example.app': [
+                {'profileId': 4, 'group': 'Auto'},
+                {'profileId': 7, 'group': 'Auto', 'keyword': 'Tokyo'},
+              ],
+            },
+          },
+        });
+        final persisted = config.toJson()['profileRouting'];
+        expect(persisted, isNotNull);
+        final restored = roundTrip(config.toJson, Config.fromJson);
+        expect(restored, config);
+        expect(restored.profileRouting.automaticApplicationRoutes, {
+          'android:single.app',
+        });
+      },
+    );
+
     test('DAVProps accepts and rewrites a legacy plain-text password', () {
       final props = DAVProps.fromJson({
         'uri': 'https://dav.example.com',
@@ -994,7 +1095,7 @@ void main() {
     });
 
     for (final (overrideDns, keys) in [
-      (true, {DnsOverrideKey.nameserver}),
+      (true, {DnsOverrideKey.nameserver, DnsOverrideKey.respectRules}),
       (false, <DnsOverrideKey>{}),
     ]) {
       test('a legacy overrideDns $overrideDns keeps $keys', () {
@@ -1002,7 +1103,11 @@ void main() {
           'themeProps': const ThemeProps().toJson(),
           'overrideDns': overrideDns,
           'patchClashConfig': {
-            'dns-override-keys': ['nameserver', 'respect-rules'],
+            'dns-override-keys': [
+              'nameserver',
+              'respect-rules',
+              'nameserver-policy',
+            ],
           },
         });
 

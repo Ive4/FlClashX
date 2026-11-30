@@ -20,6 +20,13 @@ class DesktopWindow {
 
   final ObserverList<WindowListener> _listeners =
       ObserverList<WindowListener>();
+  final _shown = ValueNotifier(false);
+  final _screensSeen = ValueNotifier(true);
+  int _visibilityRevision = 0;
+
+  ValueListenable<bool> get shown => _shown;
+
+  ValueListenable<bool> get screensSeen => _screensSeen;
 
   List<WindowListener> get listeners => List<WindowListener>.of(_listeners);
 
@@ -43,6 +50,22 @@ class DesktopWindow {
     );
     if (event == null) {
       return;
+    }
+    _notify(event);
+  }
+
+  void _notify(WindowEvent event) {
+    switch (event) {
+      case WindowEvent.show || WindowEvent.restore:
+        _visibilityRevision++;
+        _shown.value = true;
+      case WindowEvent.hide || WindowEvent.minimize:
+        _visibilityRevision++;
+        _shown.value = false;
+      case WindowEvent.screensSeen || WindowEvent.screensUnseen:
+        _screensSeen.value = event == WindowEvent.screensSeen;
+      default:
+        break;
     }
     for (final listener in listeners) {
       if (!_listeners.contains(listener)) {
@@ -81,6 +104,8 @@ class DesktopWindow {
         listener.onWindowLeaveFullScreen();
       case WindowEvent.shouldTerminate:
         listener.onWindowShouldTerminate();
+      case WindowEvent.screensSeen || WindowEvent.screensUnseen:
+        break;
       case WindowEvent.activate:
         listener.onWindowActivate();
     }
@@ -103,11 +128,33 @@ class DesktopWindow {
 
   Future<void> ensureInitialized() => _call('ensureInitialized');
 
-  Future<void> show({bool inactive = false}) {
-    return _call('show', {'inactive': inactive});
+  Future<void> show({bool inactive = false}) async {
+    final revision = ++_visibilityRevision;
+    await _call('show', {'inactive': inactive});
+    if (revision == _visibilityRevision) {
+      _shown.value = true;
+    }
   }
 
-  Future<void> hide() => _call('hide');
+  Future<void> hide() async {
+    final revision = ++_visibilityRevision;
+    final wasShown = _shown.value;
+    _shown.value = false;
+    try {
+      await _call('hide');
+    } catch (_) {
+      if (revision == _visibilityRevision) {
+        _shown.value = wasShown;
+      }
+      rethrow;
+    }
+    if (hasListeners &&
+        revision == _visibilityRevision &&
+        !await isVisible() &&
+        revision == _visibilityRevision) {
+      _notify(WindowEvent.hide);
+    }
+  }
 
   Future<bool> isVisible() => _invoke<bool>('isVisible');
 

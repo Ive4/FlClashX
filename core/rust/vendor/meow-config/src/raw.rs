@@ -590,6 +590,8 @@ pub struct RawProxyGroup {
     /// Upstream's providers-only alias — identical to `include-all` here
     /// (our `include-all` never pulls statics; `include-all-proxies` does).
     pub include_all_providers: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_name_prefix: Option<String>,
     /// mihomo `hidden:` — asks GUIs to leave the group out of their group
     /// list. Reported on the group in `GET /proxies`; routing ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -648,8 +650,8 @@ pub struct RawProxyProvider {
     pub dialer_proxy: Option<String>,
     /// mihomo `override:` block — provider-level defaults applied to every
     /// node unconditionally (`OverrideSchema.Apply` writes last, so it
-    /// outranks node-level fields). Only `dialer-proxy` is honoured
-    /// (issue #489); other keys warn at load time.
+    /// outranks node-level fields). Supports `dialer-proxy` and
+    /// `additional-prefix`; other keys warn at load time.
     #[serde(rename = "override", skip_serializing_if = "Option::is_none")]
     pub override_: Option<HashMap<String, serde_json::Value>>,
 }

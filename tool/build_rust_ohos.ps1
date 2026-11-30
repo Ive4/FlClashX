@@ -1,6 +1,6 @@
 param(
     [string]$NativeSdk = $env:OHOS_NDK_HOME,
-    [string]$Toolchain = $(if ($env:FLCLASH_OHOS_RUST_TOOLCHAIN) { $env:FLCLASH_OHOS_RUST_TOOLCHAIN } else { '1.99.0-msvc' }),
+    [string]$Toolchain = $(if ($env:FLCLASH_OHOS_RUST_TOOLCHAIN) { $env:FLCLASH_OHOS_RUST_TOOLCHAIN } else { 'stable' }),
     [string]$TargetDirectory,
     [string]$OutputDirectory,
     [switch]$CheckToolchain
@@ -25,9 +25,6 @@ New-Item -ItemType Directory -Force -Path $TargetDirectory | Out-Null
 $target = 'aarch64-unknown-linux-ohos'
 $suffix = $target.Replace('-', '_')
 $sdkCmakeBin = Join-Path $NativeSdk 'build-tools/cmake/bin'
-$env:PATH = "$sdkCmakeBin;$bin;" + $env:PATH
-if (!(Get-Command cmake -ErrorAction SilentlyContinue)) { throw 'Install CMake 3.22 or newer and add it to PATH.' }
-if (!(Get-Command ninja -ErrorAction SilentlyContinue)) { throw 'Install Ninja and add it to PATH (or use the SDK build-tools/cmake/bin directory).' }
 $cmakeToolchain = Join-Path $TargetDirectory 'flclash-ohos.cmake'
 $sdkToolchainCmake = $sdkToolchain.Replace('\', '/')
 @"
@@ -43,6 +40,7 @@ $cxxCompiler = Join-Path $TargetDirectory 'flclash-ohos-clang++.cmd'
 "@echo off`r`n`"$bin\clang++.exe`" --target=aarch64-linux-ohos --sysroot=`"$sysroot`" %*`r`n" | Set-Content -LiteralPath $cxxCompiler -Encoding ascii
 $flags = "--target=aarch64-linux-ohos --sysroot=`"$sysroot`""
 $nativeEnvironment = @{
+    'PATH' = "$sdkCmakeBin;$bin;$env:PATH"
     'CC_SHELL_ESCAPED_FLAGS' = '1'
     'CMAKE_GENERATOR' = 'Ninja'
     'LIBCLANG_PATH' = $bin
@@ -57,24 +55,39 @@ $nativeEnvironment = @{
     "BORING_BSSL_RUST_CPPLIB_$suffix" = 'c++_shared'
     "BINDGEN_EXTRA_CLANG_ARGS_$suffix" = $flags
 }
-foreach ($entry in $nativeEnvironment.GetEnumerator()) { [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Process') }
-$rustLibraryDirectory = & rustup run $Toolchain rustc --print target-libdir --target $target
-if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $rustLibraryDirectory)) { throw "Install the Rust target: rustup target add --toolchain $Toolchain $target" }
-if ($CheckToolchain) { return }
-$cargoArgs = @('build', '--locked', '--release', '--lib', '--manifest-path', "$repository/core/rust/Cargo.toml", '--target', $target, '--target-dir', $TargetDirectory)
-$configuration = [IO.File]::ReadAllText((Join-Path $repository 'build_config.yaml'))
-$features = [regex]::Match($configuration, '(?m)^core_features:\s*(.*?)\s*$').Groups[1].Value.Trim('"', "'")
-if ($features) { $cargoArgs += @('--features', $features) }
-& rustup run $Toolchain cargo @cargoArgs
-if ($LASTEXITCODE -ne 0) { throw 'HarmonyOS Rust Core build failed; previous staged libraries were preserved.' }
-$library = Join-Path $TargetDirectory "$target/release/libflclash.so"
-if (!(Test-Path -LiteralPath $library) -or (Get-Item -LiteralPath $library).Length -eq 0) { throw "Cargo produced no $library" }
-$cxxRuntime = Join-Path $llvm 'lib/aarch64-linux-ohos/libc++_shared.so'
-if (!(Test-Path -LiteralPath $cxxRuntime)) { throw "Missing HarmonyOS C++ runtime $cxxRuntime" }
-New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
-foreach ($artifact in @($library, $cxxRuntime)) {
-    $destination = Join-Path $OutputDirectory (Split-Path $artifact -Leaf)
-    $staged = "$destination.$PID.tmp"
-    Copy-Item -LiteralPath $artifact -Destination $staged -Force
-    Move-Item -LiteralPath $staged -Destination $destination -Force
+$previous = @{}
+try {
+    foreach ($entry in $nativeEnvironment.GetEnumerator()) {
+        $previous[$entry.Key] = [Environment]::GetEnvironmentVariable($entry.Key, 'Process')
+        [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Process')
+    }
+    if (!(Get-Command cmake -ErrorAction SilentlyContinue)) { throw 'Install CMake 3.22 or newer and add it to PATH.' }
+    if (!(Get-Command ninja -ErrorAction SilentlyContinue)) { throw 'Install Ninja and add it to PATH.' }
+    $rustLibraryDirectory = & rustup run $Toolchain rustc --print target-libdir --target $target
+    if ($LASTEXITCODE -ne 0 -or !$rustLibraryDirectory -or !(Test-Path -LiteralPath $rustLibraryDirectory)) {
+        throw "Install the Rust target: rustup target add --toolchain $Toolchain $target"
+    }
+    if ($CheckToolchain) { return }
+    $cxxRuntime = Join-Path $llvm 'lib/aarch64-linux-ohos/libc++_shared.so'
+    if (!(Test-Path -LiteralPath $cxxRuntime)) { throw "Missing HarmonyOS C++ runtime $cxxRuntime" }
+    $cargoArgs = @(
+        'rustc', '--locked', '--release', '--lib', '--manifest-path', "$repository/core/rust/Cargo.toml",
+        '--target', $target, '--target-dir', $TargetDirectory, '--', '-C', 'link-arg=-Wl,-soname,libflclash_rust.so'
+    )
+    & rustup run $Toolchain cargo @cargoArgs
+    if ($LASTEXITCODE -ne 0) { throw 'HarmonyOS Rust Core build failed' }
+    $library = Join-Path $TargetDirectory "$target/release/libflclash.so"
+    if (!(Test-Path -LiteralPath $library) -or (Get-Item -LiteralPath $library).Length -eq 0) { throw "Cargo produced no $library" }
+    New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+    $artifacts = @{ 'libc++_shared.so' = $cxxRuntime; 'libflclash_rust.so' = $library }
+    foreach ($name in @('libc++_shared.so', 'libflclash_rust.so')) {
+        $destination = Join-Path $OutputDirectory $name
+        $staged = "$destination.$PID.tmp"
+        Copy-Item -LiteralPath $artifacts[$name] -Destination $staged -Force
+        Move-Item -LiteralPath $staged -Destination $destination -Force
+    }
+} finally {
+    foreach ($entry in $previous.GetEnumerator()) {
+        [Environment]::SetEnvironmentVariable($entry.Key, $entry.Value, 'Process')
+    }
 }

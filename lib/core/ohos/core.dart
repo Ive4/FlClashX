@@ -12,9 +12,11 @@ import 'package:flutter/services.dart';
 import '../desktop/model.dart';
 import '../desktop/rpc_client.dart';
 import '../desktop/transport.dart';
+import '../engine.dart';
 import '../event.dart';
 import '../interface.dart';
 import '../method.dart';
+import '../spill.dart';
 import 'diagnostics.dart';
 import 'transport.dart';
 
@@ -25,14 +27,30 @@ final class OhosCore extends CoreHandlerInterface {
   StreamSubscription<DesktopTransportEvent>? _events;
   Future<void> _tail = Future.value();
   Future<CoreLifecycleResult>? _closeOperation;
+  CoreEngine _engine = CoreEngine.go;
   var _revision = 0;
   var _closed = false;
+
+  Future<bool> isEngineAvailable(CoreEngine engine) async {
+    return await vpnChannel.invokeMethod<bool>('isEngineAvailable', {
+          'engine': engine.name,
+        }) ==
+        true;
+  }
+
+  Future<void> selectEngine(CoreEngine engine) async {
+    if (!await isEngineAvailable(engine)) {
+      throw StateError('HarmonyOS Core is unavailable: ${engine.label}');
+    }
+    _engine = engine;
+  }
 
   Future<CoreLifecycleResult> _transition(
     bool running, {
     bool restart = false,
   }) {
     final revision = ++_revision;
+    final engine = _engine;
     final operation = _tail.then((_) async {
       if (revision != _revision) {
         return CoreLifecycleResult(
@@ -43,7 +61,8 @@ final class OhosCore extends CoreHandlerInterface {
       final unchanged =
           !restart &&
           (running
-              ? _transport?.state == DesktopTransportState.connected
+              ? _transport?.state == DesktopTransportState.connected &&
+                    _transport?.engine == engine
               : _transport == null);
       if (!unchanged) {
         await _stop();
@@ -51,7 +70,9 @@ final class OhosCore extends CoreHandlerInterface {
           final directory = await appPath.homeDirPath;
           await Directory(directory).create(recursive: true);
           final transport = OhosCoreTransport(
-            '$directory/core-${DateTime.now().microsecondsSinceEpoch}-$revision.control',
+            '$directory/core-${engine.name}-${DateTime.now().microsecondsSinceEpoch}-$revision.control',
+            engine: engine,
+            reuseSession: !restart,
           );
           _transport = transport;
           _rpc = CoreRpcClient(transport);
@@ -97,14 +118,11 @@ final class OhosCore extends CoreHandlerInterface {
     await _events?.cancel();
     _events = null;
     try {
-      if (transport?.state == DesktopTransportState.connected) {
-        await vpnChannel.invokeMethod<bool>('stop');
-      }
+      await transport?.close();
     } finally {
       try {
-        await transport?.close();
-      } finally {
         await rpc?.close();
+      } finally {
         _transport = null;
         _rpc = null;
       }
@@ -204,6 +222,7 @@ final class OhosCore extends CoreHandlerInterface {
     required CoreMethod method,
     Object? arguments,
     Duration? timeout,
+    CoreResultModel? model,
   }) {
     final rpc = _rpc;
     if (rpc == null) throw StateError('HarmonyOS Core has not started');
@@ -211,6 +230,7 @@ final class OhosCore extends CoreHandlerInterface {
       method: method,
       arguments: arguments,
       timeout: timeout,
+      model: model,
     );
   }
 }

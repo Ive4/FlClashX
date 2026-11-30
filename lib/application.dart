@@ -5,7 +5,6 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/window.dart';
 import 'package:fl_clash/bootstrap.dart';
-import 'package:fl_clash/common/system_dns.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/manager/hotkey_manager.dart';
@@ -35,6 +34,7 @@ Widget buildManagerStack({
   final state = AppStateManager(
     child: LightweightManager(
       isDesktop: isDesktop,
+      immediatelyOnClose: isDesktop && system.isMacOS,
       child: CoreManager(
         child: ConnectivityManager(
           onConnectivityChanged: onConnectivityChanged,
@@ -135,7 +135,6 @@ class ApplicationState extends ConsumerState<Application> {
     List<ConnectivityResult> results,
   ) async {
     commonPrint.log('connectivityChanged ${results.toString()}');
-    unawaited(systemDnsCoordinator?.resync() ?? Future.value());
     unawaited(ref.read(systemActionProvider.notifier).updateLocalIp());
     final hasVpn = results.contains(ConnectivityResult.vpn);
     if (_preHasVpn == hasVpn) {
@@ -160,7 +159,7 @@ class ApplicationState extends ConsumerState<Application> {
           appSettingProvider.select((state) => state.locale),
         );
         final themeProps = ref.watch(themeSettingProvider);
-        return MaterialApp(
+        final materialApp = MaterialApp(
           debugShowCheckedModeBanner: false,
           navigatorKey: globalState.navigatorKey,
           onNavigationNotification: (_) => true,
@@ -195,6 +194,9 @@ class ApplicationState extends ConsumerState<Application> {
           themeAnimationStyle: AnimationStyle.noAnimation,
           home: KeyboardInsetHold(child: child!),
         );
+        return system.isWindows
+            ? HiddenWindowFocusGuard(shown: window!.shown, child: materialApp)
+            : materialApp;
       },
       child: const HomePage(),
     );

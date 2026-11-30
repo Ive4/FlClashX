@@ -103,13 +103,18 @@ void main() {
 
   late ProviderContainer container;
   late _TestSystemAction systemAction;
+  late Map<int, ClashConfig> profileConfigs;
 
   setUp(() {
     systemAction = _TestSystemAction();
+    profileConfigs = {};
     container = ProviderContainer(
       overrides: [
         profilesProvider.overrideWith(TestProfiles.new),
         systemActionProvider.overrideWith(() => systemAction),
+        clashConfigProvider.overrideWith(
+          (_, id) async => profileConfigs[id] ?? const ClashConfig(),
+        ),
       ],
     );
     globalState.container = container;
@@ -353,6 +358,118 @@ void main() {
   });
 
   group('selection', () {
+    testWidgets('previews matching nodes and saves a single manual group', (
+      tester,
+    ) async {
+      final home = Profile.normal(label: 'Home');
+      final work = Profile.normal(label: 'Work');
+      container.read(profilesProvider.notifier)
+        ..put(home)
+        ..put(work);
+      container.read(profileRoutingProvider.notifier)
+        ..toggleProfile(home.id)
+        ..toggleProfile(work.id);
+      profileConfigs[home.id] = const ClashConfig(
+        proxyGroups: [
+          ProxyGroup(
+            id: 1,
+            name: 'Home proxy',
+            type: GroupType.Selector,
+            use: ['provider'],
+          ),
+        ],
+      );
+      profileConfigs[work.id] = const ClashConfig(
+        proxyGroups: [
+          ProxyGroup(
+            id: 2,
+            name: 'Work proxy',
+            type: GroupType.Selector,
+            proxies: ['Hong Kong 01', 'Tokyo 01'],
+          ),
+        ],
+      );
+      await pumpAccessView(tester);
+      final l = AppLocalizations.current;
+
+      await tester.longPress(find.text('Browser'));
+      await tester.pumpAndSettle();
+      await tester.tap(accessMenuItem(l.applicationProxyGroups));
+      await tester.pumpAndSettle();
+
+      for (final group in ['Home proxy', 'Work proxy']) {
+        await tester.tap(find.text(l.none).first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(group));
+        await tester.pumpAndSettle();
+        if (group == 'Home proxy') {
+          expect(
+            find.text(l.applicationProxyProviderNodesAfterStart),
+            findsOneWidget,
+          );
+          expect(find.text(l.applicationProxyNoMatchingNodes), findsNothing);
+          expect(find.text(l.applicationProxyPreviewSelected), findsNothing);
+        }
+      }
+      expect(find.text('Hong Kong 01'), findsOneWidget);
+      expect(find.text('Tokyo 01'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text(l.applicationProxyNodePreview)).dx,
+        greaterThan(
+          tester.getTopLeft(find.text(l.applicationProxyManualSelect)).dx,
+        ),
+      );
+      await tester.enterText(find.byType(TextField), 'tokyo');
+      await tester.pumpAndSettle();
+      expect(find.text('Hong Kong 01'), findsNothing);
+      expect(find.text('Tokyo 01'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, l.save));
+      await tester.pumpAndSettle();
+
+      final targets = container
+          .read(profileRoutingProvider)
+          .applicationRoutes['android:com.example.browser']!;
+      expect(targets.map((target) => target.group), ['Work proxy']);
+      expect(targets.single.keyword, 'tokyo');
+
+      await tester.longPress(find.text('Browser'));
+      await tester.pumpAndSettle();
+      await tester.tap(accessMenuItem(l.applicationProxyGroups));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip(l.applicationProxyClearSelection));
+      await tester.pumpAndSettle();
+      expect(find.text('Tokyo 01'), findsNothing);
+      await tester.tap(find.widgetWithText(TextButton, l.save));
+      await tester.pumpAndSettle();
+      expect(container.read(profileRoutingProvider).applicationRoutes, isEmpty);
+
+      await tester.longPress(find.text('Browser'));
+      await tester.pumpAndSettle();
+      await tester.tap(accessMenuItem(l.applicationProxyGroups));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.applicationProxyAutoSelect));
+      await tester.pumpAndSettle();
+      for (final group in ['Home proxy', 'Work proxy']) {
+        await tester.tap(find.text(l.none).first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(group));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.widgetWithText(TextButton, l.save));
+      await tester.pumpAndSettle();
+      final routing = container.read(profileRoutingProvider);
+      expect(routing.automaticApplicationRoutes, {
+        'android:com.example.browser',
+      });
+      expect(
+        routing.applicationRoutes['android:com.example.browser']!.map(
+          (t) => t.group,
+        ),
+        ['Home proxy', 'Work proxy'],
+      );
+      await teardownView(tester);
+    });
+
     testWidgets('tapping a package adds and removes it from the list', (
       tester,
     ) async {
@@ -670,6 +787,36 @@ void main() {
   });
 
   group('save', () {
+    testWidgets('saves application changes without closing search', (
+      tester,
+    ) async {
+      seedAccessControl(const AccessControlProps(enable: true));
+      await pumpAccessView(tester);
+      await tester.tap(find.byTooltip('Search'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'chat');
+      await tester.pumpAndSettle();
+
+      for (final expected in [
+        ['com.example.chat'],
+        <String>[],
+      ]) {
+        await tester.tap(find.text('Chat'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Save').hitTestable());
+        await tester.pumpAndSettle();
+
+        expect(
+          container.read(vpnSettingProvider).accessControlProps.rejectList,
+          expected,
+        );
+        expect(find.byType(TextField).hitTestable(), findsOneWidget);
+        expect(find.text('Browser'), findsNothing);
+        expect(find.byTooltip('Save').hitTestable(), findsNothing);
+      }
+      await teardownView(tester);
+    });
+
     testWidgets('offers no save action while nothing has changed', (
       tester,
     ) async {

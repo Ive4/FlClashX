@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/core/engine.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
@@ -70,9 +71,10 @@ class AppPath {
     return dirname(currentExecutablePath);
   }
 
-  String get corePath {
-    return join(executableDirPath, 'FlClashCore$executableExtension');
-  }
+  String get corePath => coreExecutable(CoreEngine.go);
+
+  String coreExecutable(CoreEngine engine) =>
+      join(executableDirPath, '${engine.executableStem}$executableExtension');
 
   String get helperPath {
     return join(executableDirPath, '$appHelperService$executableExtension');

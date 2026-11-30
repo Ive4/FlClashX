@@ -4,15 +4,24 @@ import 'dart:io';
 import 'package:fl_clash/common/constant.dart';
 import 'package:path/path.dart' as p;
 
+import '../engine.dart';
+
 final class CoreManifest {
   const CoreManifest._();
 
-  static Future<String?> readCoreSha256({String? path}) async {
+  static Future<String?> readCoreSha256({
+    String? path,
+    CoreEngine engine = CoreEngine.go,
+  }) async {
     try {
       final file = File(path ?? _defaultPath());
       final value = jsonDecode(await file.readAsString());
       if (value is! Map) return null;
-      final coreSha256 = value['coreSha256'];
+      final coreSha256 =
+          value[switch (engine) {
+            CoreEngine.go => 'coreSha256',
+            CoreEngine.rust => 'rustCoreSha256',
+          }];
       if (coreSha256 is! String ||
           !RegExp(r'^[0-9a-f]{64}$').hasMatch(coreSha256)) {
         return null;

@@ -15,6 +15,7 @@ class FormPage extends StatelessWidget {
   final String? error;
   final bool saving;
   final List<Widget> children;
+  final Widget? previewSliver;
 
   const FormPage({
     super.key,
@@ -25,10 +26,19 @@ class FormPage extends StatelessWidget {
     this.error,
     this.saving = false,
     required this.children,
+    this.previewSliver,
   });
 
   @override
   Widget build(BuildContext context) {
+    final items = [ErrorBanner(message: error), ...children];
+    final padding = EdgeInsets.fromLTRB(
+      16,
+      context.sectionsTopPadding,
+      16,
+      20 + context.bottomInset,
+    );
+    final preview = previewSliver;
     return CommonScaffold(
       title: title,
       iconActions: actions,
@@ -38,17 +48,53 @@ class FormPage extends StatelessWidget {
         isLoading: saving,
         onPressed: saving ? null : onSave,
       ),
-      body: ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.symmetric(horizontal: 16).copyWith(
-          top: context.sectionsTopPadding,
-          bottom: 20 + context.bottomInset,
-        ),
-        children: [
-          ErrorBanner(message: error),
-          ...children,
-        ],
-      ),
+      body: preview == null
+          ? ListView(shrinkWrap: true, padding: padding, children: items)
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                final form = SliverList.list(children: items);
+                if (constraints.maxWidth < 640 ||
+                    SheetScrollScope.of(context) != null) {
+                  return CustomScrollView(
+                    shrinkWrap: true,
+                    slivers: [
+                      SliverPadding(
+                        padding: padding,
+                        sliver: SliverMainAxisGroup(slivers: [form, preview]),
+                      ),
+                    ],
+                  );
+                }
+                return PrimaryScrollController.none(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        flex: 3,
+                        child: CustomScrollView(
+                          shrinkWrap: true,
+                          slivers: [
+                            SliverPadding(padding: padding, sliver: form),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        flex: 2,
+                        child: CustomScrollView(
+                          shrinkWrap: true,
+                          slivers: [
+                            SliverPadding(
+                              padding: padding.copyWith(left: 0),
+                              sliver: preview,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
     );
   }
 }

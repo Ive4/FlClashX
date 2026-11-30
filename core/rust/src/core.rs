@@ -52,10 +52,24 @@ struct State {
 struct Route {
     epoch: u64,
     version: u64,
+    running: bool,
     watching: bool,
     watch_sequence: u64,
     fingerprint: String,
     providers: HashMap<String, String>,
+}
+
+#[derive(Clone, Copy)]
+enum RouteUpdate {
+    Observed,
+    Reset,
+    Listener(bool),
+}
+
+impl Route {
+    fn snapshot(&self) -> Value {
+        json!({"core-epoch":self.epoch,"route-version":self.version,"running":self.running})
+    }
 }
 
 #[derive(Default)]
@@ -139,7 +153,7 @@ impl Core {
                     }
                 }
                 if core.events.enabled.load(Ordering::Acquire) || core.route.lock().watching {
-                    core.refresh_route(&engine, false);
+                    core.refresh_route(&engine, RouteUpdate::Observed);
                 }
                 let geo_due = {
                     let mut schedule = core.geo_schedule.lock();
@@ -226,20 +240,28 @@ impl Core {
     }
 
     pub fn route_changed(&self, reset: bool) {
-        let mut route = self.route.lock();
-        if reset {
+        let change = if reset {
+            RouteUpdate::Reset
+        } else {
+            RouteUpdate::Observed
+        };
+        self.publish_route(&mut self.route.lock(), change);
+    }
+
+    fn publish_route(&self, route: &mut Route, change: RouteUpdate) {
+        if let RouteUpdate::Listener(running) = change {
+            route.running = running;
+        }
+        if !matches!(change, RouteUpdate::Observed) {
             route.epoch += 1;
         }
         route.version += 1;
         if route.watching {
-            self.events.push(
-                "routeChanged",
-                json!({"core-epoch":route.epoch,"route-version":route.version}),
-            );
+            self.events.push("routeChanged", route.snapshot());
         }
     }
 
-    fn refresh_route(&self, engine: &Engine, reset: bool) {
+    fn refresh_route(&self, engine: &Engine, change: RouteUpdate) {
         let fingerprint = extras::route_fingerprint(engine);
         let providers = extras::provider_fingerprints(engine);
         let mut route = self.route.lock();
@@ -249,20 +271,11 @@ impl Core {
             }
         }
         route.providers = providers;
-        if !reset && route.fingerprint == fingerprint {
+        if matches!(change, RouteUpdate::Observed) && route.fingerprint == fingerprint {
             return;
         }
         route.fingerprint = fingerprint;
-        if reset {
-            route.epoch += 1;
-        }
-        route.version += 1;
-        if route.watching {
-            self.events.push(
-                "routeChanged",
-                json!({"core-epoch":route.epoch,"route-version":route.version}),
-            );
-        }
+        self.publish_route(&mut route, change);
     }
 
     pub fn active(&self) -> protocol::Result<Arc<Engine>> {
@@ -289,7 +302,7 @@ impl Core {
         let engine = Engine::create(&document, &home, self.logs.clone()).await?;
         state.document = document;
         *self.engine.write() = Some(Arc::clone(&engine));
-        self.refresh_route(&engine, true);
+        self.refresh_route(&engine, RouteUpdate::Reset);
         Ok(engine)
     }
 
@@ -324,7 +337,7 @@ impl Core {
     pub async fn reload_current(&self) -> protocol::Result<()> {
         let mut state = self.state.lock().await;
         let document = state.document.clone();
-        self.apply(&mut state, document).await
+        self.apply(&mut state, document, None).await
     }
 
     pub async fn reload_provider(&self, name: &str, rule: bool) -> protocol::Result<()> {
@@ -404,7 +417,7 @@ impl Core {
             }
             return Err(error.into());
         }
-        self.refresh_route(&engine, true);
+        self.refresh_route(&engine, RouteUpdate::Reset);
         Ok(())
     }
 
@@ -473,11 +486,30 @@ impl Core {
         }
     }
 
-    async fn apply(&self, state: &mut State, document: Value) -> protocol::Result<()> {
+    async fn apply(
+        &self,
+        state: &mut State,
+        mut document: Value,
+        fusion: Option<&crate::fusion::Base>,
+    ) -> protocol::Result<()> {
         if !state.initialized {
             return Err(MethodError::new("core_error", "not initialized"));
         }
-        extras::validate(&document)?;
+        if let Err(error) = extras::validate(&document) {
+            let Some(base) = fusion.filter(|base| base.has_multiple_sources()) else {
+                return Err(error);
+            };
+            let Some(mut recovered) = base.try_without_invalid_sources()? else {
+                return Err(error);
+            };
+            for key in ["skip-cert-verify", "delay-test-timeout"] {
+                if let Some(value) = document.get(key) {
+                    recovered[key] = value.clone();
+                }
+            }
+            extras::validate(&recovered)?;
+            document = recovered;
+        }
         #[cfg(any(target_os = "android", target_env = "ohos"))]
         crate::mobile_tun::validate_routes(&document).await?;
         extras::preflight_providers(self, &document).await?;
@@ -527,7 +559,7 @@ impl Core {
                             stale.shutdown().await;
                         }
                         state.listening = false;
-                        self.route_changed(true);
+                        self.publish_route(&mut self.route.lock(), RouteUpdate::Listener(false));
                         return Err(MethodError::new(
                             "config_rollback_failed",
                             format!("Apply failed: {error:#}; rollback failed: {rollback:#}"),
@@ -559,7 +591,7 @@ impl Core {
             schedule.interval = interval;
         }
         crate::ownership::schedule(&home);
-        self.refresh_route(&engine, true);
+        self.refresh_route(&engine, RouteUpdate::Reset);
         Ok(())
     }
 
@@ -654,7 +686,11 @@ impl Core {
                     return Err(MethodError::new("core_error", "not initialized"));
                 }
                 let home = self.home.read().clone();
-                let mut document = profile::merge(&a["base"], &home)?;
+                let fusion = crate::fusion::decode(&a["base"])?;
+                let mut document = match &fusion {
+                    Some(base) => base.build()?,
+                    None => profile::merge(&a["base"], &home)?,
+                };
                 let skip = a["skip-cert-verify"].as_bool().unwrap_or(false);
                 let url = match a.get("test-url") {
                     None => "https://www.gstatic.com/generate_204",
@@ -668,7 +704,7 @@ impl Core {
                 {
                     document["delay-test-timeout"] = json!(timeout);
                 }
-                self.apply(&mut state, document).await?;
+                self.apply(&mut state, document, fusion.as_ref()).await?;
                 self.skip_certificates.store(skip, Ordering::Release);
                 if !url.is_empty() {
                     *self.test_url.write() = url.to_owned();
@@ -687,7 +723,7 @@ impl Core {
                             }
                         }
                     }
-                    self.refresh_route(&engine, false);
+                    self.refresh_route(&engine, RouteUpdate::Observed);
                 }
                 Ok(json!(""))
             }
@@ -697,7 +733,7 @@ impl Core {
                 self.active()?;
                 let mut document = state.document.clone();
                 profile::patch(&mut document, a);
-                self.apply(&mut state, document).await?;
+                self.apply(&mut state, document, None).await?;
                 if let Some(skip) = a["skip-cert-verify"].as_bool() {
                     self.skip_certificates.store(skip, Ordering::Release);
                 }
@@ -714,9 +750,7 @@ impl Core {
                 }
                 let Some(engine) = self.engine.read().clone() else {
                     state.listening = running;
-                    if running {
-                        self.route_changed(true);
-                    }
+                    self.publish_route(&mut self.route.lock(), RouteUpdate::Listener(running));
                     return Ok(json!(true));
                 };
                 let mobile = cfg!(any(target_os = "android", target_env = "ohos"));
@@ -742,6 +776,8 @@ impl Core {
                     }
                     .await;
                     if let Err(restore) = restored {
+                        state.listening = false;
+                        self.publish_route(&mut self.route.lock(), RouteUpdate::Listener(false));
                         return Err(MethodError::new(
                             "listener_rollback_failed",
                             format!("{error:#}; rollback: {restore:#}"),
@@ -751,7 +787,7 @@ impl Core {
                 }
                 state.listening = running;
                 engine.state.tunnel.resolver().reset_connections();
-                self.refresh_route(&engine, running);
+                self.refresh_route(&engine, RouteUpdate::Listener(running));
                 Ok(json!(true))
             }
             "getProxies" => {
@@ -805,7 +841,7 @@ impl Core {
                 .await;
                 match result {
                     Ok(changed) => {
-                        self.refresh_route(&engine, false);
+                        self.refresh_route(&engine, RouteUpdate::Observed);
                         Ok(json!({"message":"","changed":changed}))
                     }
                     Err(error) => Ok(json!({"message":error.to_string(),"changed":false})),
@@ -899,7 +935,7 @@ impl Core {
                 })?;
                 if watch {
                     if let Ok(engine) = self.active() {
-                        self.refresh_route(&engine, false);
+                        self.refresh_route(&engine, RouteUpdate::Observed);
                     }
                 }
                 let mut route = self.route.lock();
@@ -907,7 +943,7 @@ impl Core {
                     route.watch_sequence = sequence;
                     route.watching = watch;
                 }
-                Ok(json!({"core-epoch":route.epoch,"route-version":route.version}))
+                Ok(route.snapshot())
             }
             "checkRoutes" => {
                 let engine = self.active()?;
@@ -1050,6 +1086,9 @@ impl Core {
         }
         state.initialized = false;
         self.geo_schedule.lock().enabled = false;
+        if state.listening {
+            self.publish_route(&mut self.route.lock(), RouteUpdate::Listener(false));
+        }
         state.listening = false;
         state.document = json!({});
         self.events.clear();

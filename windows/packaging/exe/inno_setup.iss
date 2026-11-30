@@ -13,6 +13,7 @@ OutputBaseFilename={{OUTPUT_BASE_FILENAME}}
 Compression=lzma
 SolidCompression=yes
 SetupIconFile={{SETUP_ICON_FILE}}
+SetupLogging=yes
 WizardStyle=modern
 PrivilegesRequired={{PRIVILEGES_REQUIRED}}
 ArchitecturesAllowed={{ARCH}}
@@ -21,27 +22,76 @@ ArchitecturesInstallIn64BitMode={{ARCH}}
 [Code]
 procedure KillProcesses;
 var
-  Processes: TArrayOfString;
-  i: Integer;
-  ResultCode: Integer;
+  Locator, Wmi, Processes, Process, ImagePath: Variant;
+  AppDir, Path: String;
+  i, ResultCode: Integer;
 begin
-  Processes := ['FlClashX.exe', 'FlClash.exe', 'FlClashDesktop.exe', 'FlClashCore.exe', 'FlClashHelperService.exe'];
-
-  for i := 0 to GetArrayLength(Processes)-1 do
-  begin
-    Exec('taskkill', '/f /im ' + Processes[i], '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  AppDir := AddBackslash(ExpandConstant('{app}'));
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Locator.Security_.Privileges.AddAsString('SeDebugPrivilege', True);
+    Wmi := Locator.ConnectServer('.', 'root\CIMV2');
+    Processes := Wmi.ExecQuery('SELECT * FROM Win32_Process WHERE Name = ''FlClashX.exe'' OR ' +
+      'Name = ''FlClash.exe'' OR Name = ''FlClashDesktop.exe'' OR Name = ''FlClashCore.exe'' OR Name = ''FlClashCoreRust.exe''');
+    for i := 0 to Processes.Count - 1 do
+    begin
+      try
+        Process := Processes.ItemIndex(i);
+        ImagePath := Process.ExecutablePath;
+        if not VarIsNull(ImagePath) then
+        begin
+          Path := ImagePath;
+          if CompareText(Copy(Path, 1, Length(AppDir)), AppDir) = 0 then
+          begin
+            ResultCode := Process.Terminate(0);
+            if ResultCode <> 0 then
+              Log('Could not stop an installed process: ' + IntToStr(ResultCode));
+          end;
+        end;
+      except
+        Log('Could not check or stop an installed process.');
+      end;
+    end;
+  except
+    Log('Could not check for running installed processes.');
   end;
 end;
 
-procedure UnregisterHelperService;
+function ServiceCommandMatches(Command, HelperPath: String): Boolean;
+begin
+  Command := Trim(Command);
+  if Copy(Command, 1, 1) = '"' then
+    HelperPath := '"' + HelperPath + '"'
+  else if (Pos(' ', HelperPath) > 0) or (Pos(#9, HelperPath) > 0) then
+  begin
+    Result := False;
+    Exit;
+  end;
+  Result := (CompareText(Copy(Command, 1, Length(HelperPath)), HelperPath) = 0) and
+    (Pos(Copy(Command + ' ', Length(HelperPath) + 1, 1), ' ' + #9) > 0);
+end;
+
+function UnregisterHelperService: Boolean;
 var
-  HelperPath: String;
+  HelperPath, Command: String;
   ResultCode: Integer;
 begin
-  HelperPath := ExpandConstant('{app}\\FlClashHelperService.exe');
-  if FileExists(HelperPath) then
+  HelperPath := AddBackslash(ExpandConstant('{app}')) + 'FlClashHelperService.exe';
+  Result := True;
+  if FileExists(HelperPath) and
+    RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Services\FlClashHelperService', 'ImagePath', Command) and
+    ServiceCommandMatches(Command, HelperPath) then
   begin
-    Exec(HelperPath, 'uninstall', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if not ExecAndLogOutput(HelperPath, 'uninstall', '', SW_HIDE, ewWaitUntilTerminated, ResultCode, nil) then
+    begin
+      Log('Could not run Helper uninstall: ' + SysErrorMessage(ResultCode));
+      Result := False;
+    end
+    else if ResultCode <> 0 then
+    begin
+      Log('Helper uninstall exited with code ' + IntToStr(ResultCode));
+      Result := False;
+    end;
   end;
 end;
 
@@ -88,7 +138,11 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  UnregisterHelperService;
+  if not UnregisterHelperService then
+  begin
+    Result := CustomMessage('HelperUninstallFailed');
+    Exit;
+  end;
   KillProcesses;
   Result := '';
 end;
@@ -103,10 +157,14 @@ end;
 
 function InitializeUninstall(): Boolean;
 begin
-  UnregisterHelperService;
+  Result := UnregisterHelperService;
+  if not Result then
+  begin
+    SuppressibleMsgBox(CustomMessage('HelperUninstallFailed'), mbError, MB_OK, IDOK);
+    Exit;
+  end;
   KillProcesses;
   ClearStaleProxy;
-  Result := True;
 end;
 
 // path_provider names these folders after CompanyName and ProductName in
@@ -163,10 +221,15 @@ Name: "chineseSimplified"; MessagesFile: {% if locale.file %}{{ locale.file }}{%
 {% endfor %}
 
 [CustomMessages]
+english.HelperUninstallFailed=Could not stop the FlClash Helper service. Restart Windows and try again.
+chineseSimplified.HelperUninstallFailed=无法停止 FlClash Helper 服务。请重启 Windows 后重试。
 english.RemoveUserData=Also delete your profiles and settings?
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: {% if CREATE_DESKTOP_ICON != true %}unchecked{% else %}checkedonce{% endif %}
+[InstallDelete]
+Type: files; Name: "{app}\rust_api.dll"
+
 [Files]
 Source: "{{SOURCE_DIR}}\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files

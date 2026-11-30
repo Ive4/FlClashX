@@ -234,6 +234,40 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('group and node names identify the enabled profile', (
+    tester,
+  ) async {
+    container
+        .read(profilesProvider.notifier)
+        .put(
+          const Profile(id: 2, label: 'P2', autoUpdateDuration: Duration.zero),
+        );
+    container.read(profileRoutingProvider.notifier).setEnabledProfiles([1, 2]);
+    container.read(groupsProvider.notifier).value = [
+      _group('flclash-2-Auto', ['flclash-2-JP-01'], now: 'flclash-2-JP-01'),
+    ];
+
+    await pumpCard(tester);
+    expect(name('P2 / Auto'), findsOneWidget);
+    expect(name('P2 / JP-01'), findsOneWidget);
+    await tester.tap(name('P2 / Auto'));
+    await tester.pumpAndSettle();
+    expect(inSheet(name('P2 / JP-01')), findsOneWidget);
+  });
+
+  testWidgets('group and node names can be scoped to a single profile', (
+    tester,
+  ) async {
+    container.read(groupsProvider.notifier).value = [
+      _group('flclash-1-Auto', ['flclash-1-JP-01'], now: 'flclash-1-JP-01'),
+    ];
+
+    await pumpCard(tester);
+
+    expect(name('P1 / Auto'), findsOneWidget);
+    expect(name('P1 / JP-01'), findsOneWidget);
+  });
+
   testWidgets('a timed out selection is counted in the header, not on its '
       'tile', (tester) async {
     container.read(groupsProvider.notifier).value = [

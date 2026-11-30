@@ -3,11 +3,15 @@ part of 'requests.dart';
 class _LiveConnections extends ConsumerStatefulWidget {
   final TrackerInfoListController listController;
   final Future<List<TrackerInfo>> Function()? connectionsReader;
+  final ConnectionFilters filters;
+  final ValueChanged<String> onExitSelected;
 
   const _LiveConnections({
     super.key,
     required this.listController,
     required this.connectionsReader,
+    required this.filters,
+    required this.onExitSelected,
   });
 
   @override
@@ -21,7 +25,7 @@ class _LiveConnectionsState extends ConsumerState<_LiveConnections>
         RouteMotionHoldMixin<_LiveConnections> {
   CoreController get _core => ref.read(coreHandlerProvider);
 
-  final _speedRanker = TrackerSpeedRanker();
+  var _ranking = TrackerRanking.empty;
   late final ScrollController _scrollController;
   var _loaded = false;
 
@@ -38,19 +42,30 @@ class _LiveConnectionsState extends ConsumerState<_LiveConnections>
 
   @override
   Future<void> poll(PollGuard isCurrent) async {
-    final trackerInfos = await _readConnections();
+    final lineage = ref.read(requestsProvider).lineage;
+    final requestedAt = DateTime.now();
+    final ranked = await _readConnections();
     if (!isCurrent()) {
       return;
     }
-    _showConnections(trackerInfos);
+    if (ranked != null) {
+      _ranking = ranked.ranking;
+      if (ref.read(coreStatusProvider) == CoreStatus.connected) {
+        ref
+            .read(requestsProvider.notifier)
+            .sync(ranked.trackerInfos, requestedAt, lineage);
+      }
+    }
+    _showConnections(ranked?.trackerInfos);
   }
 
-  Future<List<TrackerInfo>?> _readConnections() async {
+  Future<RankedTrackerInfos?> _readConnections() async {
+    final rank = rankAfter(_ranking);
     try {
       final connectionsReader = widget.connectionsReader;
       return connectionsReader != null
-          ? await connectionsReader()
-          : await _core.getConnections();
+          ? rank(await connectionsReader())
+          : await _core.getConnectionsWith(rank);
     } catch (error) {
       commonPrint.log(
         'updateConnections error: $error',
@@ -61,33 +76,29 @@ class _LiveConnectionsState extends ConsumerState<_LiveConnections>
   }
 
   void _showConnections(List<TrackerInfo>? trackerInfos) {
-    final readAt = DateTime.now();
     if (!_loaded) {
       setState(() => _loaded = true);
-      _applyConnections(trackerInfos ?? const [], readAt);
+      widget.listController.setTrackerInfos(trackerInfos ?? const []);
       return;
     }
-    updateWhenRouteSettled(() => _applyConnections(trackerInfos, readAt));
-  }
-
-  void _applyConnections(List<TrackerInfo>? trackerInfos, DateTime readAt) {
-    if (trackerInfos == null) {
-      return;
+    if (trackerInfos != null) {
+      updateWhenRouteSettled(
+        () => widget.listController.setTrackerInfos(trackerInfos),
+      );
     }
-    widget.listController.setTrackerInfos(
-      _speedRanker.rank(trackerInfos, readAt),
-    );
   }
 
   Future<void> _close(Future<void> Function() close) async {
     await globalState.safeRun(close);
     if (mounted) {
+      widget.listController.releasePointerHold();
       restartPolling();
     }
   }
 
   @override
   void dispose() {
+    widget.listController.releasePointerHold(discard: true);
     _scrollController.dispose();
     super.dispose();
   }
@@ -95,10 +106,11 @@ class _LiveConnectionsState extends ConsumerState<_LiveConnections>
   @override
   Widget build(BuildContext context) {
     final appLocalizations = context.appLocalizations;
-    return ValueListenableBuilder<TrackerInfosState>(
-      valueListenable: widget.listController,
-      builder: (context, state, _) {
-        final connections = state.list;
+    return ListenableBuilder(
+      listenable: Listenable.merge([widget.listController, widget.filters]),
+      builder: (context, _) {
+        final state = widget.listController.value;
+        final connections = widget.filters.apply(state.list);
         Widget buildAction(TrackerInfo trackerInfo) {
           return _BlockConnectionButton(
             onPressed: () =>
@@ -109,7 +121,7 @@ class _LiveConnectionsState extends ConsumerState<_LiveConnections>
         return NullStatusSwitcher(
           isLoading: !_loaded,
           isEmpty: connections.isEmpty,
-          isSearching: state.isSearching,
+          isSearching: state.isSearching || widget.filters.isNotEmpty,
           nullStatus: NullStatus(
             label: appLocalizations.nullTip(appLocalizations.connections),
             illustration: NullStatusIllustration.connections,
@@ -123,20 +135,25 @@ class _LiveConnectionsState extends ConsumerState<_LiveConnections>
               width: width,
               isLive: true,
               actionBuilder: buildAction,
+              onExitSelected: widget.onExitSelected,
             ),
-            builder: (context, table, connections) => TrackerInfoAnimatedList(
-              controller: _scrollController,
-              padding: EdgeInsets.only(
-                top: context.contentTopPadding,
-                bottom: 16 + context.bottomInset,
-              ),
-              trackerInfos: connections,
-              table: table,
-              detailTitle: appLocalizations.details(
-                appLocalizations.connection,
-              ),
-              actionBuilder: buildAction,
-            ),
+            builder: (context, table, connections) =>
+                widget.listController.holdRowsOnHover(
+                  TrackerInfoAnimatedList(
+                    controller: _scrollController,
+                    padding: EdgeInsets.only(
+                      top: context.contentTopPadding,
+                      bottom: 16 + context.bottomInset,
+                    ),
+                    trackerInfos: connections,
+                    table: table,
+                    detailTitle: appLocalizations.details(
+                      appLocalizations.connection,
+                    ),
+                    actionBuilder: buildAction,
+                    onExitSelected: widget.onExitSelected,
+                  ),
+                ),
           ),
         );
       },

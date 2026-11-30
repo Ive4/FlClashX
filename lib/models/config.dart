@@ -1,4 +1,5 @@
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/core/engine.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/ui/color.dart';
 import 'package:flutter/services.dart';
@@ -24,13 +25,31 @@ const defaultBypassDomain = [
   '172.17.*',
   '172.18.*',
   '172.19.*',
-  '172.2*',
+  '172.20.*',
+  '172.21.*',
+  '172.22.*',
+  '172.23.*',
+  '172.24.*',
+  '172.25.*',
+  '172.26.*',
+  '172.27.*',
+  '172.28.*',
+  '172.29.*',
   '172.30.*',
   '172.31.*',
   '192.168.*',
 ];
 
 const defaultUserAgents = ['clash-verge/v2.4.2', 'ClashforWindows/0.19.23'];
+
+/// `%mixed-port%` is replaced with the mixed port when the script is served.
+const defaultPacScript = '''function FindProxyForURL(url, host) {
+  if (isPlainHostName(host)) {
+    return "DIRECT";
+  }
+  return "PROXY 127.0.0.1:%mixed-port%; SOCKS5 127.0.0.1:%mixed-port%; DIRECT";
+}
+''';
 
 const defaultFilters = [
   Filter(
@@ -238,6 +257,9 @@ abstract class Filter with _$Filter {
 abstract class AppSettingProps with _$AppSettingProps {
   const factory AppSettingProps({
     String? locale,
+    @Default(CoreEngine.go)
+    @JsonKey(unknownEnumValue: CoreEngine.go)
+    CoreEngine coreEngine,
     @Default(defaultDashboardWidgets)
     @JsonKey(fromJson: dashboardWidgetsFromJson)
     List<DashboardWidget> dashboardWidgets,
@@ -254,6 +276,7 @@ abstract class AppSettingProps with _$AppSettingProps {
     TabAnimation tabAnimation,
     @Default(true) bool floatingNavigationBar,
     @Default(true) bool autoCheckUpdate,
+    @Default(UpdateChannel.stable) UpdateChannel updateChannel,
     @Default(true)
     @JsonKey(readValue: _readSidebarExpanded)
     bool sidebarExpanded,
@@ -263,6 +286,9 @@ abstract class AppSettingProps with _$AppSettingProps {
     @Default(false) bool hidden,
     @Default(false) bool developerMode,
     @Default(RestoreStrategy.compatible) RestoreStrategy restoreStrategy,
+    @Default(ApplicationRuleSyncMode.merge)
+    @JsonKey(unknownEnumValue: ApplicationRuleSyncMode.merge)
+    ApplicationRuleSyncMode applicationRuleSyncMode,
     @Default(true) bool showTrayTitle,
     @Default(true) bool monochromeTrayIcon,
     @Default(true) bool checkCertificate,
@@ -301,6 +327,7 @@ abstract class AccessControlProps with _$AccessControlProps {
     @Default(AccessControlMode.rejectSelected) AccessControlMode mode,
     @Default([]) List<String> acceptList,
     @Default([]) List<String> rejectList,
+    @JsonKey(includeIfNull: false) Map<String, bool>? desktopRules,
     @Default(AccessSortType.none) AccessSortType sort,
     @Default(true) bool isFilterSystemApp,
     @Default(true) bool isFilterNonInternetApp,
@@ -311,16 +338,22 @@ abstract class AccessControlProps with _$AccessControlProps {
 }
 
 extension AccessControlPropsExt on AccessControlProps {
-  bool get hasPackages => acceptList.isNotEmpty || rejectList.isNotEmpty;
+  bool get hasPackages =>
+      acceptList.isNotEmpty ||
+      rejectList.isNotEmpty ||
+      (desktopRules?.isNotEmpty ?? false);
 
   AccessControlProps get forRouting => enable
       ? AccessControlProps(
           enable: true,
           mode: mode,
-          acceptList: mode == AccessControlMode.acceptSelected
+          desktopRules: desktopRules,
+          acceptList:
+              desktopRules == null && mode == AccessControlMode.acceptSelected
               ? acceptList
               : const [],
-          rejectList: mode == AccessControlMode.rejectSelected
+          rejectList:
+              desktopRules == null && mode == AccessControlMode.rejectSelected
               ? rejectList
               : const [],
         )
@@ -403,6 +436,8 @@ abstract class NetworkProps with _$NetworkProps {
   const factory NetworkProps({
     @Default(true) bool systemProxy,
     @Default(defaultBypassDomain) List<String> bypassDomain,
+    @Default(false) bool pacMode,
+    @Default(defaultPacScript) String pacScript,
     @Default(true) bool bypassPrivateRoute,
     @Default(true) bool autoSetSystemDns,
     @Default(false) bool appendSystemDns,
@@ -518,9 +553,55 @@ abstract class ThemeProps with _$ThemeProps {
 }
 
 @freezed
+abstract class ApplicationProxyTarget with _$ApplicationProxyTarget {
+  const factory ApplicationProxyTarget({
+    required int profileId,
+    required String group,
+    @Default('') String keyword,
+  }) = _ApplicationProxyTarget;
+
+  factory ApplicationProxyTarget.fromJson(Map<String, Object?> json) =>
+      _$ApplicationProxyTargetFromJson(json);
+}
+
+@freezed
+abstract class ProfileRouting with _$ProfileRouting {
+  const factory ProfileRouting({
+    List<int>? enabledProfileIds,
+    @Default({}) Map<String, List<ApplicationProxyTarget>> applicationRoutes,
+    @Default({}) Set<String> automaticApplicationRoutes,
+  }) = _ProfileRouting;
+
+  factory ProfileRouting.fromJson(Map<String, Object?> json) =>
+      _$ProfileRoutingFromJson(json);
+}
+
+String profileOutboundPrefix(int id) => 'flclash-$id-';
+
+String scopedProfileOutbound(int id, String name) => switch (name) {
+  'DIRECT' || 'REJECT' || 'REJECT-DROP' || 'PASS' || 'COMPATIBLE' => name,
+  _ => '${profileOutboundPrefix(id)}$name',
+};
+
+final _profileOutboundName = RegExp(r'^flclash-(\d+)-');
+
+int? profileIdOfOutbound(String name) {
+  final match = _profileOutboundName.firstMatch(name);
+  return match == null ? null : int.tryParse(match.group(1)!);
+}
+
+String profileOutboundLabel(String name, Map<int, String> labels) {
+  final match = _profileOutboundName.firstMatch(name);
+  if (match == null) return name;
+  final profile = labels[int.tryParse(match.group(1)!)];
+  return profile == null ? name : '$profile / ${name.substring(match.end)}';
+}
+
+@freezed
 abstract class Config with _$Config {
   const factory Config({
     int? currentProfileId,
+    @Default(ProfileRouting()) ProfileRouting profileRouting,
     @Default([]) List<HotKeyAction> hotKeyActions,
     @JsonKey(fromJson: AppSettingProps.safeFromJson)
     @Default(defaultAppSettingProps)

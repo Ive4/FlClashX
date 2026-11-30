@@ -78,6 +78,17 @@ enum AppTextStyle {
       base == null ? null : _apply(base, emphasized: emphasized);
 }
 
+/// Applies the detail sheet's smaller text to its list rows and captions.
+class CompactDetailText extends InheritedWidget {
+  const CompactDetailText({super.key, required super.child});
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<CompactDetailText>() != null;
+
+  @override
+  bool updateShouldNotify(CompactDetailText oldWidget) => false;
+}
+
 extension AppTypographyThemeExt on ThemeData {
   ThemeData get withAppTypography => copyWith(
     textTheme: _onAppScale(textTheme),

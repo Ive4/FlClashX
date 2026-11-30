@@ -4,6 +4,7 @@
 #include "include/window/window_plugin.h"
 #include "window_drag.h"
 #include "window_geometry.h"
+#include "window_screens.h"
 #include "window_style.h"
 
 G_BEGIN_DECLS
@@ -21,6 +22,7 @@ struct _WindowPlugin {
   gulong window_signal_ids[8];
   guint window_signal_count;
   WindowGeometryState geometry;
+  WindowScreensState screens;
   WindowStyle style;
   WindowDragState drag;
 };

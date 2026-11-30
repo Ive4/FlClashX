@@ -1,20 +1,16 @@
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/models/connection_filter.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/config.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
+import 'package:fl_clash/views/dns_queries.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-String _ruleText(TrackerInfo trackerInfo) {
-  final rule = trackerInfo.rule;
-  final rulePayload = trackerInfo.rulePayload;
-  if (rulePayload.isNotEmpty) {
-    return '$rule($rulePayload)';
-  }
-  return rule;
-}
+part 'tracker_timeline.dart';
 
 String _endpointText(String ip, String port) {
   if (ip.isEmpty) {
@@ -26,26 +22,46 @@ String _endpointText(String ip, String port) {
   return ip;
 }
 
+PackageIcon? desktopTrackerIcon(TrackerInfo trackerInfo, double size) {
+  final path = trackerInfo.metadata.processPath;
+  if (path.isEmpty || !system.isDesktop) return null;
+  return PackageIcon(packageName: path, size: size, desktop: true);
+}
+
+String connectionStatusLabel(BuildContext context, ConnectionStatus status) {
+  final labels = context.appLocalizations;
+  return switch (status) {
+    ConnectionStatus.all => labels.connectionsAll,
+    ConnectionStatus.active => labels.connectionsActive,
+    ConnectionStatus.closed => labels.connectionClosed,
+    ConnectionStatus.failed => labels.connectionsFailed,
+  };
+}
+
 void showTrackerInfoDetail(
   BuildContext context,
   TrackerInfo trackerInfo,
   String title,
 ) {
+  final container = ProviderScope.containerOf(context, listen: false);
   showInSheet<void>(
     context,
-    builder: (_) {
-      return CommonScaffold(
-        body: TrackerInfoDetailView(trackerInfo: trackerInfo),
+    builder: (_) => UncontrolledProviderScope(
+      container: container,
+      child: CommonScaffold(
+        body: _TrackerDetail(trackerInfo: trackerInfo),
         title: title,
-      );
-    },
+      ),
+    ),
   );
 }
 
 class TrackerInfoItem extends ConsumerWidget {
   final TrackerInfo trackerInfo;
   final bool isLive;
+  final bool compactTime;
   final Function(String)? onClickKeyword;
+  final ValueChanged<String>? onExitSelected;
   final Widget? action;
   final String detailTitle;
 
@@ -53,7 +69,9 @@ class TrackerInfoItem extends ConsumerWidget {
     super.key,
     required this.trackerInfo,
     this.isLive = false,
+    this.compactTime = false,
     this.onClickKeyword,
+    this.onExitSelected,
     this.action,
     required this.detailTitle,
   });
@@ -73,6 +91,7 @@ class TrackerInfoItem extends ConsumerWidget {
         trackerInfo: trackerInfo,
         showIcon: showIcon,
         onClickKeyword: onClickKeyword,
+        onExitSelected: onExitSelected,
       ),
     );
   }
@@ -85,9 +104,24 @@ class TrackerInfoItem extends ConsumerWidget {
           .copyWith(color: context.colorScheme.onSurfaceVariant),
     );
     if (!isLive) {
+      final status = trackerInfo.connectionStatus;
       return RecordHeader(
         trailing: action,
-        children: [RecordTimestamp(trackerInfo.start.showFull), network],
+        children: [
+          RecordTimestamp(
+            compactTime
+                ? trackerInfo.start.showTime.trim()
+                : trackerInfo.start.showFull,
+          ),
+          network,
+          if (status != ConnectionStatus.active)
+            RecordLabel(
+              label: connectionStatusLabel(context, status),
+              tone: status == ConnectionStatus.failed
+                  ? RecordTone.error
+                  : RecordTone.neutral,
+            ),
+        ],
       );
     }
     final color = context.colorScheme.onSurfaceVariant;
@@ -129,11 +163,13 @@ class _TrackerInfoBody extends StatelessWidget {
   final TrackerInfo trackerInfo;
   final bool showIcon;
   final Function(String)? onClickKeyword;
+  final ValueChanged<String>? onExitSelected;
 
   const _TrackerInfoBody({
     required this.trackerInfo,
     required this.showIcon,
     this.onClickKeyword,
+    this.onExitSelected,
   });
 
   Widget _buildTitle(RecordTextStyles styles) {
@@ -154,7 +190,12 @@ class _TrackerInfoBody extends StatelessWidget {
       ),
     );
     final process = metadata.process;
-    if (!showIcon || process.isEmpty) {
+    final icon =
+        desktopTrackerIcon(trackerInfo, 24) ??
+        (showIcon && process.isNotEmpty
+            ? PackageIcon(packageName: process, size: 24)
+            : null);
+    if (icon == null) {
       return title;
     }
     return Row(
@@ -162,7 +203,7 @@ class _TrackerInfoBody extends StatelessWidget {
       children: [
         GestureDetector(
           onTap: () => onClickKeyword?.call(process),
-          child: PackageIcon(packageName: process, size: 24),
+          child: icon,
         ),
         Flexible(child: title),
       ],
@@ -174,7 +215,7 @@ class _TrackerInfoBody extends StatelessWidget {
     final colorScheme = context.colorScheme;
     final styles = RecordTextStyles.of(context);
     final metadata = trackerInfo.metadata;
-    final rule = _ruleText(trackerInfo);
+    final rule = connectionRuleText(trackerInfo);
     final source = [
       trackerInfo.progressText,
       _endpointText(metadata.sourceIP, metadata.sourcePort),
@@ -201,7 +242,8 @@ class _TrackerInfoBody extends StatelessWidget {
                       label: chain,
                       color: context.raisedSurfaceLevel.colorOf(colorScheme),
                       foregroundColor: colorScheme.onSurfaceVariant,
-                      onPressed: () => onClickKeyword?.call(chain),
+                      onPressed: () =>
+                          (onExitSelected ?? onClickKeyword)?.call(chain),
                     ),
                   ),
                 ],
@@ -216,8 +258,13 @@ class _TrackerInfoBody extends StatelessWidget {
 
 class TrackerInfoDetailView extends StatelessWidget {
   final TrackerInfo trackerInfo;
+  final List<DnsQuery> dnsQueries;
 
-  const TrackerInfoDetailView({super.key, required this.trackerInfo});
+  const TrackerInfoDetailView({
+    super.key,
+    required this.trackerInfo,
+    this.dnsQueries = const [],
+  });
 
   Widget _buildChains(BuildContext context) {
     return DetailRow(
@@ -253,55 +300,74 @@ class TrackerInfoDetailView extends StatelessWidget {
   Widget build(BuildContext context) {
     final appLocalizations = context.appLocalizations;
     final metadata = trackerInfo.metadata;
-    return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 16).copyWith(
-        bottom: 20 + context.bottomInset,
-        top: context.sectionsTopPadding,
-      ),
-      children: [
-        generateSection(
-          title: appLocalizations.basicInfo,
-          items: _buildRows([
-            (appLocalizations.creationTime, trackerInfo.start.showFull),
-            (appLocalizations.networkType, metadata.network),
-            (appLocalizations.process, trackerInfo.progressText),
-            (appLocalizations.rule, _ruleText(trackerInfo)),
-            (appLocalizations.upload, trackerInfo.upload.traffic.show),
-            (appLocalizations.download, trackerInfo.download.traffic.show),
-          ]),
+    return CompactDetailText(
+      child: ListView(
+        padding: const EdgeInsets.symmetric(horizontal: 16).copyWith(
+          bottom: 20 + context.bottomInset,
+          top: context.sectionsTopPadding,
         ),
-        generateSection(
-          title: appLocalizations.address,
-          items: _buildRows([
-            (appLocalizations.host, metadata.host),
-            (
-              appLocalizations.source,
-              _endpointText(metadata.sourceIP, metadata.sourcePort),
-            ),
-            (
-              appLocalizations.destination,
-              _endpointText(metadata.destinationIP, metadata.destinationPort),
-            ),
-            (
-              appLocalizations.destinationGeoIP,
-              metadata.destinationGeoIP.join(' '),
-            ),
-            (appLocalizations.destinationIPASN, metadata.destinationIPASN),
-            (appLocalizations.remoteDestination, metadata.remoteDestination),
-          ]),
-        ),
-        generateSection(
-          title: appLocalizations.proxies,
-          items: [
-            ..._buildRows([
-              (appLocalizations.specialProxy, metadata.specialProxy),
-              (appLocalizations.specialRules, metadata.specialRules),
-              (appLocalizations.dnsMode, metadata.dnsMode?.name ?? ''),
+        children: [
+          generateSection(
+            title: appLocalizations.basicInfo,
+            items: _buildRows([
+              (appLocalizations.creationTime, trackerInfo.start.showFull),
+              (
+                appLocalizations.status,
+                connectionStatusLabel(context, trackerInfo.connectionStatus),
+              ),
+              (appLocalizations.error, trackerInfo.failure?.message ?? ''),
+              (appLocalizations.networkType, metadata.network),
+              (appLocalizations.process, trackerInfo.progressText),
+              (appLocalizations.rule, connectionRuleText(trackerInfo)),
+              (appLocalizations.upload, trackerInfo.upload.traffic.show),
+              (appLocalizations.download, trackerInfo.download.traffic.show),
             ]),
-            _buildChains(context),
-          ],
-        ),
-      ],
+          ),
+          generateSection(
+            title: appLocalizations.address,
+            items: _buildRows([
+              (appLocalizations.host, metadata.host),
+              (
+                appLocalizations.source,
+                _endpointText(metadata.sourceIP, metadata.sourcePort),
+              ),
+              (
+                appLocalizations.destination,
+                _endpointText(metadata.destinationIP, metadata.destinationPort),
+              ),
+              (
+                appLocalizations.destinationGeoIP,
+                metadata.destinationGeoIP.join(' '),
+              ),
+              (appLocalizations.destinationIPASN, metadata.destinationIPASN),
+              (appLocalizations.remoteDestination, metadata.remoteDestination),
+            ]),
+          ),
+          generateSection(
+            title: appLocalizations.proxies,
+            items: [
+              ..._buildRows([
+                (appLocalizations.specialProxy, metadata.specialProxy),
+                (appLocalizations.specialRules, metadata.specialRules),
+                (appLocalizations.dnsMode, metadata.dnsMode?.name ?? ''),
+              ]),
+              _buildChains(context),
+            ],
+          ),
+          if (dnsQueries.isNotEmpty)
+            generateSection(
+              title: appLocalizations.dnsQueries,
+              items: [
+                for (final query in dnsQueries)
+                  DecorationListItem(
+                    title: Text(query.domain),
+                    subtitle: Text(query.type),
+                    onPressed: () => showDnsQueryDetail(context, query),
+                  ),
+              ],
+            ),
+        ],
+      ),
     );
   }
 }

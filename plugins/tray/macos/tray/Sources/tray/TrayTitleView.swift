@@ -51,7 +51,7 @@ final class TrayTitleView: NSView {
         let lineStep = min(lineHeight, bounds.height / CGFloat(lines.count))
         let blockHeight = lineHeight + lineStep * CGFloat(lines.count - 1)
         let scale = window?.backingScaleFactor ?? 2
-        var y = (bounds.height - blockHeight) / 2
+        var y = (bounds.height - blockHeight) / 2 + 1
         for line in lines {
             let x = bounds.width - line.size().width
             line.draw(at: NSPoint(x: x, y: (y * scale).rounded() / scale))

@@ -58,6 +58,9 @@ Future<List<Group>> buildGroups(ComputeGroupsState state) async {
   for (final groupName in all) {
     final raw = proxies[groupName];
     if (raw is! Map) continue;
+    if (groupName.startsWith('flclash-app-') && raw['sources'] is List) {
+      continue;
+    }
     if (!GroupTypeExtension.valueList.contains(raw['type'])) continue;
     final memberNames = raw['all'];
     final group = Map<String, dynamic>.from(raw);
@@ -110,6 +113,70 @@ String? lastMatchTarget(List<String> rules) {
   return null;
 }
 
+Set<String> outboundNamesOf(Map<dynamic, dynamic> config) => {
+  for (final key in const ['proxies', 'proxy-groups'])
+    if (config[key] case final List<dynamic> items)
+      for (final item in items)
+        if (item case {'name': final String name}) name,
+};
+
+List<String> _resolveAddedRules(
+  List<Rule> addedRules,
+  List<String> rules,
+  Map<dynamic, dynamic> rawConfig,
+  MakeRealProfileState data,
+) {
+  if (addedRules.isEmpty) {
+    return const [];
+  }
+  final fallback = data.defaultExitTarget ?? lastMatchTarget(rules);
+  final matchTarget = data.matchTarget?.trim();
+  final legacyTarget = matchTarget?.isNotEmpty == true ? matchTarget : fallback;
+  final outbounds = addedRules.any((rule) => rule.customExit)
+      ? data.outboundNames ?? outboundNamesOf(rawConfig)
+      : const <String>{};
+
+  String resolveNamedExit(String name) {
+    final target = data.exitTargets[name];
+    if (target != null &&
+        (RuleTarget.ruleTargets.contains(target) ||
+            outbounds.contains(target))) {
+      return target;
+    }
+    if (outbounds.contains(name)) {
+      return name;
+    }
+    return fallback ?? RuleTarget.DIRECT.value;
+  }
+
+  return [
+    for (final rule in addedRules)
+      (switch (rule.ruleTarget) {
+        final String target when rule.customExit => rule.copyWith(
+          ruleTarget: resolveNamedExit(target),
+        ),
+        final String target
+            when legacyTarget != null && target.toUpperCase() == 'MATCH' =>
+          rule.copyWith(ruleTarget: legacyTarget),
+        _ => rule,
+      }).rawValue,
+  ];
+}
+
+Map<String, dynamic> inboundConfigOf(
+  PatchClashConfig config, {
+  required List<String> authentication,
+}) => {
+  'mixed-port': config.mixedPort,
+  'port': config.port,
+  'socks-port': config.socksPort,
+  'redir-port': config.redirPort,
+  'tproxy-port': config.tproxyPort,
+  'allow-lan': config.allowLan,
+  'authentication': authentication,
+  'skip-auth-prefixes': const <String>[],
+};
+
 Future<RealProfile> makeRealProfileTask(MakeRealProfileState data) async {
   return compute<MakeRealProfileState, RealProfile>(_makeRealProfileTask, data);
 }
@@ -118,6 +185,7 @@ Future<RealProfile> _makeRealProfileTask(MakeRealProfileState data) async {
   final rawConfig = Map.from(data.rawConfig);
   final realPatchConfig = data.realPatchConfig.withApplicationProxy(
     data.accessControlProps.enable,
+    discoverApplications: Platform.isWindows || Platform.isMacOS,
   );
   final profilesPath = data.profilesPath;
   final profileId = data.profileId;
@@ -193,23 +261,14 @@ Future<RealProfile> _makeRealProfileTask(MakeRealProfileState data) async {
   rawConfig['external-ui-url'] = '';
   rawConfig.addAll(realPatchConfig.generalOverrideJson);
   rawConfig['log-level'] = realPatchConfig.logLevel.name;
-  rawConfig['port'] = 0;
-  rawConfig['socks-port'] = 0;
   rawConfig['keep-alive-interval'] = realPatchConfig.keepAliveInterval;
   rawConfig['keep-alive-idle'] = realPatchConfig.keepAliveIdle;
   rawConfig['disable-keep-alive'] = realPatchConfig.disableKeepAlive;
   rawConfig['routing-mark'] = realPatchConfig.routingMark;
-  rawConfig['mixed-port'] = realPatchConfig.mixedPort;
-  rawConfig['port'] = realPatchConfig.port;
-  rawConfig['socks-port'] = realPatchConfig.socksPort;
-  rawConfig['redir-port'] = realPatchConfig.redirPort;
-  rawConfig['tproxy-port'] = realPatchConfig.tproxyPort;
+  rawConfig.addAll(
+    inboundConfigOf(realPatchConfig, authentication: data.authentication),
+  );
   rawConfig['find-process-mode'] = realPatchConfig.findProcessMode.name;
-  rawConfig['allow-lan'] = realPatchConfig.allowLan;
-  // The app owns local inbound authentication; a profile-provided
-  // skip-auth-prefixes could silently exempt loopback and defeat it.
-  rawConfig['authentication'] = data.authentication;
-  rawConfig['skip-auth-prefixes'] = [];
   rawConfig['mode'] = realPatchConfig.mode.name;
   // auto-route is always on, so without auto-detect-interface the core sends
   // its own outbound back into the TUN unless interface-name binds it, and
@@ -228,6 +287,11 @@ Future<RealProfile> _makeRealProfileTask(MakeRealProfileState data) async {
       if (tun['route-exclude-address'] case final List routes) ...routes,
       ...privateRouteAddress,
     ];
+  }
+  if (data.defaultTunDnsMode case final mode?
+      when !data.safeMode &&
+          (tun['dns-mode'] == null || tun['dns-mode'] == '')) {
+    tun['dns-mode'] = mode;
   }
   rawConfig['tun'] = tun;
   rawConfig['geo-auto-update'] = realPatchConfig.geoAutoUpdate;
@@ -294,10 +358,7 @@ Future<RealProfile> _makeRealProfileTask(MakeRealProfileState data) async {
   }
   rawDns = mergeDnsOverride(
     rawDns,
-    overrides.dns.overrideJson(
-      overrides.dnsOverrideKeys,
-      keepEmpty: data.keepEmptyDnsOverrides,
-    ),
+    overrides.dns.overrideJson(overrides.dnsOverrideKeys),
   );
   rawConfig['dns'] = rawDns;
   final ntpOverride = overrides.ntp.overrideJson(overrides.ntpOverrideKeys);
@@ -331,47 +392,19 @@ Future<RealProfile> _makeRealProfileTask(MakeRealProfileState data) async {
       };
     }
   }
-  String runtimeRule(Rule rule) => rule.rawValue;
   List<String> rules = [];
   if (data.rules.isEmpty) {
     if (rawConfig['rules'] != null) {
       rules = List<String>.from(rawConfig['rules']);
     }
-    if (addedRules.isNotEmpty) {
-      final hasMatchPlaceholder = addedRules.any(
-        (item) => item.ruleTarget?.toUpperCase() == 'MATCH',
-      );
-      String? replacementTarget = data.matchTarget?.trim();
-      if (replacementTarget?.isEmpty == true) {
-        replacementTarget = null;
-      }
-
-      if (hasMatchPlaceholder && replacementTarget == null) {
-        replacementTarget = lastMatchTarget(rules);
-      }
-      final List<String> finalAddedRules;
-
-      if (replacementTarget?.isNotEmpty == true) {
-        finalAddedRules = [];
-        for (int i = 0; i < addedRules.length; i++) {
-          final parsed = addedRules[i];
-          if (parsed.ruleTarget?.toUpperCase() == 'MATCH') {
-            finalAddedRules.add(
-              runtimeRule(parsed.copyWith(ruleTarget: replacementTarget)),
-            );
-          } else {
-            finalAddedRules.add(runtimeRule(addedRules[i]));
-          }
-        }
-      } else {
-        finalAddedRules = addedRules.map(runtimeRule).toList();
-      }
-      rules = [...finalAddedRules, ...rules];
-    }
+    rules = [
+      ..._resolveAddedRules(addedRules, rules, rawConfig, data),
+      ...rules,
+    ];
   } else {
     rules = data.rules
         .where((rule) => !rule.applicationProxyRule)
-        .map(runtimeRule)
+        .map((rule) => rule.rawValue)
         .toList();
   }
   if (data.accessControlProps.enable) {
@@ -632,6 +665,25 @@ Future<MigrationData> migrateLegacyConfig({
   configMap['currentProfileId'] = currentProfileId != null
       ? idMap[currentProfileId]
       : null;
+  if (configMap['profileRouting'] case final Map routing) {
+    if (routing['enabledProfileIds'] case final List enabled) {
+      routing['enabledProfileIds'] = [
+        for (final id in enabled)
+          if (idMap[id] case final int mapped) mapped,
+      ];
+    }
+    if (routing['applicationRoutes'] case final Map routes) {
+      routing['applicationRoutes'] = {
+        for (final entry in routes.entries)
+          if (entry.value case final List targets)
+            entry.key: [
+              for (final target in targets.whereType<Map>())
+                if (idMap[target['profileId']] case final int mapped)
+                  {...target, 'profileId': mapped},
+            ],
+      };
+    }
+  }
   return MigrationData(
     configMap: configMap,
     profiles: profiles,

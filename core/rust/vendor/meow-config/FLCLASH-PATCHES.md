@@ -14,3 +14,7 @@ proxy while retaining the upstream hostname as default SNI. Explicit `?proxy=` a
 their existing interpretation. Unsupported fragment parameters fail instead of changing routing intent. Raw DNS
 strings remain unchanged. `prefer-h3` is also retained as a typed comparison input so toggling it alone rebuilds
 clients; FlClash's existing scoped preferred-DoH installation remains the transport policy owner.
+
+FlClash's fused profiles use the provider `override.additional-prefix` field to namespace loaded nodes. The provider
+applies it after its own payload filters. Group member filters strip their `source-name-prefix` when matching so
+filters anchored to a node's original name keep the same meaning across provider refreshes.

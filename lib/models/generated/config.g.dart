@@ -18,6 +18,13 @@ _AppSettingProps _$AppSettingPropsFromJson(
   Map<String, dynamic> json,
 ) => _AppSettingProps(
   locale: json['locale'] as String?,
+  coreEngine:
+      $enumDecodeNullable(
+        _$CoreEngineEnumMap,
+        json['coreEngine'],
+        unknownValue: CoreEngine.go,
+      ) ??
+      CoreEngine.go,
   dashboardWidgets: json['dashboardWidgets'] == null
       ? defaultDashboardWidgets
       : dashboardWidgetsFromJson(json['dashboardWidgets'] as List?),
@@ -39,6 +46,9 @@ _AppSettingProps _$AppSettingPropsFromJson(
       TabAnimation.fade,
   floatingNavigationBar: json['floatingNavigationBar'] as bool? ?? true,
   autoCheckUpdate: json['autoCheckUpdate'] as bool? ?? true,
+  updateChannel:
+      $enumDecodeNullable(_$UpdateChannelEnumMap, json['updateChannel']) ??
+      UpdateChannel.stable,
   sidebarExpanded:
       _readSidebarExpanded(json, 'sidebarExpanded') as bool? ?? true,
   acceptedDisclaimerVersion:
@@ -51,6 +61,13 @@ _AppSettingProps _$AppSettingPropsFromJson(
   restoreStrategy:
       $enumDecodeNullable(_$RestoreStrategyEnumMap, json['restoreStrategy']) ??
       RestoreStrategy.compatible,
+  applicationRuleSyncMode:
+      $enumDecodeNullable(
+        _$ApplicationRuleSyncModeEnumMap,
+        json['applicationRuleSyncMode'],
+        unknownValue: ApplicationRuleSyncMode.merge,
+      ) ??
+      ApplicationRuleSyncMode.merge,
   showTrayTitle: json['showTrayTitle'] as bool? ?? true,
   monochromeTrayIcon: json['monochromeTrayIcon'] as bool? ?? true,
   checkCertificate: json['checkCertificate'] as bool? ?? true,
@@ -97,6 +114,7 @@ _AppSettingProps _$AppSettingPropsFromJson(
 Map<String, dynamic> _$AppSettingPropsToJson(_AppSettingProps instance) =>
     <String, dynamic>{
       'locale': instance.locale,
+      'coreEngine': _$CoreEngineEnumMap[instance.coreEngine]!,
       'dashboardWidgets': instance.dashboardWidgets
           .map((e) => _$DashboardWidgetEnumMap[e]!)
           .toList(),
@@ -111,6 +129,7 @@ Map<String, dynamic> _$AppSettingPropsToJson(_AppSettingProps instance) =>
       'tabAnimation': _$TabAnimationEnumMap[instance.tabAnimation]!,
       'floatingNavigationBar': instance.floatingNavigationBar,
       'autoCheckUpdate': instance.autoCheckUpdate,
+      'updateChannel': _$UpdateChannelEnumMap[instance.updateChannel]!,
       'sidebarExpanded': instance.sidebarExpanded,
       'acceptedDisclaimerVersion': instance.acceptedDisclaimerVersion,
       'minimizeOnExit': instance.minimizeOnExit,
@@ -118,6 +137,8 @@ Map<String, dynamic> _$AppSettingPropsToJson(_AppSettingProps instance) =>
       'hidden': instance.hidden,
       'developerMode': instance.developerMode,
       'restoreStrategy': _$RestoreStrategyEnumMap[instance.restoreStrategy]!,
+      'applicationRuleSyncMode':
+          _$ApplicationRuleSyncModeEnumMap[instance.applicationRuleSyncMode]!,
       'showTrayTitle': instance.showTrayTitle,
       'monochromeTrayIcon': instance.monochromeTrayIcon,
       'checkCertificate': instance.checkCertificate,
@@ -132,14 +153,27 @@ Map<String, dynamic> _$AppSettingPropsToJson(_AppSettingProps instance) =>
       'requestFeed': _$RequestFeedEnumMap[instance.requestFeed]!,
     };
 
+const _$CoreEngineEnumMap = {CoreEngine.go: 'go', CoreEngine.rust: 'rust'};
+
 const _$TabAnimationEnumMap = {
   TabAnimation.slide: 'slide',
   TabAnimation.fade: 'fade',
 };
 
+const _$UpdateChannelEnumMap = {
+  UpdateChannel.stable: 'stable',
+  UpdateChannel.prerelease: 'prerelease',
+};
+
 const _$RestoreStrategyEnumMap = {
   RestoreStrategy.compatible: 'compatible',
   RestoreStrategy.override: 'override',
+};
+
+const _$ApplicationRuleSyncModeEnumMap = {
+  ApplicationRuleSyncMode.merge: 'merge',
+  ApplicationRuleSyncMode.localOnly: 'localOnly',
+  ApplicationRuleSyncMode.remoteOnly: 'remoteOnly',
 };
 
 const _$EditorFontSizeEnumMap = {
@@ -183,6 +217,9 @@ _AccessControlProps _$AccessControlPropsFromJson(Map<String, dynamic> json) =>
               ?.map((e) => e as String)
               .toList() ??
           const [],
+      desktopRules: (json['desktopRules'] as Map<String, dynamic>?)?.map(
+        (k, e) => MapEntry(k, e as bool),
+      ),
       sort:
           $enumDecodeNullable(_$AccessSortTypeEnumMap, json['sort']) ??
           AccessSortType.none,
@@ -196,6 +233,7 @@ Map<String, dynamic> _$AccessControlPropsToJson(_AccessControlProps instance) =>
       'mode': _$AccessControlModeEnumMap[instance.mode]!,
       'acceptList': instance.acceptList,
       'rejectList': instance.rejectList,
+      'desktopRules': ?instance.desktopRules,
       'sort': _$AccessSortTypeEnumMap[instance.sort]!,
       'isFilterSystemApp': instance.isFilterSystemApp,
       'isFilterNonInternetApp': instance.isFilterNonInternetApp,
@@ -274,6 +312,8 @@ _NetworkProps _$NetworkPropsFromJson(Map<String, dynamic> json) =>
               ?.map((e) => e as String)
               .toList() ??
           defaultBypassDomain,
+      pacMode: json['pacMode'] as bool? ?? false,
+      pacScript: json['pacScript'] as String? ?? defaultPacScript,
       bypassPrivateRoute: json['bypassPrivateRoute'] as bool? ?? true,
       autoSetSystemDns: json['autoSetSystemDns'] as bool? ?? true,
       appendSystemDns: json['appendSystemDns'] as bool? ?? false,
@@ -288,6 +328,8 @@ Map<String, dynamic> _$NetworkPropsToJson(_NetworkProps instance) =>
     <String, dynamic>{
       'systemProxy': instance.systemProxy,
       'bypassDomain': instance.bypassDomain,
+      'pacMode': instance.pacMode,
+      'pacScript': instance.pacScript,
       'bypassPrivateRoute': instance.bypassPrivateRoute,
       'autoSetSystemDns': instance.autoSetSystemDns,
       'appendSystemDns': instance.appendSystemDns,
@@ -420,8 +462,61 @@ const _$LiquidGlassModeEnumMap = {
   LiquidGlassMode.ultra: 'ultra',
 };
 
+_ApplicationProxyTarget _$ApplicationProxyTargetFromJson(
+  Map<String, dynamic> json,
+) => _ApplicationProxyTarget(
+  profileId: (json['profileId'] as num).toInt(),
+  group: json['group'] as String,
+  keyword: json['keyword'] as String? ?? '',
+);
+
+Map<String, dynamic> _$ApplicationProxyTargetToJson(
+  _ApplicationProxyTarget instance,
+) => <String, dynamic>{
+  'profileId': instance.profileId,
+  'group': instance.group,
+  'keyword': instance.keyword,
+};
+
+_ProfileRouting _$ProfileRoutingFromJson(Map<String, dynamic> json) =>
+    _ProfileRouting(
+      enabledProfileIds: (json['enabledProfileIds'] as List<dynamic>?)
+          ?.map((e) => (e as num).toInt())
+          .toList(),
+      applicationRoutes:
+          (json['applicationRoutes'] as Map<String, dynamic>?)?.map(
+            (k, e) => MapEntry(
+              k,
+              (e as List<dynamic>)
+                  .map(
+                    (e) => ApplicationProxyTarget.fromJson(
+                      e as Map<String, dynamic>,
+                    ),
+                  )
+                  .toList(),
+            ),
+          ) ??
+          const {},
+      automaticApplicationRoutes:
+          (json['automaticApplicationRoutes'] as List<dynamic>?)
+              ?.map((e) => e as String)
+              .toSet() ??
+          const {},
+    );
+
+Map<String, dynamic> _$ProfileRoutingToJson(
+  _ProfileRouting instance,
+) => <String, dynamic>{
+  'enabledProfileIds': instance.enabledProfileIds,
+  'applicationRoutes': instance.applicationRoutes,
+  'automaticApplicationRoutes': instance.automaticApplicationRoutes.toList(),
+};
+
 _Config _$ConfigFromJson(Map<String, dynamic> json) => _Config(
   currentProfileId: (json['currentProfileId'] as num?)?.toInt(),
+  profileRouting: json['profileRouting'] == null
+      ? const ProfileRouting()
+      : ProfileRouting.fromJson(json['profileRouting'] as Map<String, dynamic>),
   hotKeyActions:
       (json['hotKeyActions'] as List<dynamic>?)
           ?.map((e) => HotKeyAction.fromJson(e as Map<String, dynamic>))
@@ -466,6 +561,7 @@ _Config _$ConfigFromJson(Map<String, dynamic> json) => _Config(
 
 Map<String, dynamic> _$ConfigToJson(_Config instance) => <String, dynamic>{
   'currentProfileId': instance.currentProfileId,
+  'profileRouting': instance.profileRouting,
   'hotKeyActions': instance.hotKeyActions,
   'appSettingProps': instance.appSettingProps,
   'davProps': instance.davProps,

@@ -6,6 +6,7 @@ import 'ohos/core.dart';
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/core/core.dart';
+import 'package:fl_clash/core/engine.dart';
 import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/core/spill.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -53,6 +54,30 @@ class CoreController {
   Future<CoreLifecycleResult> stop() => _interface.stop();
 
   Future<CoreLifecycleResult> close() => _interface.close();
+
+  Future<bool> isEngineAvailable(CoreEngine engine) async =>
+      switch (_interface) {
+        final CoreService service => service.isEngineAvailable(engine),
+        final CoreLib core => core.isEngineAvailable(engine),
+        final OhosCore core => core.isEngineAvailable(engine),
+        _ => false,
+      };
+
+  String? get desktopExecutablePath => switch (_interface) {
+    final CoreService service => appPath.coreExecutable(service.engine),
+    _ => null,
+  };
+
+  Future<void> selectEngine(CoreEngine engine) async {
+    switch (_interface) {
+      case final CoreService service:
+        service.engine = engine;
+      case final CoreLib core:
+        await core.selectEngine(engine);
+      case final OhosCore core:
+        await core.selectEngine(engine);
+    }
+  }
 
   static Future<void> ensureHomeDir() async {
     final homePath = await appPath.homeDirPath;
@@ -208,6 +233,8 @@ class CoreController {
     );
   }
 
+  Future<ProxiesData> getProxiesForPreview() => _interface.getProxies();
+
   Future<ChangeProxyResult> changeProxy(ChangeProxyParams changeProxyParams) {
     return _interface.changeProxy(changeProxyParams);
   }
@@ -225,20 +252,35 @@ class CoreController {
   }) async {
     final connections = await _interface.getConnections();
     if (rememberApplications) {
-      unawaited(
-        applicationHistory
-            .record(
-              applicationConnectionsOf(connections),
-              system.isWindows,
-              DateTime.now(),
-              preservePaths: system.isWindows || system.isMacOS,
-            )
-            .catchError((Object error) {
-              commonPrint.log('application history: $error');
-            }),
-      );
+      _recordApplications(applicationConnectionsOf(connections));
     }
     return connections;
+  }
+
+  Future<R> getConnectionsWith<R extends Object>(
+    R Function(List<TrackerInfo>) present,
+  ) async {
+    final (:result, :applications) = await _interface.getConnectionsWith(
+      _withApplicationConnections(present),
+    );
+    _recordApplications(applications);
+    return result;
+  }
+
+  void _recordApplications(List<ApplicationConnection> applications) {
+    unawaited(
+      applicationHistory
+          .record(
+            applications,
+            system.isWindows,
+            system.isWindows || system.isMacOS ? null : DateTime.now(),
+            preservePaths: system.isWindows || system.isMacOS,
+            persist: !system.isWindows && !system.isMacOS,
+          )
+          .catchError((Object error) {
+            commonPrint.log('application history: $error');
+          }),
+    );
   }
 
   Future<int> getConnectionCount() async {
@@ -391,3 +433,13 @@ class CoreController {
 }
 
 final coreController = CoreController();
+
+({R result, List<ApplicationConnection> applications}) Function(
+  List<TrackerInfo>,
+)
+_withApplicationConnections<R>(R Function(List<TrackerInfo>) present) {
+  return (connections) => (
+    applications: applicationConnectionsOf(connections),
+    result: present(connections),
+  );
+}

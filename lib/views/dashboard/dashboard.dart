@@ -63,7 +63,7 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
       title: editing
           ? appLocalizations.editDashboard
           : appLocalizations.dashboard,
-      actions: [if (!editing && coreLib == null) const CoreStatusButton()],
+      actions: [if (!editing) CoreStatusButton(separateCore: coreLib == null)],
       confirmationAction: editing
           ? IconButtonData(
               glyph: AppGlyphs.check,
@@ -80,28 +80,30 @@ class _DashboardViewState extends ConsumerState<DashboardView> {
           ),
       ],
       // The providers learn a resize a frame late, too late for the cards.
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final room = constraints.biggest / scale;
-          final layout = DashboardDensity.of(room);
-          return DashboardDensityScope(
-            density: layout,
-            scale: scale,
-            child: layout.isDesktop
-                ? _DesktopDashboard(
-                    platform: platform,
-                    columns: dashboardColumnsOf(room.width),
-                    gap: gap,
-                  )
-                : _MobileDashboard(
-                    platform: platform,
-                    gap: gap,
-                    editing: editing,
-                    cardKeyOf: _cardKeyOf,
-                    onDone: () => _setEditing(false),
-                  ),
-          );
-        },
+      body: _DashboardSnapshot(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final room = constraints.biggest / scale;
+            final layout = DashboardDensity.of(room);
+            return DashboardDensityScope(
+              density: layout,
+              scale: scale,
+              child: layout.isDesktop
+                  ? _DesktopDashboard(
+                      platform: platform,
+                      columns: dashboardColumnsOf(room.width),
+                      gap: gap,
+                    )
+                  : _MobileDashboard(
+                      platform: platform,
+                      gap: gap,
+                      editing: editing,
+                      cardKeyOf: _cardKeyOf,
+                      onDone: () => _setEditing(false),
+                    ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -186,10 +188,7 @@ class _DesktopDashboard extends StatelessWidget {
                 ),
                 sized(
                   topHeight,
-                  row(const [
-                    (1, SpeedCard(direction: TrafficDirection.upload)),
-                    (1, SpeedCard(direction: TrafficDirection.download)),
-                  ]),
+                  const RepaintBoundary(child: NetworkSpeedCard()),
                 ),
                 sized(
                   controlHeight,
@@ -212,11 +211,7 @@ class _DesktopDashboard extends StatelessWidget {
         final rows = [
           sized(
             topHeight,
-            row(const [
-              (2, CurrentOutboundCard()),
-              (1, SpeedCard(direction: TrafficDirection.upload)),
-              (1, SpeedCard(direction: TrafficDirection.download)),
-            ]),
+            row(const [(2, CurrentOutboundCard()), (2, NetworkSpeedCard())]),
           ),
           sized(
             controlHeight,
@@ -342,9 +337,12 @@ class _MobileDashboard extends ConsumerWidget {
                   spacing: gap,
                   children: [
                     for (final widget in widgets)
-                      RepaintBoundary(
-                        key: cardKeyOf(widget),
-                        child: widget.card,
+                      _OnScreen(
+                        key: ValueKey(widget),
+                        child: RepaintBoundary(
+                          key: cardKeyOf(widget),
+                          child: widget.card,
+                        ),
                       ),
                   ],
                 ),
@@ -354,5 +352,113 @@ class _MobileDashboard extends ConsumerWidget {
         ),
       ],
     );
+  }
+}
+
+class _DashboardSnapshot extends StatefulWidget {
+  const _DashboardSnapshot({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_DashboardSnapshot> createState() => _DashboardSnapshotState();
+}
+
+class _DashboardSnapshotState extends State<_DashboardSnapshot> {
+  final _snapshot = SnapshotController();
+  List<Animation<double>> _covers = const [];
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _detach();
+    _covers = [
+      for (final route in routesCarrying(context)) ?route.secondaryAnimation,
+      sheetCoverOf(context),
+    ];
+    for (final cover in _covers) {
+      cover.addStatusListener(_updateSnapshot);
+    }
+    _updateSnapshot(AnimationStatus.dismissed);
+  }
+
+  void _updateSnapshot(AnimationStatus _) {
+    _snapshot.allowSnapshotting = _covers.any((cover) => !cover.isDismissed);
+  }
+
+  void _detach() {
+    for (final cover in _covers) {
+      cover.removeStatusListener(_updateSnapshot);
+    }
+  }
+
+  @override
+  void dispose() {
+    _detach();
+    _snapshot.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SnapshotWidget(
+    controller: _snapshot,
+    mode: SnapshotMode.permissive,
+    autoresize: true,
+    child: widget.child,
+  );
+}
+
+class _OnScreen extends StatefulWidget {
+  const _OnScreen({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<_OnScreen> createState() => _OnScreenState();
+}
+
+class _OnScreenState extends State<_OnScreen> {
+  ScrollPosition? _position;
+  var _shown = true;
+  var _checkPending = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final position = Scrollable.maybeOf(context)?.position;
+    if (position != _position) {
+      _position?.removeListener(_checkAfterLayout);
+      _position = position?..addListener(_checkAfterLayout);
+    }
+  }
+
+  @override
+  void dispose() {
+    _position?.removeListener(_checkAfterLayout);
+    super.dispose();
+  }
+
+  void _checkAfterLayout() {
+    if (_checkPending) return;
+    _checkPending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkPending = false;
+      final box = mounted ? context.findRenderObject() : null;
+      if (box is! RenderBox || !box.hasSize || !box.attached) return;
+      final RenderObject? viewport = RenderAbstractViewport.maybeOf(box);
+      if (viewport is! RenderBox) return;
+      final bounds = MatrixUtils.transformRect(
+        box.getTransformTo(viewport),
+        Offset.zero & box.size,
+      );
+      final shown = bounds.overlaps(Offset.zero & viewport.size);
+      if (shown != _shown) setState(() => _shown = shown);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _checkAfterLayout();
+    return TickerMode(enabled: _shown, child: widget.child);
   }
 }

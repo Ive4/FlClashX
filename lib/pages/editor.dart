@@ -25,21 +25,21 @@ import 'package:code_forge/code_forge.dart'
         CodeSelectionStyle,
         FindController,
         UndoRedoController;
+import 'package:go_api/go_api.dart';
 import 'package:re_highlight/languages/javascript.dart';
 import 'package:re_highlight/languages/json.dart';
 import 'package:re_highlight/languages/yaml.dart';
 import 'package:re_highlight/styles/atom-one-dark.dart';
 import 'package:re_highlight/styles/atom-one-light.dart';
-import 'package:rust_api/rust_api.dart' show isRustLibInitialized;
 
 export 'package:code_forge/code_forge.dart' show CodeForgeDocument;
 export 'package:fl_clash/features/editor/editor.dart'
     show EditorSchema, readRelaxed;
 
-/// Whether `main` initialised `RustLib`, which a test that needs it missing
-/// cannot undo once another test in its isolate has.
+/// Whether `main` initialized the native editor backend. Tests can override
+/// this check to exercise the unavailable state.
 @visibleForTesting
-bool Function() editorNativeReady = () => isRustLibInitialized;
+bool Function() editorNativeReady = () => GoApi.isInitialized;
 
 /// Opens [path] off the UI isolate, or [ifMissing] when nothing is there.
 Future<CodeForgeDocument> openEditorFile(
@@ -425,7 +425,6 @@ class _EditorPageState extends ConsumerState<EditorPage>
                 schema: widget.schema,
                 readOnly: readOnly,
                 undoController: _undoController,
-                showsLoading: routeSettled,
                 onReady: _handleReady,
               ),
             ),
@@ -438,7 +437,7 @@ class _EditorPageState extends ConsumerState<EditorPage>
 
 /// The code editor without page chrome, so it can fill a page or one pane
 /// of it. It shows its unavailable state when `main` did not initialise
-/// `RustLib`.
+/// the native editor backend.
 class EditorView extends ConsumerStatefulWidget {
   final CodeForgeDocument? document;
   final Language language;
@@ -478,7 +477,7 @@ class EditorViewState extends ConsumerState<EditorView> {
   void initState() {
     super.initState();
     if (!editorNativeReady()) {
-      _initError = StateError('RustLib is not initialized');
+      _initError = StateError('The native editor backend is not initialized');
       return;
     }
     _show(widget.document);
@@ -501,7 +500,8 @@ class EditorViewState extends ConsumerState<EditorView> {
     }
     final controller = _controller;
     if (controller == null) {
-      _controller = _load(CodeForgeController(), document);
+      _controller = _load(CodeForgeController(), document)
+        ..setUndoController(_undoController);
       _findController = FindController(_controller!);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
@@ -604,33 +604,24 @@ class _EditorBody extends StatelessWidget {
     final controller = this.controller;
     final findController = this.findController;
     final error = this.error;
-    return Stack(
-      children: [
-        if (error != null)
-          NullStatus(
-            label: context.appLocalizations.editorUnavailable,
-            description: '$error',
-            illustration: NullStatusIllustration.error,
-          )
-        else if (controller != null && findController != null)
-          _CodeEditor(
-            controller: controller,
-            findController: findController,
-            undoController: undoController,
-            readOnly: readOnly,
-            language: language,
-            schema: schema,
-          ),
-        FadeBox(
-          child: isLoading
-              ? Container(
-                  color: context.colorScheme.surface,
-                  alignment: Alignment.center,
-                  child: const CommonCircleLoading.page(),
-                )
-              : const SizedBox.shrink(),
-        ),
-      ],
+    return NullStatusSwitcher(
+      isLoading: isLoading,
+      child: error != null
+          ? NullStatus(
+              label: context.appLocalizations.editorUnavailable,
+              description: '$error',
+              illustration: NullStatusIllustration.error,
+            )
+          : controller != null && findController != null
+          ? _CodeEditor(
+              controller: controller,
+              findController: findController,
+              undoController: undoController,
+              readOnly: readOnly,
+              language: language,
+              schema: schema,
+            )
+          : const SizedBox.shrink(),
     );
   }
 }

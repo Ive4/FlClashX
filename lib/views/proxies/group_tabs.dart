@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/models/common.dart';
+import 'package:fl_clash/models/config.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/widgets/widgets.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -15,10 +16,16 @@ const _tabPadding = 16.0;
 /// built: each chip's width comes from its label, so the strip can scroll to
 /// one it has not built.
 class GroupTabs extends StatefulWidget {
-  const GroupTabs({super.key, required this.controller, required this.groups});
+  const GroupTabs({
+    super.key,
+    required this.controller,
+    required this.groups,
+    this.profileLabels = const {},
+  });
 
   final TabController controller;
   final List<Group> groups;
+  final Map<int, String> profileLabels;
 
   @override
   State<GroupTabs> createState() => _GroupTabsState();
@@ -149,7 +156,7 @@ class _GroupTabsState extends State<GroupTabs> {
             items: [
               for (final (index, group) in widget.groups.indexed)
                 CommonPopupMenuItem(
-                  label: group.name,
+                  label: profileOutboundLabel(group.name, widget.profileLabels),
                   checked: index == widget.controller.index,
                   onPressed: () => _select(index),
                 ),
@@ -160,9 +167,8 @@ class _GroupTabsState extends State<GroupTabs> {
     );
   }
 
-  Widget _buildTabs(_TabExtents extents, bool hasMore) {
-    final groups = widget.groups;
-    final last = groups.length - 1;
+  Widget _buildTabs(_TabExtents extents, bool hasMore, List<String> names) {
+    final last = names.length - 1;
     return ListView.custom(
       controller: _scrollController,
       scrollDirection: Axis.horizontal,
@@ -179,13 +185,13 @@ class _GroupTabsState extends State<GroupTabs> {
             end: index < last ? _tabSpacing : 0,
           ),
           child: _GroupTab(
-            name: groups[index].name,
+            name: names[index],
             index: index,
             selected: _selected,
             onPressed: () => _select(index),
           ),
         ),
-        childCount: groups.length,
+        childCount: names.length,
         extent: extents.total,
       ),
     );
@@ -193,7 +199,11 @@ class _GroupTabsState extends State<GroupTabs> {
 
   @override
   Widget build(BuildContext context) {
-    final extents = _extents = _TabExtents.of(context, widget.groups, _extents);
+    final names = [
+      for (final group in widget.groups)
+        profileOutboundLabel(group.name, widget.profileLabels),
+    ];
+    final extents = _extents = _TabExtents.of(context, names, _extents);
     return SizedBox(
       height: TonalButtonSize.section.button,
       child: ValueListenableBuilder(
@@ -216,7 +226,7 @@ class _GroupTabsState extends State<GroupTabs> {
                             _buildEdgeFade(bounds, fade),
                         child: child,
                       ),
-                      child: _buildTabs(extents, hasMore),
+                      child: _buildTabs(extents, hasMore, names),
                     ),
                   ),
                 ),
@@ -258,7 +268,7 @@ class _TabExtents {
 
   static _TabExtents of(
     BuildContext context,
-    List<Group> groups,
+    List<String> names,
     _TabExtents? previous,
   ) {
     final style = AppTextStyle.subheadline.of(context, emphasized: true);
@@ -273,7 +283,6 @@ class _TabExtents {
     final adjustment = density.baseSizeAdjustment.dx;
     final minWidth = max(0.0, minimumSize.width + adjustment);
     final padding = 2 * (_tabPadding + max(0.0, adjustment));
-    final names = [for (final group in groups) group.name];
     final key = (
       _NamesKey(names),
       style,

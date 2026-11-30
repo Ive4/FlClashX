@@ -2,22 +2,29 @@
 
 ## Core Integration
 
-The active proxy Core in `core/rust/` embeds meow-rs 0.28.0. Desktop builds use its `FlClashCore` binary; Android and
-HarmonyOS load its `libflclash.so` cdylib. The Go wrapper and Clash.Meta tree remain inactive contract references.
+The Go wrapper in `core/` embeds the mihomo revision pinned in `build_config.yaml`.
+Dual-core packages pair it with the Rust wrapper in `core/rust/`. Desktop uses
+`FlClashCore` for Go and `FlClashCoreRust` for Rust. Android packages Go as
+`libclash.so` and HarmonyOS as `libflclash.so`. Both mobile platforms package
+Rust separately as `libflclash_rust.so`.
+
+`CoreAction` applies engine selection through the existing platform lifecycle
+and profile setup. It saves the choice after setup succeeds and requests the
+previous engine again if the transition fails. Desktop keeps one process lease.
+The native Android service owns JNI dispatch and VPN transitions. HarmonyOS
+selects the library when creating the authenticated VPN extension session.
 
 Android lib mode:
 
-- Cargo builds one `libflclash.so` per ABI. The `:core` Gradle module supplies generated JNI library directories to
-  AGP (see Android Core Build); JNI classes and callback interfaces are module source in
-  `com.follow.clash.core.mobile`.
-- The Android `:core` module owns the binding: `Core.kt` calls the Java `Mobile` JNI declarations. Flutter
+- The `:core` Gradle module invokes gomobile and stages its Java classes and JNI libraries for AGP.
+- The Android `:core` module owns the binding: `Core.kt` calls gobind's Java `Mobile` bindings. Flutter
   crosses MethodChannels through `lib/plugins/service.dart` and Android's `ServicePlugin` rather than calling the Core
   directly: `${packageName}/service` for lifecycle commands and Core events, `${packageName}/core` for Core method
   calls.
 - Flutter runs the UI isolate on Android's main thread (3.47 merges the two and ignores the opt-out in release), so
   main-thread work anywhere in the process, the Core's included, costs frames. Only sending to Dart needs that thread;
   a `MethodChannel.Result` may be answered from any thread. `${packageName}/core` is handled on a serial background
-  task queue and answered from the Core's Rust runtime, an event batch is encoded on the Core's thread and only sent on
+  task queue and answered from the Core's Go runtime, an event batch is encoded on the Core's thread and only sent on
   the main one, and
   `NetworkObserver` refreshes DNS on its own looper.
 - `lib/core/lib.dart` (`CoreLib`) implements the shared Core interface, gates method calls on its connection completer,
@@ -26,17 +33,14 @@ Android lib mode:
 
 HarmonyOS embedded mode:
 
-- The VPN extension loads the Rust C ABI through `libflclash_vpn.so`; Flutter sends the shared method protocol over
-  the authenticated local control connection.
-- The existing setup preload attaches the VPN descriptor before applying the profile. `Core.prepare_mobile_tunnel`
-  requires initialization and active listener intent, then supplies a temporary `MATCH,REJECT` engine with refused
-  DNS when no engine exists. It does not write the saved profile. Successful profile setup reloads the same engine
-  and tunnel; a failed initial setup keeps the blocking policy, while an existing engine is preserved.
+- The VPN extension loads the Go C ABI through `libflclash_vpn.so`. Flutter sends the shared method protocol
+  over the authenticated local control connection. The extension supplies the VPN descriptor to sing-tun and
+  resolves connection owners through NetworkKit.
 
 Desktop core mode:
 
-- The Rust Core runs as a separate process; native TLS and lwIP dependencies are built for the same target.
-- `rust_api`'s `ipc` module provides the native local-IPC primitives: a Unix domain socket on macOS/Linux and a named pipe
+- The Go Core runs as a separate process and uses the same method protocol as the mobile bindings.
+- `go_api`'s `ipc` module provides the native local-IPC primitives: a Unix domain socket on macOS/Linux and a named pipe
   on Windows, served by an `IpcServer` handle. Dart owns the transport state, RPC correlation, process ownership, and
   lifecycle convergence above those primitives.
 - `lib/core/service.dart` (`CoreService`) is the composition root. It wires the IPC transport, launcher selection,
@@ -67,7 +71,7 @@ and SSID rules or active local updates prevent entry.
 
 `LightweightManager` counts a continuous hidden interval from
 `AppSettingProps.autoLightweightMinutes` (defaults to 0 for immediate entry; -1 disables automatic entry). Desktop
-visibility comes from native window events and an initial visibility/minimize probe,
+visibility comes from native window events, a verified hide response, and an initial visibility/minimize probe,
 since Flutter can still report resumed for a hidden startup window. Showing the UI or changing
 the delay invalidates an in-flight automatic handoff. Automatic entry also waits
 while any navigator has a pushed page or dialog, or the Access Control tab has unsaved edits.
@@ -84,20 +88,10 @@ the main window is visible, so only the menu bar has an icon.
 
 `lib/core/controller.dart` (`CoreController`) selects the implementation based on platform. `lib/core/interface.dart` defines the shared `CoreHandlerInterface`.
 
-Key Rust Core files under `core/rust/src/`:
-
-- `protocol.rs`, `core.rs`: shared method/event envelopes and Core method dispatch.
-- `engine.rs`, `profile.rs`: meow-rs configuration, listeners and runtime state.
-- `events.rs`, `ipc.rs`, `main.rs`: event delivery and the desktop socket/named-pipe executable.
-- `mobile.rs`, `mobile_tun.rs`, `ohos.rs`: Android JNI, the mobile file-descriptor TUN stack, and HarmonyOS C ABI.
-- `backup.rs`, `extras.rs`, `links.rs`, `probe.rs`, `service_checks.rs`: shared Core services.
+Key Go Core files under `core/` include `config.go` and `profile_base.go` for configuration, `method.go` and
+`protocol.go` for dispatch and serialization, and `message.go` and `server.go` for event batches and desktop IPC.
 
 ## DNS, NTP and Sniffer Overrides
-
-The saved setting schema and fixture defaults in the following settings sections remain Mihomo-compatible. References
-to `core/Clash.Meta` and its Go wrapper describe that compatibility contract, not active build inputs. Rust validation
-decides which settings meow-rs can apply; the active mobile backend uses lwIP, and saved sing-tun stack names do not
-select another implementation. See `core/rust/README.md` for runtime support limits.
 
 A URL or file profile brings its own sections; a custom profile brings none. The app's DNS page
 (`PatchClashConfig.dns` with `dnsOverrideKeys`) is written over the DNS of every URL and file profile, and offers only
@@ -130,9 +124,8 @@ mihomo upper-cases sniff protocol names and ignores the deprecated `sniffing` li
 `mergeSnifferOverride` drops the profile's entry for an overridden protocol in any case and first carries `sniffing`
 into `sniff`. A `rule-set:` key of a custom profile's DNS policy counts as a use of that rule provider, so
 `_resolveInjectedProviders` injects it like one a rule names. Safe mode forces `write-to-system` off on whatever `ntp`
-section reaches the core, because setting the system clock is a host change. The inactive Go wrapper's `loadConfig`
-also dropped it on Android, where the seccomp policy kills the process for `settimeofday`; active Rust validation
-rejects enabled NTP.
+section reaches the core, because setting the system clock is a host change. The Go wrapper's `loadConfig`
+also drops it on Android, where the seccomp policy kills the process for `settimeofday`.
 
 TUN is the exception to covering the raw struct. The network settings own only `Tun.coreJson` (`enable`, `device`,
 `stack`, and `auto-route` always on), spread last over the profile's section and patched again on every
@@ -149,7 +142,7 @@ that value. A key sing-tun reads on some platforms only is listed only there
 filters on Linux. `udp-timeout` reaches only the gvisor and system stacks and congestion control only mips, which their
 descriptions say. Route address sets are left out: sing-tun applies them only through `auto-redirect`.
 `test/models/tun_override_test.dart` fails if a key comes to overlap `Tun.coreJson`. Android passes its VPN descriptor
-and options to Rust's `mobile_tun.rs` separately from the section, so TUN is listed on desktop only. Being a part of the
+and options to `core/tun/tun.go` separately from the section, so TUN is listed on desktop only. Being a part of the
 section, the page has no quick
 edit; see Quick Edit.
 
@@ -250,24 +243,13 @@ Android and `_makeRealProfileTask` on desktop. VpnService can only add routes be
 `VpnService.addRoutes` routes everything only for an empty list. A config saved with the old `routeMode` keeps its
 choice: `bypassPrivate`, which ignored the route list, loads with the flag on and the list cleared, and `config` with
 the flag off. `endpoint-independent-nat` is not offered. Android and HarmonyOS pass the platform VPN descriptor,
-addresses, DNS and MTU to `core/rust/src/mobile_tun.rs`; the platform interface uses the same MTU. The active backend
-is lwIP, so retained Mihomo stack and congestion-controller fields do not select a different Rust stack.
+addresses, DNS and MTU to `core/tun/tun.go`; the platform interface uses the same MTU.
 
 The TUN fields start at mihomo's own defaults, and a saved zero MTU or empty congestion controller, which mihomo reads
 as those defaults, decodes to them. The outbound rows are plain settings written over every profile, and changing one
 re-applies the profile; keep-alive is forced off on Android, and only Linux honours `routing-mark`.
 
-The Rust Core applies `keep-alive-idle`, `keep-alive-interval` and `disable-keep-alive` to new TCP sockets through the
-vendored `meow-common` policy; AnyTLS retains that policy instead of replacing it. Profile application commits the
-socket policy with the engine update and restores the previous policy on failure. FlClash IPC owns configuration
-changes; the public controller rejects configuration writes that would bypass this transaction.
-
 ## Lifecycle Ownership And Convergence
-
-Windows TUN DNS belongs to the Core's owned virtual adapter. `meow-listener` uses IP Helper to assign its peer as DNS
-and prioritise that adapter, while physical WLAN/Ethernet DNS stays unchanged. DNS over UDP and TCP is answered inside
-TUN. The desktop background owner requests Core shutdown before termination and flushes the Windows resolver cache
-after confirmed exit; safe mode skips the host cache operation. No global DNS-reset pass belongs in Flutter or Helper.
 
 ### Shared Flutter Layer
 
@@ -368,7 +350,6 @@ Quick Settings, notification, revoke, and Always-on VPN paths converge on the sa
 - An engine that attaches to a run the service already has, started that way or outliving the last engine, adopts it:
   `SetupAction.initStatus` restores the md5 of the config.yaml the Core last accepted and pushes the profile only when it
   now builds differently. Pushing the same config rebuilds the proxy groups and discards their health measurements.
-  The Rust URL-test picker replaces an unmeasured automatic pick as soon as a member has a successful measurement.
 - A stop never needs Flutter. `handleStopAction()` stops the service natively whether or not an engine is attached, so
   the tile, the notification action and a revoke work even when Flutter's own idea of the state is wrong.
 - Whenever the run ends without Flutter having asked for it (a start that failed, a native stop, a revoke, a lost
@@ -394,52 +375,16 @@ directions. The envelope is the only JSON serialization layer: keep arguments, r
 values rather than embedding pre-encoded JSON strings. Plain domain strings, such as country codes or provider contents,
 remain strings.
 
-A response over 1 MiB goes to a file under `<home>/responses/`, and the envelope carries only its `file`
-(`core/rust/src/core.rs`, `profile.rs`). Rust stages and commits the encoded response before returning that envelope;
-spill failure returns `response_spill_error`. Desktop framing in `ipc.rs` uses a four-byte little-endian length and
-rejects a frame above 64 MiB. `lib/core/spill.dart` reads a spilled file only
-from that directory, decodes it in an isolate and deletes it; `initClash` clears what an earlier run left.
+A response over 1 MiB spills to a file under `<home>/responses/`. The envelope carries its path in `file`.
+`lib/core/spill.dart` reads from that directory, decodes in an isolate and deletes the file. Desktop IPC uses a
+four-byte little-endian length prefix and rejects frames above 64 MiB.
 
-A profile file's proxies, groups and rules never cross the bridge. `getProfileBase` returns the config without
-`proxies`, `proxy-groups`, `sub-rules` and `rules`, with their counts, the profile's MATCH rules and a sha256 digest.
-`SetupAction.getProfile` patches it as before and sends the result as `SetupParams.base.overlay`.
-`core/rust/src/profile.rs` merges the source bulk sections into the overlay and appends source rules after overlay
-rules. The Core validates and applies the runtime before committing staged `config.yaml`, retaining the prior file
-and runtime on failure. Rust currently serializes the staged document as a complete YAML string; the old Go slice-wise
-encoder is an inactive reference, not a current large-profile memory guarantee. The preview reads the YAML `buildProfile`
-merges into the spill directory, and the extend page only the names
-and types `getProfileOutbounds` lists; a script extension still needs the whole config from `getConfig`.
+`getProfileBase` returns the profile without its bulk sections, along with counts, MATCH rules and a SHA-256 digest.
+The Core merges those sections with the app's overlay in `core/profile_base.go`. A failed apply preserves the running
+configuration. The profile preview uses `buildProfile`, while the extend page uses `getProfileOutbounds`.
 
-Rust event delivery is owned by `core/rust/src/events.rs`, with desktop delivery in `ipc.rs` and Android delivery in
-`mobile.rs`. Producers enqueue under a short mutex without waiting for transport I/O:
-
-- Each queue holds at most 256 events. `loaded`, `geoUpdate` and `routeChanged` use the state queue, which drops an
-  incoming event when full and never evicts an existing one. Other ordinary events use the priority queue, which
-  evicts its oldest event on overflow. Desktop crash events remain local to `CoreService` lifecycle failures.
-- `log`, `request`, `dns` and `requestTraffic` share the bulk queue. Incoming `dns` and `requestTraffic` are dropped
-  when it is full; `log` and `request` may evict its oldest entry. Bulk overflow cannot evict state or priority events.
-- A delivery tick runs every 16 milliseconds and drains at most 32 events. State is drained first; when no state
-  event is ready, a bulk event gets a turn after eight priority events. This is a bounded periodic batch, not an
-  immediate flush when the queue reaches 32 items.
-- `Events::push` returns before enqueueing while delivery is disabled. Android toggles this with its JNI event
-  callback; desktop IPC enables it for a connection and disables it when that connection ends. The one-second
-  connection/DNS observer skips constructing those snapshot events while disabled.
-- Desktop method responses have their own bounded 64-entry channel, and at most 64 invocations run concurrently.
-  The writer awaits each framed write; a transport write failure terminates that delivery task. Accepted method
-  mutations are allowed to finish when a lightweight handoff closes their transport.
-
-`core/rust/src/core.rs` observes active/recent connection snapshots and up to 4096 resolver snapshot records once a
-second. It emits new connection records, changed traffic totals and DNS observations deduplicated by name and answers.
-The Flutter JSON shapes remain, but this is not lossless connection or per-query history: a burst may disappear
-between observations. DNS records carry a neutral initiator, zero delay, an observation timestamp and `cached:true`;
-the source field is the backend snapshot's value. They do not reproduce original query initiators, resolver exchange
-latency or Mihomo's cache-hit/singleflight event semantics. See `core/rust/README.md` for the active compatibility limits.
-
-The old `core/Clash.Meta/dns/patch.go`, `component/proxydialer/patch.go` and `core/hooks.go` remain inactive references.
-Their exact DNS and rate-limited `dialerLoop` hooks are not current Rust event guarantees. The custom profile pages
-retain their static loop checks; backend validation and explicit probe results report the active engine's failures.
-Automatic backend health-check delay notifications also do not reproduce the old hook; explicit delay tests return
-their results through the shared method interface.
+`core/message.go` batches state, priority and bulk events for desktop IPC and Android. See [Core API Safety](rules.md#core-api-safety)
+for the overflow rules. Mihomo's hooks feed connection requests, DNS queries and dialer-loop events.
 
 `ProxyGroup.fromJson` reads `include-all` as both `include-all-proxies` and `include-all-providers`, as the core does, so
 import and quick edit keep it. They take in only what the config declares, which is what some group of the profile
@@ -1137,7 +1082,7 @@ held back until the route settles slides in as an empty page and pops in once th
 than the frames a load costs. What a transition must not carry is work that repeats on every refresh or every frame.
 
 - Loads start as the widget mounts, never behind `whenRouteSettled`. `CommonTargetIcon` and `PackageIcon` show what is
-  already in memory at once and load the rest right away; the editor has Rust open its file as it mounts, so the text
+  already in memory at once and load the rest right away; the editor has Go open its file as it mounts, so the text
   itself never passes through the UI isolate. An icon still loading leaves a blank slot of its size and shows its
   fallback only once the load ends
   without an image, so a grid of placeholders is never painted only to be replaced. `whenRouteSettled`
@@ -1515,9 +1460,8 @@ rewritten; each owner reads the flag where it would otherwise act:
   `vmess-config`, `tuic-server` and `iptables`, and closes `dns.listen`, preventing profile-only changes during apply.
 - System proxy: the `proxy` plugin handle in `lib/common/proxy.dart` is `null`, so `ProxyManager` and exit cleanup
   never write the OS setting, not even the `stopProxy` that would clear what the installed app configured.
-- System DNS: `systemDnsCoordinator` is `null` and `shouldPatchSystemDnsProvider` is `false`, so neither the apply nor
-  the restore path runs. The restore path matters because a profile or release build shares the preferences of the
-  installed app (only a macOS or Android debug build has its own bundle id) and would restore from its record.
+- System DNS: the disabled TUN makes no native resolver changes. Safe mode also skips restoring DNS records saved by
+  older macOS builds, because it can share preferences with the installed app.
 - Login item: the `autoLaunch` handle in `lib/common/launch.dart` is `null`, so neither the boot sync nor the setting
   listener registers the build's executable or removes the installed app's entry, which on Windows is the same
   `FlClash` value in the user's Run key.
@@ -1549,19 +1493,18 @@ that asks the OS for a permission, a global shortcut or a registration, must con
 the `chen08209/flutter_distributor` fork pinned to a `v<version>-flclash.<n>` tag (cut a new tag there and bump
 `--git-ref` when the fork changes), and leaves the Core artifacts to the build hook.
 
-The desktop Rust Core and Helper are built by a Dart build hook alongside the separate Go background host;
-Android's Rust Core is built by Gradle (see Android
-Core Build). `plugins/setup/hook/build.dart` only constructs
-`CoreBuilder`, a `package:hooks` `Builder` in `plugins/setup/setup_hooks/`, the same shape `rust_api` uses. Flutter
+The Dart build hook builds the desktop Go Core, Go Helper and Go background host.
+Gradle builds the Android Core with gomobile (see Android Core Build). `plugins/setup/hook/build.dart` only constructs
+`CoreBuilder`, a `package:hooks` `Builder` in `plugins/setup/setup_hooks/`. Flutter
 runs it for every platform build and for `flutter test`, once per target architecture. `CoreBuilder` turns the hook
 input into a `BuildRequest` (repository root, `Target`) and hands it to `buildPlatform`. It lives in
 `setup_hooks` so `dart test` there can cover it; a test run of `plugins/setup` itself would execute the hook. Failures
-reach the runner as `BuildError` (Cargo or the background-host build failed, no Core for the architecture) or `InfraError` (a toolchain could
+reach the runner as `BuildError` (Go build failed, no Core for the architecture) or `InfraError` (a toolchain could
 not start, the package is not at `plugins/setup`).
 
 What the hook protocol forces:
 
-- `PATH` arrives unextended, so `runCommand` appends the Homebrew, Go and rustup locations that Xcode's and Gradle's
+- `PATH` arrives unextended, so `runCommand` appends the Homebrew and Go locations that Xcode's and Gradle's
   stripped `PATH` hides.
 - The hook does not know the build mode: the protocol carries none and `linkingEnabled` only says whether link hooks
   run, so nothing in the hook branches on debug versus release. It cannot tell `flutter test` from a build either; the
@@ -1576,13 +1519,12 @@ What the hook protocol forces:
 
 Platform projects copy the artifacts out of `libclash/`; application code must not import `plugins/setup`:
 
-- Android: the setup hook returns without building. AGP owns the Rust JNI builds and the generated JNI library
-  directories; the JNI bridge is ordinary module source.
+- Android: the setup hook returns without building. AGP owns the gomobile build and stages its generated classes and JNI libraries.
 - macOS: a standalone `FlClashCore`. `Release.xcconfig` pins release and profile `ARCHS` to the host because
   flutter_tools otherwise builds a universal binary and every artifact ships one slice; the hook skips a non-host slice
   for the same reason. The `Stage Core` phase copies the Core after the hook may have rewritten it and fails when it is
   missing or lacks a slice for `ARCHS`, so a skipped hook cannot stage a stale Core silently.
-- Linux and Windows: `FlClashCore`, the Rust `FlClashHelperService`, and a `manifest.json` holding `coreSha256`; the
+- Linux and Windows: `FlClashCore`, the Go `FlClashHelperService`, and a `manifest.json` holding `coreSha256`; the
   Core builds first because the Helper embeds its hash. The CMake `install` rules copy them, and the Windows bundle
   places `manifest.json` beside the executable. A Helper running from a Debug build keeps its exe open and the install
   fails behind an opaque `MSB3073`, so `windows/CMakeLists.txt` stops it from an `install(CODE)` step for the `Debug`
@@ -1590,14 +1532,11 @@ Platform projects copy the artifacts out of `libclash/`; application code must n
   configuration is known, and a Release install never stops a registered service. The step matches the process by
   executable path rather than image name, so a Helper registered from an installed release keeps running.
 
-Setup keeps its own cache under `.dart_tool/setup_build_cache/v1/` for the Rust Core, desktop background host, and
-the Rust Helper on Windows and Linux:
+Setup keeps its own cache under `.dart_tool/setup_build_cache/v1/` for the Go Core, desktop background host, and
+the Go Helper on Windows and Linux:
 
-- Core fingerprints cover the Rust crate's sources, Cargo.lock, Cargo config/toolchain files, the effective build
-  configuration, `setup_hooks` sources, Cargo/Rust versions and native compiler, linker, CMake, NASM and bindgen
-  environment. Rust targets are MSVC on Windows, GNU on Linux and Apple Darwin on macOS, for x64 and ARM64.
-  Helper fingerprints cover its Rust sources and manifests, Cargo/Rust toolchains and flags, and the expected Core
-  SHA256.
+- Core fingerprints cover the Go toolchain and build settings, local source dependency graph, Go manifests, and
+  setup hook sources. Helper fingerprints include its Go sources and toolchain, and the expected Core SHA256.
 - A hit requires the fingerprint and every recorded output's path, size and modification state to match, and skips
   compilation and copying.
 - Records are written only after a successful build, under per-target locks. Compilation happens in a staging
@@ -1608,7 +1547,7 @@ the Rust Helper on Windows and Linux:
 Windows helper integrity/version check:
 
 - `setup_hooks` constructs the Core first, calculates its SHA256, and always
-  builds the Rust Helper with release hardening and that expected hash.
+  links the expected hash into the Go Helper.
 - Flutter reads the Core SHA256 from the bundled `manifest.json` and sends it with `/ping`. Debug, Profile, and Release
   builds use the same Helper protocol and may use TUN through the same flow.
 - `/ping` is loopback-only and requires no request token. The Helper compares the requested SHA256 with its embedded value
@@ -1646,49 +1585,26 @@ Windows helper integrity/version check:
 Build configuration defaults live in `plugins/setup/setup_hooks/lib/src/options.dart` and can be overridden via the root
 `build_config.yaml`.
 
-`core_dir` in `build_config.yaml` selects `core/rust`, and `core_features` supplies optional Cargo features on all
-platforms. Engine dependencies and the runtime engine version live in that crate; the build's `core_version` records
-meow-rs 0.28.0. No active build invokes the old `GoBuilder` or injects a Mihomo linker version.
+`core_version` in `build_config.yaml` follows the mihomo release underlying the submodule. Each build injects that
+version into `github.com/metacubex/mihomo/constant.Version`.
 
 Architecture detection is automatic. The `--description` flag passed to `flutter_distributor` adds arch suffixes to artifact names, such as `FlClash-0.8.93-macos-arm64.dmg`.
 
 #### Android Core Build
 
-`android/core/build.gradle.kts` registers `build<Variant>RustCore`. Each task compiles the locked Rust cdylib for
-Flutter's `target-platform` ABIs (all three when invoked directly by Gradle): `armeabi-v7a` maps to
-`armv7-linux-androideabi`, `arm64-v8a` to `aarch64-linux-android`, and `x86_64` to `x86_64-linux-android`.
-
-- AGP's selected NDK provides the linker, C/C++ compilers, archiver, sysroot and libclang. Per-target compiler flags
-  and bindgen flags use the app's `minSdk`. A generated CMake toolchain includes the NDK toolchain with the exact ABI
-  and API level, so vendored BoringSSL builds with the same SDK as the rest of the app.
-- `--locked --release --lib` builds `libflclash.so`; JNI entry points use the target cfg, with no Android-only Cargo
-  feature. The bridge and callback interfaces are module sources, and consumer ProGuard rules preserve their
-  names. No gomobile runtime, generated Java classes, AAR extraction or Go toolchain participates.
-- The task stages every requested ABI successfully before syncing `libflclash.so` and the matching NDK
-  `libc++_shared.so` to AGP through `variant.sources.jniLibs.addGeneratedSourceDirectory`. Failed builds preserve the
-  previous generated JNI directory. Cargo's working cache stays under the task's temporary directory.
-- Task inputs cover Rust source/manifests, the lockfile, Cargo config, build configuration, Cargo/Rust versions, NDK
-  version, ABI/API and native build environment. CMake and Ninja must be installed; x64 assembly also needs NASM.
-- `:core:compileDebugKotlin` checks the Kotlin interface; `:core:mergeDebugJniLibFolders` additionally executes Cargo.
-  The CI Android job requests ARM64, while a release without `target-platform` builds all three ABIs.
+`android/core/build.gradle.kts` registers `bindCore`, which builds and runs the gomobile tools pinned by `core/go.mod`.
+The AAR provides generated Java bindings and JNI libraries for the requested Flutter Android ABIs. Gradle extracts
+the classes JAR and stages the native libraries as `libclash.so`.
 
 #### HarmonyOS Core Build
 
-`tool/build_ohos.ps1` calls `tool/build_rust_ohos.ps1` before packaging. The latter builds the locked Rust cdylib for
-`aarch64-unknown-linux-ohos`, using `OHOS_NDK_HOME` for clang, clang++, llvm-ar, libclang and the sysroot. It supplies
-a target linker wrapper, the SDK's OHOS CMake toolchain for BoringSSL, target-specific C/C++ and bindgen flags, and
-the SDK C++ runtime link directory. Only a successful build stages `libflclash.so` and `libc++_shared.so` into
-`ohos/entry/libs/arm64-v8a`.
-
-`-TargetDirectory` and `-OutputDirectory` support isolated verification; `-CheckToolchain` checks prerequisites
-without compiling. The default Cargo cache is `.dart_tool/ohos_core/`. The default OHOS Rust toolchain is `1.99.0-msvc`, configurable through
-`FLCLASH_OHOS_RUST_TOOLCHAIN`. The separate `rust_api` native-assets hook still builds its own crate; it does not
-provide the proxy Core. It also selects `1.99.0-msvc` on Windows, with an optional
-`hooks.user_defines.rust_api.ohos_toolchain` override. Native compilation does not prove device VPN/TUN behavior.
+`tool/build_ohos.ps1` calls `tool/build_go_ohos.ps1` before packaging. It compiles the pinned Go Core as a C shared
+library, applies the package-owner overlay for this target, and stages `libflclash.so` in
+`ohos/entry/libs/arm64-v8a` after a successful build. The separate `go_api` native-assets hook builds the Go shared library with the same HarmonyOS toolchain.
 
 ## Local Plugins
 
-- `setup`: build-time harness for the Rust Core/Helper and the desktop background host, driven by a Dart build hook;
+- `setup`: build-time harness for the Go Core, Go Helper and desktop background host, driven by a Dart build hook;
   no runtime Dart API.
 - `proxy`: system proxy configuration. On Windows the package installer and uninstaller kill the app, and then run
   `FlClash.exe --clear-stale-proxy`, the installer once the new files are in place; the runner hands it to the plugin
@@ -1696,7 +1612,7 @@ provide the proxy Core. It also selects `1.99.0-msvc` on Windows, with an option
   listening on that port. In the app `SystemProxyQueue` sets the system proxy when the Core starts with it on, and
   stops it on a stop or exit only when this run set it, since a stop also clears a proxy, PAC or auto-detect setting
   someone else made. Nothing is stored, so a launch leaves alone the proxy a crashed run left.
-- `rust_api`: runtime Flutter Rust Bridge FFI package built through Native Assets. See below.
+- `go_api`: runtime Go FFI package built through Native Assets. See below.
 - `tray`: system tray for Linux, macOS and Windows. Written for FlClash; replaced the `tray_manager` fork.
 - `window`: desktop window control for Linux, macOS and Windows. Written for FlClash; replaced the
   `window_manager` fork. See below.
@@ -1705,20 +1621,20 @@ provide the proxy Core. It also selects `1.99.0-msvc` on Windows, with an option
 
 ## code_forge Plugin
 
-`CodeForgeController` is the document: text lives in the Rust `RopeBridge`, and the controller's methods are split by
+`CodeForgeController` is the document: text lives in the Go text buffer, and the controller's methods are split by
 concern into `lib/code_forge/controller/` extensions. `CodeForge` builds `_CodeFieldRenderer`, whose painting, layout,
 folding, caret, gutter and pointer code sit in `lib/code_forge/code_area/` part files.
 
 - A document arrives as a `CodeForgeDocument`, which `load` swaps in as a copy of its rope that costs nothing to make.
-  `openFile` reads the file, checks it is UTF-8 and turns CRLF into LF on a Rust worker thread; `fromText` encodes a
+  `openFile` reads the file, checks it is UTF-8 and turns CRLF into LF on a background Dart isolate; `fromText` encodes a
   string of 128K UTF-16 code units or more in an isolate first. Bytes past 256 KiB go over in pieces through
   `RopeUpload`, since the Dart side copies all a call carries in one go. `EditorPage` drops a document that a later one
   supersedes while it builds.
 - A text that long is never held as a Dart string. `isModified` compares the rope with a copy of the one loaded inside
-  Rust; `readBytes` and `readText` copy it out off the UI isolate; find searches, and replace-all rewrites, a byte copy
+  Go; `readBytes` and `readText` copy it out off the UI isolate; find searches, and replace-all rewrites, a byte copy
   in an isolate, keeps the matches packed in an `Int32List`, and records replace-all as one `DocumentOperation` that
   swaps whole ropes. `EditorPage` hands its callbacks an `EditorContent` to read the text from for the same reason.
-- Rust counts offsets in Unicode scalars and Flutter in UTF-16 code units. Convert at the boundary with
+- The Go buffer counts offsets in Unicode scalars and Flutter in UTF-16 code units. Convert at the boundary with
   `text_offsets.dart`; a mixed-up offset only shows up with astral characters such as emoji, so tests use them.
 - The renderer learns what changed from `takeChange()`, whose `lines` (first line, lines removed, lines inserted) let it
   follow edits without reading the whole text; a whole-text `text =` assignment marks the change `replaced` and resets
@@ -1747,7 +1663,7 @@ folding, caret, gutter and pointer code sit in `lib/code_forge/code_area/` part 
 - A caret the input method moves has to set `selection` on the change record like any other move, or the renderer
   neither repaints nor follows it.
 - A line's fold comes from the renderer's `_computeFoldRangeForLine` up to 10000 lines and from `compute_all` in
-  `rust_api`'s `editor/folds.rs` past that, and the two must find the same ranges; `folding_test.dart` compares them on
+  `go_api/native/editor` past that, and the two must find the same ranges; `folding_test.dart` compares them on
   one document. The per-line pass reads the lines below a line in batches that grow as it goes: one call into the
   rope per line spends a frame on a key heading thousands of lines. A folded range, and the folded ranges inside it
   that it folds again when it opens, outlive an edit
@@ -1763,8 +1679,8 @@ folding, caret, gutter and pointer code sit in `lib/code_forge/code_area/` part 
   It also passes the vertical scroll controller, `sheetScrollController`, so the editor in a sheet grows and closes
   the sheet as a list does.
 - `Rope` keeps its length and line count between its own `insert` and `delete`, which every edit goes through, so
-  `core` is only for Rust calls that read.
-- Tests live in `test/plugins/code_forge/` at the repository root and need the `rust_api` library.
+  `core` is only for native calls that read.
+- Tests live in `test/plugins/code_forge/` at the repository root and need the `go_api` library.
 - `isMobile` comes from `Platform`, so host tests never reach the touch branches (selection handles, long press,
   magnifier); check those on an Android emulator.
 - A touch drag that moves the selection (a handle, the gutter, a long press that moves on) is won by
@@ -1823,77 +1739,27 @@ table. `lib/common/window.dart` and `lib/manager/window_manager.dart` are the on
   effect view in `ensureInitialized` and leaves it active until the first `setEffect`, so the `none` request is what
   makes the window opaque and parks the effect view.
 
-## rust_api Crate Layout
+## Go Native API
 
-`plugins/rust_api` has no platform folders. `hook/build.dart` is a Dart build hook: Flutter runs it for every platform
-build and for `flutter test`, and `flutter_rust_bridge_hooks` (over `native_toolchain_rust`) compiles the crate with
-Cargo and registers `librust_api` as a code asset that Flutter bundles and signs. The build runs
-`rustup run <channel>`, so `rust/rust-toolchain.toml` must pin an exact channel and list every target the project ships;
-the hook refuses `stable` and a target missing from that list. `rustup show` installs the pinned toolchain and those
-targets on first use.
+The `go_api` Dart build hook compiles `plugins/go_api/native` as a C shared library. Flutter bundles the module
+as a code asset. `GoApi.initialize()` checks its ABI at startup. Dart FFI calls use JSON for command arguments
+and raw byte buffers for IPC frames and editor UTF-8 transfers. A Dart native callback receives asynchronous IPC
+and shortcut events. Each subscription has a native identifier and closes with its Dart stream.
 
-`flutter_rust_bridge_codegen generate` (see `.agents/commands.md`) writes `lib/src/rust/frb_generated.dart`,
-`frb_generated.io.dart`, `frb_generated.web.dart`, one `lib/src/rust/api/<module>.dart` per Rust API module, and
-`rust/src/frb_generated.rs`; none of them is edited by hand. A new Rust function is a public function in `rust/src/api/`,
-plus `pub mod <name>;` in `api/mod.rs` and an export from `lib/rust_api.dart` when it starts a new module. `RustLib` is
-the singleton entry point: `RustLib.init()` runs before any call and `RustLib.dispose()` on teardown.
+- `editor/` stores the text buffer and handles UTF-8, character offsets, folds and completion. File I/O and
+  whole-document operations run off the UI isolate.
+- `ipc/` handles desktop sockets and Windows named pipes. The Dart transport retains connection generation and
+  lifecycle arbitration. The native writer bounds the outgoing queue by bytes.
+- `hotkey/` registers the desktop application's shortcuts and sends shortcut IDs to Dart. Android and HarmonyOS
+  use platform stubs for desktop-only functions.
+- `script/` runs the profile's `main(config)` in a QuickJS context with a 10-second time limit, 256 MiB memory
+  limit, and no host modules or timers. It runs off the UI isolate and handles settled Promises. Integration tests
+  exercise the existing script fixture in `plugins/go_api/native/script/testdata/`.
 
-`plugins/rust_api/rust/src/` separates the bridge boundary from the code behind it:
-
-- `api/` is the only input flutter_rust_bridge parses (`rust_input: crate::api`). Every function there is a thin
-  delegation, so the generated bindings stay identical on every platform.
-- `ipc/` implements the desktop socket server: `frame` (length-prefixed framing), `outbox` (the byte-bounded send
-  queue), `access` (socket mode, the Unix peer uid check, and the peer PID), and `server` (bind, the accept loop, and
-  the read and write halves of a connection). Each `Server` runs a current-thread tokio runtime on an `ipc-server`
-  thread of its own and holds no global state, so I/O is event-driven on every platform and closing or dropping the
-  handle releases the socket. It serves one peer at a time; a second one waits in the backlog.
-- `script/` runs profile override scripts on QuickJS through `rquickjs`.
-- `editor/` backs `plugins/code_forge`: a `ropey` buffer that opens files and UTF-8 bytes and compares and copies its
-  text itself, fold ranges and bracket matching, indent guides for the viewport, and completion words. `api/editor.rs` exposes the buffer as the opaque `RopeBridge`; the selection
-  stays in Dart. Only the editor imports this module, through `lib/editor.dart`, so `lib/rust_api.dart` keeps its
-  generic names such as `GuideBlock` out of app code.
-- `hotkey/` registers desktop global shortcuts through `global-hotkey`: `keys` maps Flutter USB HID usages to key
-  codes, `owner` runs every registration on the thread the platform binds it to (a dedicated message-loop thread on
-  Windows, the main dispatch queue on macOS, in place on Linux), and `service` owns the registry and forwards presses
-  to Dart. Linux is X11 only; a Wayland session without XWayland gets an error rather than a silent no-op.
-
-`IpcServer.bind` resolves once the address is bound, `events()` attaches the one event stream, `send` only enqueues
-and is a synchronous call so frames keep the order they were sent in, and `close` joins the thread. A bridge function
-that takes a `StreamSink` must not return an error: the generated Dart code drops that call's future, so an `Err`
-surfaces as an unhandled async error instead of reaching the caller. That is why binding is its own call and
-everything after it is reported as an event.
-
-What a platform does not use, it does not compile. `interprocess`, `tokio` and `global-hotkey` are declared under
-`cfg(not(target_os = "android"))`, and `ipc/mod.rs` and `hotkey/mod.rs` swap in their `unsupported.rs` there, because
-Android loads the Core in-process and has no global shortcuts. Adding a capability follows the same shape: implement it in its own module, gate the
-dependency by target, and keep the `api/` entry point unconditional so one set of bindings still serves every platform.
-
-`RustLib.init()` runs on every platform in `main`, because the script engine and the editor are shared; the editor
-shows its unavailable state when `RustLib` is not initialized rather than loading the library itself.
-
-## Profile Script Engine
-
-`lib/common/javascript.dart` sends the profile as JSON to `evaluate_script`, which runs `main(config)` on QuickJS and
-returns the JSON the script produced. Nothing about the script runs in Dart.
-
-- QuickJS is compiled from source for the target being built, which is what removed the prebuilt `quickjs-c-bridge`
-  binaries: `flutter_js` shipped x64 Windows and desktop-only libraries, so Windows ARM64 could not start (#2361).
-- `rquickjs` carries pre-generated bindings for every target this project builds except the Android ones, so Android
-  builds enable its `bindgen` feature. That needs the NDK's own libclang and sysroot: `native_toolchain_rust` exports
-  the sysroot through `BINDGEN_EXTRA_CLANG_ARGS_<target>`, and `hook/build.dart` adds `LIBCLANG_PATH` from the NDK
-  toolchain Flutter hands the hook, because bindgen otherwise loads whatever libclang the host has, or none.
-- Evaluation is bounded: a 10-second interrupt deadline and a memory ceiling, because a script that never returns would
-  otherwise hold the profile forever. `console` is installed before the script runs, since scripts written for other
-  clients log as they work.
-- `rust/tests/fixtures/profile_script.js` is the compatibility regression: an extension script written for the suite that
-  performs the transform real ones perform, so it exercises `Map`/`Set`, spread, destructuring, optional chaining,
-  nullish coalescing, `Object.fromEntries`, named capture groups and lookbehind in one pass. Keep it first-party and
-  free of external URLs — vendoring somebody's published script here carries their attribution and their links.
-
-## Rust Helper Service
+## Go Helper Service
 
 `services/helper/` is the privileged helper that starts the core elevated so TUN works. It ships on Windows and Linux
-and is built by the setup build hook alongside the Core, which always compiles the Helper in Rust release mode
+and is built by the setup build hook alongside the Core, which embeds the built Core hash in the Go Helper
 after calculating the SHA256 of the Core produced for the active Flutter configuration.
 
 The helper owns its Windows Service Control Manager lifecycle through two elevated commands:
@@ -1981,6 +1847,6 @@ owner SID the service was registered with. The Windows Core runs as SYSTEM and d
 without that check any local account would host a SYSTEM Core. What no per-connection check closes is a process that
 runs as the owner itself, on either platform. Lifecycle safety also comes from the fixed executable/hash, the strict
 address namespace (`\\.\pipe\FlClashCore_<32 hex>` on Windows, `/tmp/FlClashSocket_<digits>.sock` on Linux), the session-scoped stop
-contract, Dart-side peer-PID verification on Windows and, on Unix, the Core socket that `plugins/rust_api` sets to
+contract, Dart-side peer-PID verification on Windows and, on Unix, the Core socket that `plugins/go_api` sets to
 mode `0600` so only the owning user (and the root-effective Core) can connect. When the Helper service itself shuts
 down, it unconditionally stops the Core process it owns; under systemd the unit's control group does the same.

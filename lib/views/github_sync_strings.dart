@@ -36,22 +36,15 @@ class GitHubSyncStrings {
     '保留云端独有记录，同一 ID 的记录和文件以本地为准。本机设置上传到云端，本地数据不变。',
     'Keep cloud-only records. Local records and files win for the same ID. Upload local settings; local data stays unchanged.',
   );
-  String get replaceUpload => _text(
-    '用本地完整备份替换云端当前版本，云端独有记录不保留。',
-    'Replace the current cloud backup with the complete local backup. Cloud-only records are not retained.',
-  );
-  String get mergeDownload => _text(
-    '保留本地独有记录，同一 ID 的记录和文件以云端为准。保留本机应用设置，不拼接同一份 YAML 文件。',
-    'Keep local-only records. Cloud records and files win for the same ID. Keep this device’s app settings; individual YAML files are not combined.',
-  );
-  String get replaceDownload => _text(
-    '用云端备份覆盖本地配置、规则和应用设置，本地独有记录将被移除。建议先导出本地备份。',
-    'Replace local profiles, rules and app settings with the cloud backup. Local-only records are removed. Export a local backup first.',
-  );
+  String get replaceUpload => _l.snippetReplaceUpload;
+  String get mergeDownload => _l.snippetMergeDownload;
+  String get replaceDownload => _l.snippetReplaceDownload;
   String get mergePassword => _text(
     '请输入所选云端备份的密码，合并后继续使用此密码加密。',
     'Enter the selected cloud backup’s password. The merged backup uses the same password.',
   );
+  String get currentPassword => _l.snippetCurrentPassword;
+  String get currentPasswordHelp => _l.snippetCurrentPasswordHelp;
   String get encrypt => _text('加密并上传', 'Encrypt and upload');
   String get decrypt => _text('解密并恢复', 'Decrypt and restore');
   String get passwordLabel => _text('备份密码', 'Backup password');

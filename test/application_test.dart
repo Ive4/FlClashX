@@ -1,5 +1,6 @@
 import 'package:fl_clash/application.dart';
 import 'package:fl_clash/manager/hotkey_manager.dart';
+import 'package:fl_clash/manager/lightweight_manager.dart';
 import 'package:fl_clash/manager/manager.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +20,7 @@ Widget? _childOf(Widget widget) {
     AndroidManager(:final child) => child,
     TileManager(:final child) => child,
     AppStateManager(:final child) => child,
+    LightweightManager(:final child) => child,
     CoreManager(:final child) => child,
     ConnectivityManager(:final child) => child,
     WindowHeaderContainer(:final child) => child,
@@ -67,6 +69,7 @@ void main() {
       HotKeyManager,
       ProxyManager,
       AppStateManager,
+      LightweightManager,
       CoreManager,
       ConnectivityManager,
       WindowHeaderContainer,
@@ -82,6 +85,7 @@ void main() {
       AndroidManager,
       TileManager,
       AppStateManager,
+      LightweightManager,
       CoreManager,
       ConnectivityManager,
       VpnManager,

@@ -1,6 +1,4 @@
-import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/core/controller.dart';
-import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -14,10 +12,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mocktail/mocktail.dart';
 
+import '../../helpers/core_connections.dart';
 import '../../helpers/test_app.dart';
 import '../../helpers/test_profiles.dart';
-
-class _MockCore extends Mock implements CoreHandlerInterface {}
 
 TrackerInfo _connection(
   int index, {
@@ -57,7 +54,7 @@ void main() {
     globalState.container = container;
     container.listen(appSettingProvider, (_, _) {});
     final requests = container.read(requestsProvider.notifier);
-    requests.value = FixedList<TrackerInfo>(500);
+    requests.value = ConnectionLog(500);
     requests.addRequest(_request('gamma.test', 10));
     requests.addRequest(_request('alpha.test', 30));
     requests.addRequest(_request('beta.test', 20));
@@ -111,6 +108,28 @@ void main() {
     await teardown(tester);
   });
 
+  testWidgets('recent requests identify the profile of the exit node', (
+    tester,
+  ) async {
+    for (final id in [1, 2]) {
+      container
+          .read(profilesProvider.notifier)
+          .put(
+            Profile(id: id, label: 'P$id', autoUpdateDuration: Duration.zero),
+          );
+    }
+    container.read(profileRoutingProvider.notifier).setEnabledProfiles([1, 2]);
+    container
+        .read(requestsProvider.notifier)
+        .addRequest(
+          _request('media.test', 40).copyWith(chains: ['flclash-2-JP-01']),
+        );
+
+    await pumpRequestsTable(tester);
+    expect(find.text('P2 / JP-01', findRichText: true), findsOneWidget);
+    await teardown(tester);
+  });
+
   testWidgets('a column dragged wider in the card keeps its width', (
     tester,
   ) async {
@@ -146,7 +165,7 @@ void main() {
 
   testWidgets('the table keeps the newest rows, sorts every connection and '
       'counts them all', (tester) async {
-    final core = _MockCore();
+    final core = MockCoreWithConnections();
     when(() => core.getConnections()).thenAnswer(
       (_) async => [
         for (var index = 0; index < 150; index++)

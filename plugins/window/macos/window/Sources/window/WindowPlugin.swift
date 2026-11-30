@@ -27,6 +27,9 @@ public extension NSWindow {
 public class WindowPlugin: NSObject, FlutterPlugin {
     public static var instance: WindowPlugin?
 
+    private static let screenLocked = Notification.Name("com.apple.screenIsLocked")
+    private static let screenUnlocked = Notification.Name("com.apple.screenIsUnlocked")
+
     private var channel: FlutterMethodChannel?
     private var lifecycle: FlutterBasicMessageChannel?
     private var registrar: FlutterPluginRegistrar?
@@ -34,6 +37,7 @@ public class WindowPlugin: NSObject, FlutterPlugin {
     private lazy var handlers: [String: (Arguments) throws -> Any?] = makeHandlers()
     private var active = NSApp.isActive
     private var reportedHidden = false
+    private var unseenScreens = Set<Notification.Name>()
 
     public static func register(with registrar: FlutterPluginRegistrar) {
         BackBufferCacheGuard.install()
@@ -51,6 +55,7 @@ public class WindowPlugin: NSObject, FlutterPlugin {
                 plugin, selector: #selector(applicationActivityChanged), name: name, object: nil
             )
         }
+        plugin.observeScreens()
         WindowPlugin.instance = plugin
         registrar.addMethodCallDelegate(plugin, channel: channel)
     }
@@ -63,6 +68,11 @@ public class WindowPlugin: NSObject, FlutterPlugin {
         controller.onBecameVisible = { [weak self] in
             self?.windowBecameVisible()
         }
+    }
+
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
     }
 
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -90,6 +100,47 @@ public class WindowPlugin: NSObject, FlutterPlugin {
     /// Forwarded from `applicationShouldHandleReopen` (Dock reopen / second launch).
     public func handleReopen() {
         emit("activate")
+    }
+
+    private func observeScreens() {
+        let workspace = NSWorkspace.shared
+        for name in [
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification
+        ] {
+            workspace.notificationCenter.addObserver(
+                self, selector: #selector(screenVisibilityChanged), name: name, object: workspace
+            )
+        }
+        let distributed = DistributedNotificationCenter.default()
+        for name in [Self.screenLocked, Self.screenUnlocked] {
+            distributed.addObserver(
+                self,
+                selector: #selector(screenVisibilityChanged),
+                name: name,
+                object: nil,
+                suspensionBehavior: .deliverImmediately
+            )
+        }
+    }
+
+    @objc private func screenVisibilityChanged(_ notification: Notification) {
+        let wasSeen = unseenScreens.isEmpty
+        switch notification.name {
+        case NSWorkspace.screensDidWakeNotification:
+            unseenScreens.remove(NSWorkspace.screensDidSleepNotification)
+        case NSWorkspace.sessionDidBecomeActiveNotification:
+            unseenScreens.remove(NSWorkspace.sessionDidResignActiveNotification)
+        case Self.screenUnlocked:
+            unseenScreens.remove(Self.screenLocked)
+        default:
+            unseenScreens.insert(notification.name)
+        }
+        if wasSeen != unseenScreens.isEmpty {
+            emit(unseenScreens.isEmpty ? "screens-seen" : "screens-unseen")
+        }
     }
 
     // The engine resumes on activation if any app window is visible, and the status item's always is.
@@ -186,6 +237,9 @@ public class WindowPlugin: NSObject, FlutterPlugin {
                 throw PluginError(code: "not_initialized", message: "no window for the Flutter view")
             }
             controller.ensureInitialized(with: window)
+            if !self.unseenScreens.isEmpty {
+                self.emit("screens-unseen")
+            }
             return nil
         }
 

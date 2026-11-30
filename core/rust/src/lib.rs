@@ -8,6 +8,7 @@ pub mod dns_http3;
 pub mod engine;
 pub mod events;
 pub mod extras;
+mod fusion;
 pub mod ipc;
 mod legacy_defaults;
 pub mod links;
