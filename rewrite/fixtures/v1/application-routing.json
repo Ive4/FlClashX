@@ -1,0 +1,65 @@
+{
+  "defaultRoute": {
+    "kind": "profile"
+  },
+  "rules": [
+    {
+      "application": {
+        "kind": "desktopProgram",
+        "applicationId": "browser-a"
+      },
+      "route": {
+        "kind": "group",
+        "target": {
+          "kind": "manual",
+          "candidate": {
+            "group": {
+              "sourceId": "9007199254740993",
+              "name": "自动选择"
+            },
+            "nodeNameFilter": "香港"
+          }
+        },
+        "fallback": "reject"
+      }
+    },
+    {
+      "application": {
+        "kind": "desktopProgram",
+        "applicationId": "browser-b"
+      },
+      "route": {
+        "kind": "group",
+        "target": {
+          "kind": "automatic",
+          "candidates": [
+            {
+              "group": {
+                "sourceId": "9007199254740995",
+                "name": "自动选择"
+              },
+              "nodeNameFilter": "东京"
+            },
+            {
+              "group": {
+                "sourceId": "9007199254740993",
+                "name": "自动选择"
+              },
+              "nodeNameFilter": "香港"
+            }
+          ]
+        },
+        "fallback": "reject"
+      }
+    },
+    {
+      "application": {
+        "kind": "desktopProgram",
+        "applicationId": "browser-c"
+      },
+      "route": {
+        "kind": "profile"
+      }
+    }
+  ]
+}

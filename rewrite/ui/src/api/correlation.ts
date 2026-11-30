@@ -1,0 +1,158 @@
+import type {
+  BackupLocation,
+  GroupOrNode,
+  GroupRef,
+  ReadReply,
+  ReadRequest,
+  RestoreScope,
+  WriteReply,
+  WriteRequest,
+} from './generated.ts';
+
+export function matchesReadReply(request: ReadRequest, reply: ReadReply): boolean {
+  switch (request.kind) {
+    case 'runtime': return reply.kind === 'runtime';
+    case 'settings': return reply.kind === 'settings';
+    case 'profiles': {
+      if (reply.kind !== 'profiles') return false;
+      const { query } = request;
+      const result = reply.reply;
+      switch (query.kind) {
+        case 'list': return result.kind === 'list';
+        case 'detail': return result.kind === 'detail' && result.detail.summary.id === query.id;
+        case 'preview': return result.kind === 'preview'
+          && result.preview.id === query.id
+          && result.preview.revision === query.revision;
+      }
+    }
+    case 'records': {
+      if (reply.kind !== 'records') return false;
+      const { query } = request;
+      const result = reply.reply;
+      switch (query.kind) {
+        case 'detail': return result.kind === 'detail' && result.row.id === query.id;
+        case 'page': {
+          if (result.kind !== 'page') return false;
+          const feed = query.query.feed;
+          const expected = { recent: 'connection', active: 'connection', dns: 'dns', logs: 'log' }[feed];
+          return result.page.rows.every((row) => row.kind === expected);
+        }
+      }
+    }
+  }
+}
+
+function sameGroup(left: GroupRef, right: GroupRef): boolean {
+  return left.sourceId === right.sourceId && left.name === right.name;
+}
+
+function sameTarget(left: GroupOrNode, right: GroupOrNode): boolean {
+  if (left.kind === 'group') return right.kind === 'group' && sameGroup(left.group, right.group);
+  return right.kind === 'node'
+    && sameGroup(left.node.group, right.node.group)
+    && left.node.name === right.node.name;
+}
+
+function sameScope(left: RestoreScope, right: RestoreScope): boolean {
+  return left.profiles === right.profiles
+    && left.settings === right.settings
+    && left.applicationRules === right.applicationRules;
+}
+
+function sameDestination(left: BackupLocation, right: BackupLocation): boolean {
+  if (left.kind === 'localFile') return right.kind === 'localFile' && left.grant === right.grant;
+  return right.kind === 'cloudAccount' && left.accountId === right.accountId;
+}
+
+export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boolean {
+  const { requestId, action: requestAction } = request;
+  switch (requestAction.kind) {
+    case 'runtime': {
+      if (reply.kind !== 'runtime') return false;
+      const { action } = requestAction;
+      const result = reply.reply;
+      switch (action.kind) {
+        case 'setConnection': return result.kind === 'host' && result.receipt.requestId === requestId;
+        case 'setMode': return result.kind === 'core' && result.reply.kind === 'modeSet'
+          && result.reply.mode === action.mode;
+        case 'selectNode': return result.kind === 'core' && result.reply.kind === 'nodeSelected'
+          && sameGroup(result.reply.node.group, action.node.group)
+          && result.reply.node.name === action.node.name;
+        case 'testDelay': return result.kind === 'core'
+          && result.reply.kind === 'delay'
+          && sameTarget(action.target, result.reply.target);
+      }
+    }
+    case 'profiles': {
+      if (reply.kind !== 'profiles') return false;
+      const { action } = requestAction;
+      const result = reply.reply;
+      switch (action.kind) {
+        case 'import': return result.kind === 'import' && result.results.length === action.items.length;
+        case 'refresh': return result.kind === 'refresh'
+          && result.profiles.every(({ id }) => action.ids.includes(id));
+        case 'saveDraft': return result.kind === 'saveDraft' && result.profile.id === action.id;
+        case 'setEnabled': return result.kind === 'setEnabled'
+          && result.list.enabledIds.length === action.ids.length
+          && result.list.enabledIds.every((id, index) => id === action.ids[index]);
+        case 'apply': return result.kind === 'apply' && result.receipt.savedRevision === action.revision;
+      }
+    }
+    case 'settings': {
+      if (reply.kind !== 'settings') return false;
+      const { action } = requestAction;
+      switch (action.kind) {
+        case 'save': return reply.reply.kind === 'save';
+        case 'confirmReconnect': return reply.reply.kind === 'confirmReconnect'
+          && reply.reply.receipt.savedRevision === action.revision;
+      }
+    }
+    case 'records': {
+      if (reply.kind !== 'records') return false;
+      const { action } = requestAction;
+      switch (action.kind) {
+        case 'close': return reply.reply.kind === 'closed' && reply.reply.id === action.id;
+        case 'closeAll': return reply.reply.kind === 'closedAll';
+        case 'clearDns': return reply.reply.kind === 'dnsCleared';
+        case 'exportLogs': return reply.reply.kind === 'exportLogs';
+      }
+    }
+    case 'backup': {
+      if (reply.kind !== 'backup') return false;
+      const { action } = requestAction;
+      const result = reply.reply;
+      switch (action.kind) {
+        case 'preview': return result.kind === 'preview'
+          && result.preview.policy === action.policy
+          && sameScope(result.preview.scope, action.scope);
+        case 'restore': return result.kind === 'restore'
+          && result.receipt.previewId === action.request.previewId;
+        case 'export': return result.kind === 'export'
+          && sameDestination(result.receipt.destination, action.destination);
+      }
+    }
+    case 'native': {
+      if (reply.kind !== 'native') return false;
+      const { action } = requestAction;
+      const result = reply.reply;
+      switch (action.kind) {
+        case 'openPermission': return result.kind === 'permission'
+          && result.capability === action.capability;
+        case 'scanQr': return result.kind === 'qr';
+        case 'selectFile': return result.kind === 'file';
+        case 'prepareClearData': return result.kind === 'clearDataPrepared';
+        case 'confirmClearData':
+        case 'exit': return result.kind === 'ack' && result.receipt.requestId === requestId;
+      }
+    }
+    case 'update': {
+      if (reply.kind !== 'update') return false;
+      const { action } = requestAction;
+      const result = reply.reply;
+      switch (action.kind) {
+        case 'check': return result.kind === 'current' || result.kind === 'available';
+        case 'install': return result.kind === 'installed' && result.offerId === action.offerId;
+      }
+    }
+  }
+}

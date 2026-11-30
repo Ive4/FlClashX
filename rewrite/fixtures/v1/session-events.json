@@ -8,6 +8,7 @@
     "previousSequence": "9007199254740996",
     "delta": {
       "kind": "traffic",
+      "runningRevision": null,
       "traffic": {
         "uploadBytes": "1024",
         "downloadBytes": "2048",

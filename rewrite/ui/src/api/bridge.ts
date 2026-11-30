@@ -22,6 +22,7 @@ import {
   isWriteReply,
   isWriteRequest,
 } from './generated.validators.js';
+import { matchesReadReply, matchesWriteReply } from './correlation.ts';
 
 export interface AppClient {
   snapshot(): Promise<AppSnapshot>;
@@ -43,7 +44,7 @@ function requireVersion(payload: unknown): void {
   if (
     typeof payload !== 'object' || payload === null || !('version' in payload)
     || typeof payload.version !== 'number'
-    || !Number.isSafeInteger(payload.version) || payload.version < 0
+    || !Number.isInteger(payload.version) || payload.version < 0 || payload.version > 0xffff
   ) {
     throw contractError('validation_failed');
   }
@@ -69,6 +70,20 @@ export function newRequestId(): RequestId {
   const value = crypto.randomUUID();
   if (!isRequestId(value)) throw contractError('validation_failed');
   return value;
+}
+
+export function parseReadReply(request: ReadRequest, payload: unknown): ReadReply {
+  if (!isReadReply(payload) || !matchesReadReply(request, payload)) {
+    throw contractError('validation_failed');
+  }
+  return payload;
+}
+
+export function parseWriteReply(request: WriteRequest, payload: unknown): WriteReply {
+  if (!isWriteReply(payload) || !matchesWriteReply(request, payload)) {
+    throw contractError('validation_failed');
+  }
+  return payload;
 }
 
 function safeBridgeError(reason: unknown): AppError {
@@ -97,20 +112,12 @@ export function createAppClient(
 
     async read(request) {
       if (!isReadRequest(request)) throw contractError('validation_failed');
-      const reply = await invoke(COMMANDS.read, { request });
-      if (!isReadReply(reply) || reply.kind !== request.kind) {
-        throw contractError('validation_failed');
-      }
-      return reply;
+      return parseReadReply(request, await invoke(COMMANDS.read, { request }));
     },
 
     async write(request) {
       if (!isWriteRequest(request)) throw contractError('validation_failed');
-      const reply = await invoke(COMMANDS.write, { request });
-      if (!isWriteReply(reply) || reply.kind !== request.action.kind) {
-        throw contractError('validation_failed');
-      }
-      return reply;
+      return parseWriteReply(request, await invoke(COMMANDS.write, { request }));
     },
 
     async subscribe(listener) {

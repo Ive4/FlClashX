@@ -111,9 +111,50 @@ pub enum ApplicationRoute {
     Direct {},
     Reject {},
     Group {
-        group: GroupRef,
-        node_name_filter: Option<String>,
+        target: GroupRouteTarget,
+        fallback: ApplicationRouteFallback,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum GroupRouteTarget {
+    Manual { candidate: GroupCandidate },
+    Automatic { candidates: GroupCandidates },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GroupCandidate {
+    pub group: GroupRef,
+    pub node_name_filter: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "Vec<GroupCandidate>")]
+pub struct GroupCandidates(#[schemars(length(min = 1))] Vec<GroupCandidate>);
+
+impl GroupCandidates {
+    pub fn as_slice(&self) -> &[GroupCandidate] {
+        &self.0
+    }
+}
+
+impl TryFrom<Vec<GroupCandidate>> for GroupCandidates {
+    type Error = &'static str;
+
+    fn try_from(candidates: Vec<GroupCandidate>) -> Result<Self, Self::Error> {
+        if candidates.is_empty() {
+            return Err("automatic app routing requires a candidate");
+        }
+        Ok(Self(candidates))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ApplicationRouteFallback {
+    Reject,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

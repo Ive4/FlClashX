@@ -14,12 +14,14 @@ use crate::{
     records::{RecordRange, RecordRow, RecordsPage, RecordsQuery},
     runtime::{
         AppEvent, AppSnapshot, BRIDGE_VERSION, CoreReply, HostReceipt, PermissionCapability,
-        RuntimeDetail,
+        RuntimeDetail, validate_bridge_version,
     },
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
+
+pub use crate::model::UpdateOfferId;
 
 pub const SNAPSHOT_COMMAND: &str = "app_snapshot";
 pub const READ_COMMAND: &str = "app_read";
@@ -33,14 +35,15 @@ pub fn decode_event(payload: Value) -> Result<AppEvent, AppError> {
     decode_versioned(payload)
 }
 
-fn decode_versioned<T: DeserializeOwned>(payload: Value) -> Result<T, AppError> {
-    match payload.get("version").and_then(Value::as_u64) {
-        Some(version) if version == u64::from(BRIDGE_VERSION) => {
-            serde_json::from_value(payload).map_err(|_| AppError::new(ErrorCode::ValidationFailed))
-        }
-        Some(_) => Err(AppError::new(ErrorCode::VersionConflict)),
-        None => Err(AppError::new(ErrorCode::ValidationFailed)),
-    }
+fn decode_versioned<T: DeserializeOwned>(mut payload: Value) -> Result<T, AppError> {
+    let version = payload
+        .get("version")
+        .and_then(Value::as_f64)
+        .filter(|version| (0.0..=f64::from(u16::MAX)).contains(version) && version.fract() == 0.0)
+        .ok_or_else(|| AppError::new(ErrorCode::ValidationFailed))?;
+    validate_bridge_version(version as u16)?;
+    payload["version"] = Value::from(BRIDGE_VERSION);
+    serde_json::from_value(payload).map_err(|_| AppError::new(ErrorCode::ValidationFailed))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -178,11 +181,20 @@ pub enum NativeAction {
     OpenPermission { capability: PermissionCapability },
     ScanQr {},
     SelectFile {},
+    PrepareClearData {},
     ConfirmClearData { token: ClearDataToken },
     Exit {},
 }
 
 uuid_string!(ClearDataToken);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClearDataChallenge {
+    /// The host issues this token for one confirmation and enforces expiry.
+    pub token: ClearDataToken,
+    pub expires_in_seconds: u16,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
@@ -202,8 +214,6 @@ pub enum UpdateChannel {
     Stable,
     Preview,
 }
-
-uuid_string!(UpdateOfferId);
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
@@ -234,11 +244,18 @@ pub enum RecordReadReply {
 pub enum WriteReply {
     Runtime { reply: RuntimeWriteReply },
     Profiles { reply: ProfileWriteReply },
-    Settings { receipt: ApplyReceipt },
+    Settings { reply: SettingsWriteReply },
     Records { reply: RecordWriteReply },
     Backup { reply: BackupReply },
     Native { reply: NativeReply },
     Update { reply: UpdateReply },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SettingsWriteReply {
+    Save { receipt: ApplyReceipt },
+    ConfirmReconnect { receipt: ApplyReceipt },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -272,7 +289,9 @@ pub enum ProfileWriteReply {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum RecordWriteReply {
-    Ack {},
+    Closed { id: String },
+    ClosedAll {},
+    DnsCleared {},
     ExportLogs { destination: FileGrant, rows: u32 },
 }
 
@@ -297,6 +316,9 @@ pub enum NativeReply {
     File {
         grant: Option<FileGrant>,
     },
+    ClearDataPrepared {
+        challenge: ClearDataChallenge,
+    },
     Ack {
         receipt: HostReceipt,
     },
@@ -314,10 +336,6 @@ pub enum UpdateReply {
     Available {
         offer_id: UpdateOfferId,
         version: String,
-    },
-    Progress {
-        offer_id: UpdateOfferId,
-        percent: u8,
     },
     Installed {
         offer_id: UpdateOfferId,

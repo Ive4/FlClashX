@@ -196,3 +196,4 @@ impl AppError {
 
 uuid_string!(FileGrant);
 uuid_string!(CredentialRef);
+uuid_string!(UpdateOfferId);

@@ -30,10 +30,17 @@ export function applyEvent(snapshot: AppSnapshot, event: AppEvent): AppSnapshot 
   const state: RuntimeState = { ...snapshot.state };
   switch (delta.kind) {
     case 'phase': state.phase = delta.phase; break;
-    case 'core': state.core = delta.core; break;
-    case 'config': state.config = delta.config; break;
+    case 'applied':
+      state.core = delta.core;
+      state.config = delta.config;
+      break;
     case 'takeover': state.takeover = delta.takeover; break;
-    case 'traffic': state.core = { ...state.core, traffic: delta.traffic }; break;
+    case 'traffic':
+      if (delta.runningRevision === state.config.runningRevision) {
+        state.core = { ...state.core, traffic: delta.traffic };
+      }
+      break;
+    case 'update': state.update = delta.update; break;
     default: {
       const exhaustive: never = delta;
       return exhaustive;
@@ -48,7 +55,7 @@ export async function followRuntime(
   onError: (error: unknown) => void,
 ): Promise<() => void> {
   const pending: AppEvent[] = [];
-  const observedSessions = new Set<SessionId>();
+  const retiredSessions = new Set<SessionId>();
   let current: AppSnapshot | undefined;
   let draining = true;
   let closed = false;
@@ -79,11 +86,15 @@ export async function followRuntime(
 
   async function resnapshot() {
     const snapshot = parseSnapshot(await client.snapshot());
-    observedSessions.add(snapshot.cursor.sessionId);
-    if (
-      current?.cursor.sessionId === snapshot.cursor.sessionId
-      && BigInt(snapshot.cursor.sequence) <= BigInt(current.cursor.sequence)
-    ) return;
+    const session = snapshot.cursor.sessionId;
+    if (closed || retiredSessions.has(session)) return;
+    if (current) {
+      if (current.cursor.sessionId !== session) {
+        retiredSessions.add(current.cursor.sessionId);
+      } else if (BigInt(snapshot.cursor.sequence) <= BigInt(current.cursor.sequence)) {
+        return;
+      }
+    }
     publish(snapshot);
   }
 
@@ -95,9 +106,8 @@ export async function followRuntime(
         for (const event of batch) {
           if (closed) return;
           const eventSession = event.cursor.sessionId;
-          if (eventSession !== current.cursor.sessionId && !observedSessions.has(eventSession)) {
+          if (eventSession !== current.cursor.sessionId && !retiredSessions.has(eventSession)) {
             await resnapshot();
-            observedSessions.add(eventSession);
           }
           switch (cursorDecision(current.cursor, event)) {
             case 'ignore': break;

@@ -12,7 +12,6 @@
       "core": {
         "status": "ready",
         "mode": "rule",
-        "runningRevision": "9007199254740997",
         "selectedNodes": [
           {
             "group": {
@@ -62,7 +61,8 @@
           "issues": [],
           "effect": "reload"
         }
-      }
+      },
+      "update": null
     },
     "capabilities": {
       "desktopAppRoutes": true,
@@ -88,7 +88,6 @@
       "core": {
         "status": "ready",
         "mode": "rule",
-        "runningRevision": "9007199254740997",
         "selectedNodes": [
           {
             "group": {
@@ -138,7 +137,8 @@
           "issues": [],
           "effect": "reload"
         }
-      }
+      },
+      "update": null
     },
     "capabilities": {
       "desktopAppRoutes": false,
@@ -164,7 +164,6 @@
       "core": {
         "status": "stopped",
         "mode": "rule",
-        "runningRevision": null,
         "selectedNodes": [],
         "nodeCount": 0,
         "traffic": {
@@ -187,7 +186,8 @@
         "savedRevision": null,
         "runningRevision": null,
         "latestApply": null
-      }
+      },
+      "update": null
     },
     "capabilities": {
       "desktopAppRoutes": false,

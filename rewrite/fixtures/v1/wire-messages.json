@@ -45,7 +45,6 @@
           "core": {
             "status": "ready",
             "mode": "rule",
-            "runningRevision": "9007199254740997",
             "selectedNodes": [
               {
                 "group": {
@@ -95,7 +94,8 @@
               "issues": [],
               "effect": "reload"
             }
-          }
+          },
+          "update": null
         },
         "groups": [
           {
@@ -224,11 +224,9 @@
       "action": {
         "kind": "profiles",
         "action": {
-          "kind": "setEnabled",
-          "ids": [
-            "9007199254740995",
-            "9007199254740993"
-          ]
+          "kind": "apply",
+          "expected": "9007199254740997",
+          "revision": "9007199254740998"
         }
       }
     },
@@ -305,7 +303,7 @@
               "applicationRules": false
             },
             "policy": "keepExisting",
-            "applicationRuleSyncMode": "keepDestination",
+            "applicationRuleSyncMode": "merge",
             "previewId": "00000000-0000-4000-8000-000000000042"
           }
         }
@@ -328,6 +326,25 @@
         "action": {
           "kind": "install",
           "offerId": "00000000-0000-4000-8000-000000000043"
+        }
+      }
+    },
+    {
+      "requestId": "00000000-0000-4000-8000-000000000050",
+      "action": {
+        "kind": "native",
+        "action": {
+          "kind": "prepareClearData"
+        }
+      }
+    },
+    {
+      "requestId": "00000000-0000-4000-8000-000000000051",
+      "action": {
+        "kind": "native",
+        "action": {
+          "kind": "confirmClearData",
+          "token": "00000000-0000-4000-8000-000000000060"
         }
       }
     }
@@ -386,15 +403,18 @@
     },
     {
       "kind": "settings",
-      "receipt": {
-        "savedRevision": "9007199254740998",
-        "runningRevision": "9007199254740997",
-        "activeSourceIds": [
-          "9007199254740993",
-          "9007199254740995"
-        ],
-        "issues": [],
-        "effect": "reconnectRequired"
+      "reply": {
+        "kind": "save",
+        "receipt": {
+          "savedRevision": "9007199254740998",
+          "runningRevision": "9007199254740997",
+          "activeSourceIds": [
+            "9007199254740993",
+            "9007199254740995"
+          ],
+          "issues": [],
+          "effect": "reconnectRequired"
+        }
       }
     },
     {
@@ -422,7 +442,9 @@
             "9007199254740995"
           ],
           "availableRuleSyncModes": [
-            "keepDestination"
+            "merge",
+            "localOnly",
+            "cloudOnly"
           ],
           "retainedDestinationRules": 2,
           "issues": []
@@ -443,6 +465,56 @@
         "kind": "installed",
         "offerId": "00000000-0000-4000-8000-000000000043",
         "verifiedVersion": "1.2.3"
+      }
+    },
+    {
+      "kind": "settings",
+      "reply": {
+        "kind": "confirmReconnect",
+        "receipt": {
+          "savedRevision": "9007199254740998",
+          "runningRevision": "9007199254740997",
+          "activeSourceIds": [
+            "9007199254740993",
+            "9007199254740995"
+          ],
+          "issues": [],
+          "effect": "reconnectRequired"
+        }
+      }
+    },
+    {
+      "kind": "backup",
+      "reply": {
+        "kind": "restore",
+        "receipt": {
+          "previewId": "00000000-0000-4000-8000-000000000042",
+          "savedRevision": "9007199254740998",
+          "restoredProfileIds": [
+            "9007199254740993"
+          ],
+          "issues": []
+        }
+      }
+    },
+    {
+      "kind": "native",
+      "reply": {
+        "kind": "clearDataPrepared",
+        "challenge": {
+          "token": "00000000-0000-4000-8000-000000000060",
+          "expiresInSeconds": 30
+        }
+      }
+    },
+    {
+      "kind": "native",
+      "reply": {
+        "kind": "ack",
+        "receipt": {
+          "requestId": "00000000-0000-4000-8000-000000000051",
+          "disposition": "applied"
+        }
       }
     }
   ],

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { createAppClient, parseEvent, parseSnapshot, type AppClient } from './bridge.ts';
+import { createAppClient, parseEvent, parseSnapshot, parseWriteReply, type AppClient } from './bridge.ts';
 import {
   COMMANDS,
   RUNTIME_EVENT,
@@ -12,6 +12,7 @@ import {
   type ReadRequest,
 } from './generated.ts';
 import {
+  isApplicationRules,
   isAppError,
   isProfileId,
   isProfileInputs,
@@ -60,6 +61,9 @@ test('rejects an unsupported bridge version before reading its payload', () => {
   assert.throws(() => parseSnapshot({ version: 2 }), { code: 'version_conflict' });
   assert.throws(() => parseEvent({ version: 2 }), { code: 'version_conflict' });
   assert.throws(() => parseEvent({ version: '1' }), { code: 'validation_failed' });
+  assert.throws(() => parseEvent({ version: 65_536 }), { code: 'validation_failed' });
+  assert.throws(() => parseEvent({ version: 0.5 }), { code: 'validation_failed' });
+  assert.equal(parseEvent(JSON.parse(JSON.stringify(next).replace('"version":1', '"version":1.0'))).version, 1);
   assert.throws(() => parseSnapshot({ ...noConfiguration, rawPath: 'private' }), {
     code: 'validation_failed',
   });
@@ -255,3 +259,128 @@ function checkClosedUnion(request: ReadRequest) {
 }
 
 void checkClosedUnion;
+
+test('validates reply operation in both transport and mock', async () => {
+  const request: ReadRequest = { kind: 'profiles', query: { kind: 'list' } };
+  const validReplies = array(field(fixture('wire-messages.json'), 'readReplies'));
+  const preview = validReplies[1];
+  assert(isReadReply(preview));
+  assert.equal(preview.kind, 'profiles');
+  const transport = createAppClient({
+    invoke: async () => preview,
+    listen: async () => () => {},
+  }, () => {});
+  const mock = new MockAppClient(noConfiguration, { read: () => preview });
+  for (const client of [transport, mock]) {
+    await assert.rejects(client.read(request), { code: 'validation_failed' });
+  }
+});
+
+test('rechecks a new event session after a stale host snapshot', async () => {
+  const mock = new MockAppClient(noConfiguration);
+  const firstProbe = Promise.withResolvers<void>();
+  let calls = 0;
+  const published: AppSnapshot[] = [];
+  const client: AppClient = {
+    subscribe: mock.subscribe.bind(mock),
+    read: mock.read.bind(mock),
+    write: mock.write.bind(mock),
+    snapshot: async () => {
+      const snapshot = await mock.snapshot();
+      if (++calls === 2) firstProbe.resolve();
+      return snapshot;
+    },
+  };
+  const stop = await followRuntime(client, (snapshot) => published.push(snapshot), (error) => { throw error; });
+  const newSessionEvent = { ...next, cursor: { ...next.cursor, sessionId: restarted.cursor.sessionId } };
+  mock.emit(newSessionEvent);
+  await firstProbe.promise;
+  mock.replaceSnapshot(restarted);
+  mock.emit(newSessionEvent);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  stop();
+  assert.deepEqual(published.map(({ cursor }) => cursor), [noConfiguration.cursor, restarted.cursor]);
+});
+
+test('keeps the order and each filter when automatic routing uses same-name groups', () => {
+  const rules = fixture('application-routing.json');
+  assert(isApplicationRules(rules));
+  const [manual, automatic, ordinary] = rules.rules.map(({ route }) => route);
+  assert(manual?.kind === 'group' && manual.target.kind === 'manual');
+  assert(automatic?.kind === 'group' && automatic.target.kind === 'automatic');
+  assert.deepEqual(automatic.target.candidates.map(({ group, nodeNameFilter }) => [
+    group.sourceId, group.name, nodeNameFilter,
+  ]), [
+    ['9007199254740995', '自动选择', '东京'],
+    ['9007199254740993', '自动选择', '香港'],
+  ]);
+  assert.equal(automatic.fallback, 'reject');
+  assert.equal(ordinary?.kind, 'profile');
+  const emptyTarget = { ...automatic, target: { kind: 'automatic', candidates: [] } };
+  assert(!isApplicationRules({ ...rules, rules: [{ ...rules.rules[1], route: emptyTarget }] }));
+});
+
+test('publishes applied core observations and source revision together while observing updates', async () => {
+  const initial = parseSnapshot(field(scenarios, 'twoSourceSuccess'));
+  const samples = fixture('applied-events.json');
+  const recovered = parseSnapshot(field(samples, 'recovered'));
+  const applied = parseEvent(field(samples, 'applied'));
+  const download = parseEvent(field(samples, 'download'));
+  const verifying = parseEvent(field(samples, 'verify'));
+  const cleared = parseEvent(field(samples, 'cleared'));
+  const lateTraffic = parseEvent(field(samples, 'lateTraffic'));
+  assert(applied.delta.kind === 'applied');
+  assert.throws(() => parseEvent({ ...applied, delta: { kind: 'core', core: applied.delta } }), {
+    code: 'validation_failed',
+  });
+
+  const mock = new MockAppClient(initial);
+  const observed: AppSnapshot[] = [];
+  const stop = await followRuntime(mock, (snapshot) => observed.push(snapshot), (error) => { throw error; });
+  for (const event of [applied, download, verifying, cleared, lateTraffic]) mock.emit(event);
+  stop();
+
+  assert.deepEqual(observed.map(({ state }) => [
+    state.config.runningRevision,
+    state.core.selectedNodes.map(({ group }) => group.sourceId),
+    state.update?.phase.kind ?? null,
+  ]), [
+    [initial.state.config.runningRevision, ['9007199254740993', '9007199254740995'], null],
+    [recovered.state.config.runningRevision, ['9007199254740993'], null],
+    [recovered.state.config.runningRevision, ['9007199254740993'], 'downloading'],
+    [recovered.state.config.runningRevision, ['9007199254740993'], 'verifying'],
+    [recovered.state.config.runningRevision, ['9007199254740993'], null],
+    [recovered.state.config.runningRevision, ['9007199254740993'], null],
+  ]);
+  assert.deepEqual(observed[2], recovered);
+  assert.equal(observed.at(-1)?.cursor.sequence, lateTraffic.cursor.sequence);
+  assert.equal(observed.at(-1)?.state.core.traffic.downloadBytes, '0');
+});
+
+test('correlates host acknowledgments, restore previews, and verified update receipts', () => {
+  const messages = fixture('wire-messages.json');
+  const requests = array(field(messages, 'writes'));
+  const replies = array(field(messages, 'writeReplies'));
+  const identities = [[6, 8], [8, 6], [9, 9], [10, 10]];
+  for (const ids of identities) {
+    const [requestIndex, replyIndex] = ids;
+    assert(requestIndex !== undefined && replyIndex !== undefined);
+    const request = requests[requestIndex];
+    assert(isWriteRequest(request));
+    assert.deepEqual(parseWriteReply(request, replies[replyIndex]), replies[replyIndex]);
+  }
+  const [first] = requests;
+  const confirm = requests[10];
+  const acknowledgment = replies[10];
+  const restore = requests[6];
+  const install = requests[8];
+  assert(isWriteRequest(first) && isWriteRequest(confirm) && isWriteRequest(restore) && isWriteRequest(install));
+  assert(isWriteReply(acknowledgment) && acknowledgment.kind === 'native' && acknowledgment.reply.kind === 'ack');
+  assert.throws(() => parseWriteReply({ ...confirm, requestId: first.requestId }, acknowledgment), {
+    code: 'validation_failed',
+  });
+  assert.throws(() => parseWriteReply(restore, replies[4]), { code: 'validation_failed' });
+  assert.throws(() => parseWriteReply(install, { kind: 'update', reply: { kind: 'current' } }), {
+    code: 'validation_failed',
+  });
+});

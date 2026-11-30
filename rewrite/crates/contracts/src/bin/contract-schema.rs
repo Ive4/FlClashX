@@ -1,5 +1,5 @@
 use flclash_contracts::{
-    config::ProfileInputs,
+    config::{ApplicationRules, ProfileInputs},
     model::AppError,
     runtime::{AppEvent, AppSnapshot, BRIDGE_VERSION, RUNTIME_EVENT},
     wire::{
@@ -14,6 +14,7 @@ use serde_json::json;
 #[schemars(rename = "ContractV1", deny_unknown_fields)]
 #[allow(dead_code)]
 struct ContractV1 {
+    application_rules: ApplicationRules,
     app_error: AppError,
     app_event: AppEvent,
     app_snapshot: AppSnapshot,

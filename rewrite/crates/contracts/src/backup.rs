@@ -45,9 +45,11 @@ pub enum ConflictPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ApplicationRuleSyncMode {
-    KeepDestination,
-    PortableOnly,
-    Replace,
+    /// Merge same-platform rules. A local rule takes precedence on conflict.
+    Merge,
+    LocalOnly,
+    /// Keep valid local rules if the cloud backup lacks a matching platform.
+    CloudOnly,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -65,6 +67,7 @@ pub struct RestorePreview {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RestoreReceipt {
+    pub preview_id: RestorePreviewId,
     pub saved_revision: ProfileRevision,
     pub restored_profile_ids: Vec<ProfileId>,
     pub issues: Vec<AppError>,

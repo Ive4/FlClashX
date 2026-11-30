@@ -183,3 +183,84 @@ fn wire_fixtures_round_trip() {
         round_trip::<AppError>(value.clone());
     }
 }
+
+#[test]
+fn application_routes_keep_ordered_filtered_candidates_by_source() {
+    use flclash_contracts::config::ApplicationRules;
+    let rules: Value = serde_json::from_str(include_str!(
+        "../../../fixtures/v1/application-routing.json"
+    ))
+    .unwrap();
+    round_trip::<ApplicationRules>(rules.clone());
+    let route = &rules["rules"][1]["route"];
+    assert_eq!(
+        route["target"]["candidates"][0]["group"]["name"],
+        route["target"]["candidates"][1]["group"]["name"]
+    );
+    assert_ne!(
+        route["target"]["candidates"][0]["group"]["sourceId"],
+        route["target"]["candidates"][1]["group"]["sourceId"]
+    );
+    let mut invalid = rules;
+    invalid["rules"][1]["route"]["target"]["candidates"] = json!([]);
+    assert!(serde_json::from_value::<ApplicationRules>(invalid).is_err());
+}
+
+#[test]
+fn bridge_classifies_integral_versions_within_u16() {
+    assert_eq!(
+        decode_event(serde_json::from_str(r#"{"version":2.0}"#).unwrap())
+            .unwrap_err()
+            .code,
+        ErrorCode::VersionConflict
+    );
+    assert_eq!(
+        decode_event(json!({"version": 65536})).unwrap_err().code,
+        ErrorCode::ValidationFailed
+    );
+    let snapshot = decode_snapshot(
+        serde_json::from_str::<Value>(include_str!("../../../fixtures/v1/scenarios.json")).unwrap()
+            ["noConfiguration"]
+            .clone(),
+    )
+    .unwrap();
+    let mut raw = serde_json::to_value(snapshot).unwrap();
+    raw["version"] = json!(1.0);
+    assert_eq!(decode_snapshot(raw).unwrap().version, 1);
+}
+
+#[test]
+fn runtime_events_pair_applied_state_and_recover_update_progress() {
+    use flclash_contracts::runtime::RuntimeDelta;
+    let events: Value =
+        serde_json::from_str(include_str!("../../../fixtures/v1/applied-events.json")).unwrap();
+    let recovered = decode_snapshot(events["recovered"].clone()).unwrap();
+    let applied = decode_event(events["applied"].clone()).unwrap();
+    let RuntimeDelta::Applied { core, config } = applied.delta else {
+        panic!("expected applied runtime delta");
+    };
+    assert_eq!(*core, recovered.state.core);
+    assert_eq!(*config, recovered.state.config);
+    assert_eq!(
+        core.selected_nodes[0].group.source_id,
+        config.active_source_ids[0]
+    );
+    let download = decode_event(events["download"].clone()).unwrap();
+    assert_eq!(
+        download.delta,
+        RuntimeDelta::Update {
+            update: recovered.state.update
+        }
+    );
+    assert!(decode_event(events["verify"].clone()).is_ok());
+    assert_eq!(
+        decode_event(events["cleared"].clone()).unwrap().delta,
+        RuntimeDelta::Update { update: None }
+    );
+    let mut partial = events["applied"].clone();
+    partial["delta"] = json!({"kind": "config", "config": config});
+    assert_eq!(
+        decode_event(partial).unwrap_err().code,
+        ErrorCode::ValidationFailed
+    );
+}

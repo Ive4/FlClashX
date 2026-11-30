@@ -1,4 +1,4 @@
-import { contractError, type AppClient } from './bridge.ts';
+import { contractError, parseReadReply, parseWriteReply, type AppClient } from './bridge.ts';
 import type {
   AppEvent,
   AppSnapshot,
@@ -8,6 +8,7 @@ import type {
   WriteReply,
   WriteRequest,
 } from './generated.ts';
+import { isReadRequest, isWriteRequest } from './generated.validators.js';
 import { applyEvent, cursorDecision } from './runtime.ts';
 
 interface MockHandlers {
@@ -31,20 +32,22 @@ export class MockAppClient implements AppClient {
   }
 
   async read(request: ReadRequest): Promise<ReadReply> {
+    if (!isReadRequest(request)) throw contractError('validation_failed');
     if (!this.#handlers.read) throw contractError('unsupported_config');
-    return this.#handlers.read(request);
+    return parseReadReply(request, await this.#handlers.read(request));
   }
 
-  write(request: WriteRequest): Promise<WriteReply> {
+  async write(request: WriteRequest): Promise<WriteReply> {
+    if (!isWriteRequest(request)) throw contractError('validation_failed');
     const recorded = this.#receipts.get(request.requestId);
-    if (recorded) return recorded;
+    if (recorded) return parseWriteReply(request, await recorded);
 
     const receipt = Promise.resolve().then(() => {
       if (!this.#handlers.write) throw contractError('unsupported_config');
       return this.#handlers.write(request);
     });
     this.#receipts.set(request.requestId, receipt);
-    return receipt;
+    return parseWriteReply(request, await receipt);
   }
 
   async subscribe(listener: (event: AppEvent) => void): Promise<() => void> {

@@ -17,20 +17,22 @@ export type RuntimeDelta =
       phase: RuntimePhase;
     }
   | {
-      core: CoreSnapshot;
-      kind: 'core';
+      config: ActiveConfig;
+      core: CoreObservation;
+      kind: 'applied';
     }
   | {
       kind: 'takeover';
       takeover: TakeoverState;
     }
   | {
-      config: ActiveConfig;
-      kind: 'config';
+      kind: 'traffic';
+      runningRevision: ProfileRevision | null;
+      traffic: TrafficSummary;
     }
   | {
-      kind: 'traffic';
-      traffic: TrafficSummary;
+      kind: 'update';
+      update: UpdateState | null;
     };
 export type RuntimePhase =
   | {
@@ -57,12 +59,25 @@ export type RuntimePhase =
       kind: 'failed';
     };
 export type PermissionCapability = 'systemProxy' | 'tun' | 'vpn' | 'qrCameraImport' | 'backgroundControls';
-export type Mode = 'rule' | 'global' | 'direct';
+export type ApplyEffect = 'draftOnly' | 'liveUpdate' | 'reload' | 'reconnectRequired';
 export type ProfileRevision = Brand<'ProfileRevision'>;
+export type Mode = 'rule' | 'global' | 'direct';
 export type CoreStatus = 'stopped' | 'starting' | 'ready' | 'failed';
 export type ByteCount = Brand<'ByteCount'>;
 export type TakeoverStatus = 'off' | 'applying' | 'on' | 'failed' | 'unsupported';
-export type ApplyEffect = 'draftOnly' | 'liveUpdate' | 'reload' | 'reconnectRequired';
+export type UpdateOfferId = Brand<'UpdateOfferId'>;
+export type UpdatePhase =
+  | {
+      downloaded: ByteCount;
+      kind: 'downloading';
+      total: ByteCount | null;
+    }
+  | {
+      kind: 'verifying';
+    }
+  | {
+      kind: 'installing';
+    };
 export type ApplicationRoute =
   | {
       kind: 'profile';
@@ -74,10 +89,24 @@ export type ApplicationRoute =
       kind: 'reject';
     }
   | {
-      group: GroupRef;
+      fallback: ApplicationRouteFallback;
       kind: 'group';
-      nodeNameFilter: string | null;
+      target: GroupRouteTarget;
     };
+export type ApplicationRouteFallback = 'reject';
+export type GroupRouteTarget =
+  | {
+      candidate: GroupCandidate;
+      kind: 'manual';
+    }
+  | {
+      candidates: GroupCandidates;
+      kind: 'automatic';
+    };
+/**
+ * @minItems 1
+ */
+export type GroupCandidates = [GroupCandidate, ...GroupCandidate[]];
 export type ApplicationRef =
   | {
       applicationId: string;
@@ -222,7 +251,7 @@ export type WriteReply =
     }
   | {
       kind: 'settings';
-      receipt: ApplyReceipt;
+      reply: SettingsWriteReply;
     }
   | {
       kind: 'records';
@@ -253,7 +282,12 @@ export type IntentDisposition = 'applied' | 'coalesced' | 'superseded';
 export type RequestId = Brand<'RequestId'>;
 export type CoreReply =
   | {
-      kind: 'accepted';
+      kind: 'modeSet';
+      mode: Mode;
+    }
+  | {
+      kind: 'nodeSelected';
+      node: NodeRef;
     }
   | {
       kind: 'delay';
@@ -300,9 +334,25 @@ export type ImportResult =
       error: AppError;
       kind: 'failed';
     };
+export type SettingsWriteReply =
+  | {
+      kind: 'save';
+      receipt: ApplyReceipt;
+    }
+  | {
+      kind: 'confirmReconnect';
+      receipt: ApplyReceipt;
+    };
 export type RecordWriteReply =
   | {
-      kind: 'ack';
+      id: string;
+      kind: 'closed';
+    }
+  | {
+      kind: 'closedAll';
+    }
+  | {
+      kind: 'dnsCleared';
     }
   | {
       destination: FileGrant;
@@ -323,7 +373,7 @@ export type BackupReply =
       kind: 'export';
       receipt: ExportReceipt;
     };
-export type ApplicationRuleSyncMode = 'keepDestination' | 'portableOnly' | 'replace';
+export type ApplicationRuleSyncMode = 'localOnly' | 'merge' | 'cloudOnly';
 export type ConflictPolicy = 'keepExisting' | 'replaceExisting' | 'keepBoth';
 export type RestorePreviewId = Brand<'RestorePreviewId'>;
 export type BackupLocation =
@@ -351,9 +401,14 @@ export type NativeReply =
       kind: 'file';
     }
   | {
+      challenge: ClearDataChallenge;
+      kind: 'clearDataPrepared';
+    }
+  | {
       kind: 'ack';
       receipt: HostReceipt;
     };
+export type ClearDataToken = Brand<'ClearDataToken'>;
 export type UpdateReply =
   | {
       kind: 'current';
@@ -364,16 +419,10 @@ export type UpdateReply =
       version: string;
     }
   | {
-      kind: 'progress';
-      offerId: UpdateOfferId;
-      percent: number;
-    }
-  | {
       kind: 'installed';
       offerId: UpdateOfferId;
       verifiedVersion: string;
     };
-export type UpdateOfferId = Brand<'UpdateOfferId'>;
 export type WriteAction =
   | {
       action: RuntimeAction;
@@ -513,13 +562,15 @@ export type NativeAction =
       kind: 'selectFile';
     }
   | {
+      kind: 'prepareClearData';
+    }
+  | {
       kind: 'confirmClearData';
       token: ClearDataToken;
     }
   | {
       kind: 'exit';
     };
-export type ClearDataToken = Brand<'ClearDataToken'>;
 export type UpdateAction =
   | {
       channel: UpdateChannel;
@@ -535,6 +586,7 @@ export interface ContractV1 {
   app_error: AppError;
   app_event: AppEvent;
   app_snapshot: AppSnapshot;
+  application_rules: ApplicationRules;
   profile_inputs: ProfileInputs;
   read_reply: ReadReply;
   read_request: ReadRequest;
@@ -557,10 +609,23 @@ export interface EventCursor {
   sequence: Sequence;
   sessionId: SessionId;
 }
-export interface CoreSnapshot {
+export interface ActiveConfig {
+  activeSourceIds: ProfileId[];
+  latestApply: ApplyReceipt | null;
+  primaryProfile: ProfileId | null;
+  runningRevision: ProfileRevision | null;
+  savedRevision: ProfileRevision | null;
+}
+export interface ApplyReceipt {
+  activeSourceIds: ProfileId[];
+  effect: ApplyEffect;
+  issues: AppError[];
+  runningRevision: ProfileRevision | null;
+  savedRevision: ProfileRevision;
+}
+export interface CoreObservation {
   mode: Mode;
   nodeCount: number;
-  runningRevision: ProfileRevision | null;
   selectedNodes: NodeRef[];
   status: CoreStatus;
   traffic: TrafficSummary;
@@ -586,19 +651,9 @@ export interface TakeoverState {
   vpn: TakeoverStatus;
   vpnHttpProxy: TakeoverStatus;
 }
-export interface ActiveConfig {
-  activeSourceIds: ProfileId[];
-  latestApply: ApplyReceipt | null;
-  primaryProfile: ProfileId | null;
-  runningRevision: ProfileRevision | null;
-  savedRevision: ProfileRevision | null;
-}
-export interface ApplyReceipt {
-  activeSourceIds: ProfileId[];
-  effect: ApplyEffect;
-  issues: AppError[];
-  runningRevision: ProfileRevision | null;
-  savedRevision: ProfileRevision;
+export interface UpdateState {
+  offerId: UpdateOfferId;
+  phase: UpdatePhase;
 }
 export interface AppSnapshot {
   capabilities: Capabilities;
@@ -618,9 +673,22 @@ export interface Capabilities {
 }
 export interface RuntimeState {
   config: ActiveConfig;
-  core: CoreSnapshot;
+  core: CoreObservation;
   phase: RuntimePhase;
   takeover: TakeoverState;
+  update: UpdateState | null;
+}
+export interface ApplicationRules {
+  defaultRoute: ApplicationRoute;
+  rules: ApplicationRule[];
+}
+export interface GroupCandidate {
+  group: GroupRef;
+  nodeNameFilter: string | null;
+}
+export interface ApplicationRule {
+  application: ApplicationRef;
+  route: ApplicationRoute;
 }
 export interface ProfileInputs {
   applicationRules: ApplicationRules;
@@ -628,14 +696,6 @@ export interface ProfileInputs {
   enabledIds: ProfileId[];
   overrides: SettingsOverrides;
   sources: ConfigSource[];
-}
-export interface ApplicationRules {
-  defaultRoute: ApplicationRoute;
-  rules: ApplicationRule[];
-}
-export interface ApplicationRule {
-  application: ApplicationRef;
-  route: ApplicationRoute;
 }
 export interface SettingsOverrides {
   allowLan?: boolean | null;
@@ -775,12 +835,20 @@ export interface RestoreScope {
 }
 export interface RestoreReceipt {
   issues: AppError[];
+  previewId: RestorePreviewId;
   restoredProfileIds: ProfileId[];
   savedRevision: ProfileRevision;
 }
 export interface ExportReceipt {
   destination: BackupLocation;
   writtenProfiles: number;
+}
+export interface ClearDataChallenge {
+  expiresInSeconds: number;
+  /**
+   * The host issues this token for one confirmation and enforces expiry.
+   */
+  token: ClearDataToken;
 }
 export interface WriteRequest {
   action: WriteAction;

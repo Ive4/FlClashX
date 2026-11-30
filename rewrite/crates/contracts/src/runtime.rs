@@ -2,7 +2,7 @@ use crate::{
     config::ApplyReceipt,
     model::{
         AppError, ByteCount, ErrorCode, GroupOrNode, GroupRef, Mode, NodeRef, ProfileId,
-        ProfileRevision, RequestId, Sequence, SessionId,
+        ProfileRevision, RequestId, Sequence, SessionId, UpdateOfferId,
     },
 };
 use schemars::JsonSchema;
@@ -70,22 +70,40 @@ pub struct AppEvent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum RuntimeDelta {
-    Phase { phase: RuntimePhase },
-    Core { core: CoreSnapshot },
-    Takeover { takeover: TakeoverState },
-    Config { config: ActiveConfig },
-    Traffic { traffic: TrafficSummary },
+    Phase {
+        phase: RuntimePhase,
+    },
+    Applied {
+        core: Box<CoreObservation>,
+        config: Box<ActiveConfig>,
+    },
+    Takeover {
+        takeover: TakeoverState,
+    },
+    Traffic {
+        running_revision: Option<ProfileRevision>,
+        traffic: TrafficSummary,
+    },
+    Update {
+        update: Option<UpdateState>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuntimeState {
     pub phase: RuntimePhase,
-    pub core: CoreSnapshot,
+    pub core: CoreObservation,
     pub takeover: TakeoverState,
     pub config: ActiveConfig,
+    pub update: Option<UpdateState>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -113,12 +131,36 @@ pub enum PermissionCapability {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CoreSnapshot {
+    pub running_revision: Option<ProfileRevision>,
+    pub observation: CoreObservation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CoreObservation {
     pub status: CoreStatus,
     pub mode: Mode,
-    pub running_revision: Option<ProfileRevision>,
     pub selected_nodes: Vec<NodeRef>,
     pub node_count: u32,
     pub traffic: TrafficSummary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateState {
+    pub offer_id: UpdateOfferId,
+    pub phase: UpdatePhase,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum UpdatePhase {
+    Downloading {
+        downloaded: ByteCount,
+        total: Option<ByteCount>,
+    },
+    Verifying {},
+    Installing {},
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -227,7 +269,12 @@ pub enum IntentDisposition {
     deny_unknown_fields
 )]
 pub enum CoreReply {
-    Accepted {},
+    ModeSet {
+        mode: Mode,
+    },
+    NodeSelected {
+        node: NodeRef,
+    },
     Delay {
         target: GroupOrNode,
         samples: Vec<NodeSummary>,

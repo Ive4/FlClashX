@@ -1,0 +1,190 @@
+{
+  "applied": {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000002",
+      "sequence": "9007199254740994"
+    },
+    "previousSequence": "9007199254740993",
+    "delta": {
+      "kind": "applied",
+      "core": {
+        "status": "ready",
+        "mode": "rule",
+        "selectedNodes": [
+          {
+            "group": {
+              "sourceId": "9007199254740993",
+              "name": "自动选择"
+            },
+            "name": "DIRECT"
+          }
+        ],
+        "nodeCount": 1,
+        "traffic": {
+          "uploadBytes": "0",
+          "downloadBytes": "0",
+          "uploadRate": "0",
+          "downloadRate": "0"
+        }
+      },
+      "config": {
+        "primaryProfile": "9007199254740993",
+        "activeSourceIds": [
+          "9007199254740993"
+        ],
+        "savedRevision": "9007199254740998",
+        "runningRevision": "9007199254740998",
+        "latestApply": {
+          "savedRevision": "9007199254740998",
+          "runningRevision": "9007199254740998",
+          "activeSourceIds": [
+            "9007199254740993"
+          ],
+          "issues": [],
+          "effect": "reload"
+        }
+      }
+    }
+  },
+  "download": {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000002",
+      "sequence": "9007199254740995"
+    },
+    "previousSequence": "9007199254740994",
+    "delta": {
+      "kind": "update",
+      "update": {
+        "offerId": "00000000-0000-4000-8000-000000000043",
+        "phase": {
+          "kind": "downloading",
+          "downloaded": "10",
+          "total": "20"
+        }
+      }
+    }
+  },
+  "verify": {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000002",
+      "sequence": "9007199254740996"
+    },
+    "previousSequence": "9007199254740995",
+    "delta": {
+      "kind": "update",
+      "update": {
+        "offerId": "00000000-0000-4000-8000-000000000043",
+        "phase": {
+          "kind": "verifying"
+        }
+      }
+    }
+  },
+  "cleared": {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000002",
+      "sequence": "9007199254740997"
+    },
+    "previousSequence": "9007199254740996",
+    "delta": {
+      "kind": "update",
+      "update": null
+    }
+  },
+  "recovered": {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000002",
+      "sequence": "9007199254740995"
+    },
+    "state": {
+      "phase": {
+        "kind": "running"
+      },
+      "core": {
+        "status": "ready",
+        "mode": "rule",
+        "selectedNodes": [
+          {
+            "group": {
+              "sourceId": "9007199254740993",
+              "name": "自动选择"
+            },
+            "name": "DIRECT"
+          }
+        ],
+        "nodeCount": 1,
+        "traffic": {
+          "uploadBytes": "0",
+          "downloadBytes": "0",
+          "uploadRate": "0",
+          "downloadRate": "0"
+        }
+      },
+      "takeover": {
+        "localListener": "on",
+        "systemProxy": "on",
+        "tun": "on",
+        "vpn": "unsupported",
+        "vpnHttpProxy": "unsupported"
+      },
+      "config": {
+        "primaryProfile": "9007199254740993",
+        "activeSourceIds": [
+          "9007199254740993"
+        ],
+        "savedRevision": "9007199254740998",
+        "runningRevision": "9007199254740998",
+        "latestApply": {
+          "savedRevision": "9007199254740998",
+          "runningRevision": "9007199254740998",
+          "activeSourceIds": [
+            "9007199254740993"
+          ],
+          "issues": [],
+          "effect": "reload"
+        }
+      },
+      "update": {
+        "offerId": "00000000-0000-4000-8000-000000000043",
+        "phase": {
+          "kind": "downloading",
+          "downloaded": "10",
+          "total": "20"
+        }
+      }
+    },
+    "capabilities": {
+      "desktopAppRoutes": true,
+      "systemProxy": true,
+      "tun": true,
+      "managedPerAppVpn": false,
+      "androidPackageLists": false,
+      "qrImageImport": true,
+      "qrCameraImport": false,
+      "backgroundControls": true
+    }
+  },
+  "lateTraffic": {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000002",
+      "sequence": "9007199254740998"
+    },
+    "previousSequence": "9007199254740997",
+    "delta": {
+      "kind": "traffic",
+      "runningRevision": "9007199254740997",
+      "traffic": {
+        "uploadBytes": "0",
+        "downloadBytes": "12345",
+        "uploadRate": "0",
+        "downloadRate": "0"
+      }
+    }
+  }
+}
