@@ -304,13 +304,14 @@ fn scope_source(root: &mut Map<String, Value>, id: i64, qualify: bool) -> Result
     static_proxies.sort();
     let mut providers: Vec<_> = names.providers.keys().cloned().collect();
     providers.sort();
+    let outbound = |name: &str| scope_outbound_reference(&names.outbounds, &prefix, name);
     for node in root
         .get_mut("proxies")
         .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
     {
-        rewrite_fields(node, &names.outbounds, &["name", "dialer-proxy"]);
+        rewrite_fields(node, &["name", "dialer-proxy"], outbound);
         rewrite_servers(node, &names.outbounds, &["dns"]);
     }
     for group in root
@@ -327,7 +328,7 @@ fn scope_source(root: &mut Map<String, Value>, id: i64, qualify: bool) -> Result
     ] {
         if let Some(section) = root.get_mut(key).and_then(Value::as_object_mut) {
             rewrite_keys(section, aliases, |provider| {
-                rewrite_fields(provider, &names.outbounds, &["proxy", "dialer-proxy"]);
+                rewrite_fields(provider, &["proxy", "dialer-proxy"], outbound);
                 if key == "proxy-providers" && provider.is_object() {
                     if provider["override"].is_null() {
                         provider["override"] = json!({});
@@ -342,13 +343,9 @@ fn scope_source(root: &mut Map<String, Value>, id: i64, qualify: bool) -> Result
                         provider["override"]["additional-prefix"] =
                             json!(format!("{prefix}{existing}"));
                     }
-                    rewrite_fields(
-                        &mut provider["override"],
-                        &names.outbounds,
-                        &["dialer-proxy"],
-                    );
+                    rewrite_fields(&mut provider["override"], &["dialer-proxy"], outbound);
                     for node in provider["payload"].as_array_mut().into_iter().flatten() {
-                        rewrite_fields(node, &names.outbounds, &["dialer-proxy"]);
+                        rewrite_fields(node, &["dialer-proxy"], outbound);
                         rewrite_servers(node, &names.outbounds, &["dns"]);
                     }
                 }
@@ -370,11 +367,11 @@ fn scope_source(root: &mut Map<String, Value>, id: i64, qualify: bool) -> Result
             .into_iter()
             .flatten()
         {
-            rewrite_fields(item, &names.outbounds, &["proxy"]);
+            rewrite_fields(item, &["proxy"], outbound);
         }
     }
     if let Some(ntp) = root.get_mut("ntp") {
-        rewrite_fields(ntp, &names.outbounds, &["dialer-proxy"]);
+        rewrite_fields(ntp, &["dialer-proxy"], outbound);
     }
     if let Some(dns) = root.get_mut("dns") {
         rewrite_dns(dns, &names);
@@ -460,18 +457,21 @@ fn scope_group(
             );
         }
     }
+    let outbound = |name: &str| scope_outbound_reference(&names.outbounds, prefix, name);
     group["proxies"] = json!(members
         .iter()
-        .map(|name| lookup(&names.outbounds, name))
+        .map(|name| outbound(name))
         .collect::<Vec<_>>());
     if let Some(providers) = group.get_mut("use") {
-        rewrite_strings(providers, |name| lookup(&names.providers, name).to_owned());
+        rewrite_strings(providers, |name| {
+            scope_reference(&names.providers, prefix, name)
+        });
     }
     group["source-name-prefix"] = json!(prefix);
     rewrite_fields(
         group,
-        &names.outbounds,
         &["name", "empty-fallback", "default-selected"],
+        outbound,
     );
     if let Some(positions) = group.get_mut("use-position").and_then(Value::as_object_mut) {
         rewrite_keys(positions, &names.providers, |_| {});
@@ -649,11 +649,11 @@ fn percent_decode(text: &str) -> String {
         .map_or_else(String::new, |(key, _)| key.into_owned())
 }
 
-fn rewrite_fields(value: &mut Value, names: &Names, fields: &[&str]) {
+fn rewrite_fields(value: &mut Value, fields: &[&str], rewrite: impl Fn(&str) -> String) {
     for field in fields {
         if let Some(value) = value.get_mut(field) {
-            if let Some(name) = value.as_str().and_then(|name| names.get(name)) {
-                *value = json!(name);
+            if let Some(name) = value.as_str() {
+                *value = json!(rewrite(name));
             }
         }
     }
@@ -688,6 +688,21 @@ fn rewrite_strings(value: &mut Value, rewrite: impl Fn(&str) -> String) {
 
 fn lookup<'a>(names: &'a Names, name: &'a str) -> &'a str {
     names.get(name).map_or(name, String::as_str)
+}
+
+fn scope_reference(names: &Names, prefix: &str, name: &str) -> String {
+    names
+        .get(name)
+        .map_or_else(|| format!("{prefix}{name}"), String::clone)
+}
+
+fn scope_outbound_reference(names: &Names, prefix: &str, name: &str) -> String {
+    match name {
+        "" | "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "PASS-RULE" | "COMPATIBLE" => {
+            lookup(names, name).to_owned()
+        }
+        _ => scope_reference(names, prefix, name),
+    }
 }
 
 fn read_strings(value: &Value) -> Result<Vec<String>> {
@@ -936,6 +951,54 @@ dns:
             .unwrap_err()
             .to_string()
             .contains("Duplicate fusion source"));
+    }
+
+    #[test]
+    fn fused_sources_keep_unresolved_group_edges_local() {
+        let first = r#"
+proxies:
+  - {name: primary, type: socks5, server: 127.0.0.1, port: 1080, dialer-proxy: flclash-42-exit}
+proxy-groups:
+  - name: local
+    type: select
+    proxies: [primary, flclash-42-exit, DIRECT]
+    use: [nodes, flclash-42-nodes]
+    default-selected: flclash-42-exit
+    empty-fallback: REJECT
+proxy-providers:
+  nodes: {type: file, path: first.yaml, proxy: flclash-42-exit}
+"#;
+        let second = r#"
+proxy-groups:
+  - {name: exit, type: select, proxies: [DIRECT]}
+proxy-providers:
+  nodes: {type: file, path: second.yaml, proxy: DIRECT}
+"#;
+        let base = json!({"sources":[{"id":17,"yaml":first},{"id":42,"yaml":second}]});
+        let document = profile::merge(&base, std::path::Path::new("")).unwrap();
+        let local = &document["proxy-groups"][0];
+        assert_eq!(
+            local["proxies"],
+            json!(["flclash-17-primary", "flclash-17-flclash-42-exit", "DIRECT"])
+        );
+        assert_eq!(
+            local["use"],
+            json!(["flclash-17-nodes", "flclash-17-flclash-42-nodes"])
+        );
+        assert_eq!(local["default-selected"], "flclash-17-flclash-42-exit");
+        assert_eq!(local["empty-fallback"], "REJECT");
+        assert_eq!(
+            document["proxies"][0]["dialer-proxy"],
+            "flclash-17-flclash-42-exit"
+        );
+        assert_eq!(
+            document["proxy-providers"]["flclash-17-nodes"]["proxy"],
+            "flclash-17-flclash-42-exit"
+        );
+        assert_eq!(
+            document["proxy-providers"]["flclash-42-nodes"]["proxy"],
+            "DIRECT"
+        );
     }
 
     #[test]
