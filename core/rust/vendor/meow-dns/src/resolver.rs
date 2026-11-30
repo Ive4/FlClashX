@@ -268,17 +268,32 @@ impl FallbackFilter {
         if self.geoip_enabled {
             if let Some(reader) = &self.geoip_reader {
                 for addr in addrs {
-                    if let Some(record) = reader
-                        .lookup(*addr)
-                        .ok()
-                        .and_then(|r| r.decode::<maxminddb::geoip2::Country>().ok())
-                        .flatten()
-                    {
-                        let code = record.country.iso_code;
-                        match code {
-                            Some(c) if c == self.geoip_code.as_str() => {}
-                            _ => return true,
-                        }
+                    let Ok(record) = reader.lookup(*addr) else {
+                        continue;
+                    };
+                    let matches = match reader.metadata.database_type.as_str() {
+                        "Meta-geoip0" | "sing-geoip" => record
+                            .decode::<&str>()
+                            .ok()
+                            .flatten()
+                            .map(|code| code.eq_ignore_ascii_case(&self.geoip_code))
+                            .or_else(|| {
+                                record.decode::<Vec<&str>>().ok().flatten().map(|codes| {
+                                    codes
+                                        .iter()
+                                        .any(|code| code.eq_ignore_ascii_case(&self.geoip_code))
+                                })
+                            }),
+                        _ => record
+                            .decode::<maxminddb::geoip2::Country>()
+                            .ok()
+                            .flatten()
+                            .map(|record| {
+                                record.country.iso_code == Some(self.geoip_code.as_str())
+                            }),
+                    };
+                    if matches == Some(false) {
+                        return true;
                     }
                 }
             }

@@ -1833,9 +1833,26 @@ pub async fn reconcile_dns_config(
         // keep working but miss every later `PUT /providers/rules/{name}`
         // refresh (issue #533 review). Rebuild whenever either side has
         // them, even when the raw inputs compare equal.
+        let captures_geoip = |raw: &RawConfig| {
+            raw.dns.as_ref().is_some_and(|dns| {
+                dns.enable.unwrap_or(false)
+                    && dns
+                        .fallback
+                        .as_ref()
+                        .is_some_and(|servers| !servers.is_empty())
+                    && dns
+                        .fallback_filter
+                        .as_ref()
+                        .and_then(|filter| filter.geoip)
+                        .unwrap_or(true)
+            })
+        };
+        // The MMDB can change at the same path without changing raw DNS inputs.
         dns_inputs_equal(&old, candidate)
             && !dns_uses_runtime_refs(&old)
             && !dns_uses_runtime_refs(candidate)
+            && !captures_geoip(&old)
+            && !captures_geoip(candidate)
     };
     if unchanged {
         return Ok(None);

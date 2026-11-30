@@ -33,8 +33,8 @@ import '../helpers/test_profiles.dart';
 
 class _MockCoreHandlerInterface extends Mock implements CoreHandlerInterface {}
 
-// checkAndUpdateAndCopy checks the file system before it refreshes, so its
-// failure tests need appPath to resolve to a real, writable directory.
+class _LocalSubscriptionHttpOverrides extends HttpOverrides {}
+
 class _ListenerHandoffFailureSetupAction extends SetupAction {
   final List<bool> coreRunningCalls = [];
 
@@ -1291,37 +1291,63 @@ void main() {
       }
     });
 
-    test(
-      'a refresh failure still runs core.setupConfig and preloadInvoke',
-      () async {
-        final profile = Profile.normal(label: 'p', url: 'http://127.0.0.1:9/');
-        final core = _MockCoreHandlerInterface();
-        when(() => core.setupConfig(any())).thenAnswer((_) async => '');
-        var preloadRan = false;
-        final scoped = ProviderContainer(
-          overrides: [
-            profilesProvider.overrideWith(() => TestProfiles([profile])),
-            currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
-            setupStateProvider.overrideWith((_, _) => nullProfileSetupState),
-            coreHandlerProvider.overrideWithValue(CoreController.scoped(core)),
-            setupActionProvider.overrideWith(SetupAction.new),
-          ],
-        );
-        addTearDown(scoped.dispose);
+    for (final initialized in [false, true]) {
+      test(
+        initialized
+            ? 'a post-start missing-file download failure does not skip setup'
+            : 'startup never downloads even when the subscription file is missing',
+        () async {
+          final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          addTearDown(() => server.close(force: true));
+          var downloads = 0;
+          server.listen((request) async {
+            downloads++;
+            request.response.statusCode = HttpStatus.serviceUnavailable;
+            await request.response.close();
+          });
+          final profile = Profile.normal(
+            label: 'p',
+            url: 'http://127.0.0.1:${server.port}/subscription',
+          );
+          final core = _MockCoreHandlerInterface();
+          when(() => core.setupConfig(any())).thenAnswer((_) async => '');
+          var preloadRan = false;
+          final scoped = ProviderContainer(
+            overrides: [
+              profilesProvider.overrideWith(() => TestProfiles([profile])),
+              currentProfileIdProvider.overrideWithBuild((_, _) => profile.id),
+              setupStateProvider.overrideWith((_, _) => nullProfileSetupState),
+              coreHandlerProvider.overrideWithValue(
+                CoreController.scoped(core),
+              ),
+              setupActionProvider.overrideWith(SetupAction.new),
+            ],
+          );
+          addTearDown(scoped.dispose);
+          scoped.read(initProvider.notifier).value = initialized;
 
-        await scoped
-            .read(setupActionProvider.notifier)
-            .applyProfile(
-              force: true,
-              preloadInvoke: () async {
-                preloadRan = true;
-              },
-            );
+          await HttpOverrides.runWithHttpOverrides(
+            () => scoped
+                .read(setupActionProvider.notifier)
+                .applyProfile(
+                  force: true,
+                  preloadInvoke: () async {
+                    preloadRan = true;
+                  },
+                ),
+            _LocalSubscriptionHttpOverrides(),
+          );
 
-        expect(preloadRan, isTrue);
-        verify(() => core.setupConfig(any())).called(1);
-      },
-    );
+          expect(downloads, initialized ? 1 : 0);
+          expect(preloadRan, isTrue);
+          verify(() => core.setupConfig(any())).called(1);
+          expect(
+            await File(await appPath.getProfilePath('${profile.id}')).exists(),
+            isFalse,
+          );
+        },
+      );
+    }
 
     test(
       'a profile that fails to build still pushes the empty config to core',

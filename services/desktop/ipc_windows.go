@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -80,6 +81,45 @@ func processAlive(pid int) bool {
 	defer windows.CloseHandle(handle)
 	state, err := windows.WaitForSingleObject(handle, 0)
 	return err == nil && state == uint32(windows.WAIT_TIMEOUT)
+}
+
+func renameState(source, target string) error {
+	deadline := time.Now().Add(200 * time.Millisecond)
+	err := os.Rename(source, target)
+	originalErr := err
+	for err != nil {
+		retry := stateSharingViolation(err)
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			retry = stateDeleteSharingConflict(target) || stateDeleteSharingConflict(source)
+		}
+		if !retry {
+			return err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return originalErr
+		}
+		time.Sleep(min(10*time.Millisecond, remaining))
+		err = os.Rename(source, target)
+	}
+	return nil
+}
+
+func stateSharingViolation(err error) bool {
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION)
+}
+
+func stateDeleteSharingConflict(path string) bool {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return false
+	}
+	handle, err := windows.CreateFile(name, windows.DELETE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return stateSharingViolation(err)
+	}
+	windows.CloseHandle(handle)
+	return false
 }
 
 func lockHost(path string) (*os.File, error) {

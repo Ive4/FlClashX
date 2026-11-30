@@ -1032,21 +1032,23 @@ class SetupAction extends _$SetupAction {
         : explicit.isEmpty
         ? null
         : ref.read(profilesProvider).getProfile(explicit.first);
-    final refreshing = explicit == null
-        ? [?profile]
-        : [
-            for (final source in ref.read(profilesProvider))
-              if (explicit.contains(source.id)) source,
-          ];
-    for (final source in refreshing) {
-      final next = await globalState.safeRun(
-        () => source.checkAndUpdateAndCopy(
-          validate: (path, key) => _core.validateProfile(path, key),
-        ),
-      );
-      if (next != null) {
-        if (next.id == profile?.id) profile = next;
-        ref.read(profilesProvider.notifier).put(next);
+    if (ref.read(initProvider)) {
+      final refreshing = explicit == null
+          ? [?profile]
+          : [
+              for (final source in ref.read(profilesProvider))
+                if (explicit.contains(source.id)) source,
+            ];
+      for (final source in refreshing) {
+        final next = await globalState.safeRun(
+          () => source.checkAndUpdateAndCopy(
+            validate: (path, key) => _core.validateProfile(path, key),
+          ),
+        );
+        if (next != null) {
+          if (next.id == profile?.id) profile = next;
+          ref.read(profilesProvider.notifier).put(next);
+        }
       }
     }
     commonPrint.log('setup ===> ${profile?.realLabel}');

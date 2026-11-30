@@ -170,9 +170,10 @@ leaving a repo-wide policy as a comment reaches only the reader of that one file
 
 ## Core API Safety
 
-The Go wrapper in `core/` embeds the mihomo revision in `core/Clash.Meta`.
+The Go wrapper in `core/` embeds the mihomo revision pinned in `core/Clash.Meta`. Verify a fresh submodule checkout
+from the URL in `.gitmodules` whenever the pin or URL changes.
 
-- `core/Clash.Meta` is a fork of mihomo, and changes to it are budgeted for features, not repairs. Fixing a bug there is
+- The patch budget for a mihomo fork is reserved for features. Fixing a bug there is
   low priority even when the bug is real and the fix is small: every patch is one more thing to carry across an upstream
   rebase. Solve it on the FlClash side of the boundary and note the mihomo behaviour you are working around. Reach into
   the submodule only for a feature that has nowhere else to live, or when the problem is one the FlClash patches

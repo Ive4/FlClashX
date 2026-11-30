@@ -25,3 +25,10 @@ Ordinary and scoped bootstrap clients share the same transport constructor. IP-l
 roots preserve their declared address, port, SNI, path, certificate checks and three-second query budget; rcode
 roots remain local answers. Hostname roots are rejected to avoid recursive bootstrap. No encrypted root is
 silently replaced by UDP.
+
+## Bundled GeoIP fallback filter
+
+The GeoIP fallback filter also reads `Meta-geoip0` scalar/array tags and `sing-geoip` scalar tags from FlClash's
+configured MMDB, case-insensitively. GeoIP2 Country decoding and the other fallback gates are unchanged. The real
+bundled `GEOIP.metadb` and synthetic format fixtures in `core/rust/tests/geodata.rs` verify that domestic answers
+stay on the primary resolver and foreign answers activate fallback.

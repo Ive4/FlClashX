@@ -19,6 +19,8 @@ import (
 
 func flushDNSCache() error { return nil }
 
+func renameState(source, target string) error { return os.Rename(source, target) }
+
 func listenCore(_ string) (net.Listener, string, error) {
 	number, err := rand.Int(rand.Reader, big.NewInt(1<<62))
 	if err != nil {

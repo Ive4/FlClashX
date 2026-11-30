@@ -742,5 +742,5 @@ func writeState(path string, value any) error {
 		return err
 	}
 	defer os.Remove(temp)
-	return os.Rename(temp, path)
+	return renameState(temp, path)
 }

@@ -65,19 +65,25 @@ class ProfilesAction extends _$ProfilesAction {
     return _core.validateConfigWithData(data);
   }
 
-  Future<void> autoUpdateProfiles() async {
+  Future<void> autoUpdateProfiles({bool recoverMissingEnabled = false}) async {
+    final recoverIds = recoverMissingEnabled
+        ? ref.read(enabledProfileIdsProvider).toSet()
+        : const <int>{};
     for (final id in [
       for (final profile in ref.read(profilesProvider)) profile.id,
     ]) {
       final profile = ref.read(profilesProvider).getProfile(id);
-      if (profile == null || !profile.autoUpdate) continue;
-      final isNotNeedUpdate = profile.lastUpdateDate
-          ?.add(profile.autoUpdateDuration)
-          .isBeforeNow;
-      if (isNotNeedUpdate == false || profile.type != ProfileType.url) {
-        continue;
-      }
+      if (profile == null || profile.type != ProfileType.url) continue;
       try {
+        final missingEnabled =
+            recoverIds.contains(id) &&
+            !await File(await appPath.getProfilePath(id.toString())).exists();
+        final due = profile.lastUpdateDate
+            ?.add(profile.autoUpdateDuration)
+            .isBeforeNow;
+        if (!missingEnabled && (!profile.autoUpdate || due == false)) {
+          continue;
+        }
         await updateProfile(profile);
       } catch (e) {
         commonPrint.log(compactError(e), logLevel: LogLevel.warning);

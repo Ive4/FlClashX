@@ -169,15 +169,22 @@ class Bootstrap {
     }
     await _initApp();
     globalState.isAttach = true;
+    if (_container.read(initProvider) && !_bootDecision.isDegraded) {
+      unawaited(
+        _container
+            .read(profilesActionProvider.notifier)
+            .autoUpdateProfiles(recoverMissingEnabled: true)
+            .catchError((Object error) {
+              commonPrint.log(compactError(error), logLevel: LogLevel.warning);
+            }),
+      );
+    }
   }
 
   ProviderContainer get _container => globalState.container;
 
   Future<void> _initApp() async {
     unawaited(_container.read(systemActionProvider.notifier).updateTray());
-    unawaited(
-      _container.read(profilesActionProvider.notifier).autoUpdateProfiles(),
-    );
     final updater = _container.read(commonActionProvider.notifier);
     unawaited(
       updater.reportMacosUpdateFailure().then((_) => updater.autoCheckUpdate()),

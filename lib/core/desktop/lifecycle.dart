@@ -61,15 +61,12 @@ final class _SessionDisconnect {
 final class _TransportConnectionWaiter {
   final Completer<void> _settled = Completer<void>();
   late final StreamSubscription<DesktopTransportEvent> _subscription;
-  late final Timer _timer;
+  Timer? _timer;
   TransportConnected? _connection;
   Object? _error;
   StackTrace? _stackTrace;
 
-  _TransportConnectionWaiter(
-    Stream<DesktopTransportEvent> events,
-    Duration timeout,
-  ) {
+  _TransportConnectionWaiter(Stream<DesktopTransportEvent> events) {
     _subscription = events.listen(
       (event) {
         switch (event) {
@@ -96,19 +93,21 @@ final class _TransportConnectionWaiter {
         }
       },
     );
-    _timer = Timer(timeout, () {
-      if (!_settled.isCompleted) {
-        _error = TimeoutException(
-          'Core transport connection timed out',
-          timeout,
-        );
-        _stackTrace = StackTrace.current;
-        _settled.complete();
-      }
-    });
   }
 
-  Future<TransportConnected> get future async {
+  Future<TransportConnected> wait(Duration timeout) async {
+    if (!_settled.isCompleted) {
+      _timer = Timer(timeout, () {
+        if (!_settled.isCompleted) {
+          _error = TimeoutException(
+            'Core transport connection timed out',
+            timeout,
+          );
+          _stackTrace = StackTrace.current;
+          _settled.complete();
+        }
+      });
+    }
     await _settled.future;
     final error = _error;
     if (error != null) {
@@ -118,7 +117,7 @@ final class _TransportConnectionWaiter {
   }
 
   Future<void> cancel() async {
-    _timer.cancel();
+    _timer?.cancel();
     await _subscription.cancel();
   }
 }
@@ -405,10 +404,7 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
       if (!_wantsRunning) {
         return false;
       }
-      connectionWaiter = _TransportConnectionWaiter(
-        _transport.events,
-        timeouts.connection,
-      );
+      connectionWaiter = _TransportConnectionWaiter(_transport.events);
       lease = await launcher.start(
         sessionId: sessionId,
         address: _transport.address,
@@ -427,7 +423,7 @@ final class DesktopCoreLifecycle implements DesktopCoreLifecycleController {
         return false;
       }
       final connected = await _waitForConnectionWhileWanted(
-        connectionWaiter.future,
+        connectionWaiter.wait(timeouts.connection),
       );
       if (connected == null || !_wantsRunning) {
         await releaseLease();

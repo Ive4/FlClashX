@@ -627,15 +627,15 @@ void main() {
       await expectLater(
         start,
         throwsA(
-          isA<DesktopCoreFailure>().having(
-            (error) => error.code,
-            'code',
-            'start_failed',
-          ),
+          isA<DesktopCoreFailure>()
+              .having((error) => error.code, 'code', 'start_failed')
+              .having((error) => error.cause, 'cause', isA<TimeoutException>()),
         ),
       );
       expect(launcher.lease.stopCount, 1);
+      expect(lifecycle.state, isA<DesktopCoreFailed>());
       await lifecycle.close();
+      expect(launcher.lease.stopCount, 1);
     },
   );
 
@@ -757,8 +757,42 @@ void main() {
     await lifecycle.close();
   });
 
+  test('slow launcher does not consume the connection timeout', () async {
+    final transport = FakeDesktopCoreTransport();
+    final launcher = FakeLauncher(owner: CoreProcessOwner.direct, pid: 42)
+      ..startGate = Completer<void>();
+    final lifecycle = DesktopCoreLifecycle(
+      transportFactory: () => transport,
+      launcherResolver: MutableLauncherResolver(launcher),
+      sessionIdFactory: () => _sessionId,
+      verifyPeerPid: true,
+      timeouts: const DesktopCoreTimeouts(
+        ready: Duration(seconds: 1),
+        connection: Duration(milliseconds: 10),
+        disconnection: Duration(seconds: 1),
+      ),
+    );
+
+    final start = lifecycle.start();
+    transport.ready();
+    await launcher.started;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(lifecycle.state, isA<DesktopCoreStarting>());
+    expect(launcher.lease.stopCount, 0);
+    launcher.startGate!.complete();
+    await Future<void>.value();
+    await Future<void>.value();
+    transport.connect(pid: 42, generation: 1);
+
+    final result = await start;
+    expect(result.session?.pid, 42);
+    expect(lifecycle.state, isA<DesktopCoreRunning>());
+    expect(launcher.lease.stopCount, 0);
+    await _closeRunning(lifecycle, transport, launcher.lease, 1);
+  });
+
   test(
-    'connection timeout while launcher is pending is handled once',
+    'connection received before a slow launcher returns is retained',
     () async {
       final transport = FakeDesktopCoreTransport();
       final launcher = FakeLauncher(owner: CoreProcessOwner.direct, pid: 42)
@@ -767,6 +801,7 @@ void main() {
         transportFactory: () => transport,
         launcherResolver: MutableLauncherResolver(launcher),
         sessionIdFactory: () => _sessionId,
+        verifyPeerPid: true,
         timeouts: const DesktopCoreTimeouts(
           ready: Duration(seconds: 1),
           connection: Duration(milliseconds: 10),
@@ -778,11 +813,16 @@ void main() {
       transport.ready();
       await launcher.started;
       await Future<void>.delayed(const Duration(milliseconds: 20));
+      transport.connect(pid: 42, generation: 7);
+      await pumpEventQueue();
+      expect(lifecycle.state, isA<DesktopCoreStarting>());
       launcher.startGate!.complete();
 
-      await expectLater(start, throwsA(isA<DesktopCoreFailure>()));
-      expect(launcher.lease.stopCount, 1);
-      await lifecycle.close();
+      final result = await start;
+      expect(result.session?.connectionGeneration, 7);
+      expect(lifecycle.state, isA<DesktopCoreRunning>());
+      expect(launcher.lease.stopCount, 0);
+      await _closeRunning(lifecycle, transport, launcher.lease, 7);
     },
   );
 }
