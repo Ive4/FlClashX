@@ -30,6 +30,10 @@ export function useRuntimeFeed(client: AppClient, invalidEvents?: EventTarget) {
   const latest = useRef(initialFeed);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
+  const getLiveSnapshot = useCallback(() => {
+    const current = latest.current;
+    return current.kind === 'live' ? current.snapshot : null;
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -72,5 +76,5 @@ export function useRuntimeFeed(client: AppClient, invalidEvents?: EventTarget) {
     };
   }, [client, invalidEvents, attempt]);
 
-  return { feed, retry };
+  return { feed, retry, getLiveSnapshot };
 }

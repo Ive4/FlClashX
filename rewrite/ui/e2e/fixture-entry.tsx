@@ -10,6 +10,8 @@ import { App } from '../src/shell/App';
 import '../src/shell/theme.css';
 
 const fixtureName = new URLSearchParams(window.location.search).get('fixture');
+const receiptFirst = fixtureName === 'receiptFirst' || fixtureName === 'startOverlapsStop'
+  || fixtureName === 'failedWithTakeover';
 const empty = parseSnapshot(scenarios.noConfiguration);
 const connected = parseSnapshot({
   ...scenarios.twoSourceSuccess,
@@ -47,6 +49,7 @@ function initialSnapshot(): AppSnapshot {
     case 'denied': return parseSnapshot(scenarios.permissionDenied);
     case 'rollback': return parseSnapshot(scenarios.replacementFailed);
     case 'receiptFirst':
+    case 'startOverlapsStop':
     case 'start':
     case 'permission': return disconnected;
     case 'ambiguous': return connected;
@@ -59,6 +62,10 @@ function initialSnapshot(): AppSnapshot {
     };
     case 'local': return withTakeover({ localListener: 'on' });
     case 'partial': return withTakeover({ localListener: 'on', systemProxy: 'failed', tun: 'on' });
+    case 'failedWithTakeover': {
+      const snapshot = withTakeover({ localListener: 'on', systemProxy: 'failed', tun: 'on' });
+      return { ...snapshot, state: { ...snapshot.state, phase: { kind: 'failed', error: contractError('network_unavailable', true) } } };
+    }
     case 'takeoverFailed': return withTakeover({ localListener: 'on', systemProxy: 'failed' });
     default: throw new Error(`Unknown FlClashX browser fixture: ${fixtureName}`);
   }
@@ -159,8 +166,12 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
   latestRequest = requestId;
   let disposition: IntentDisposition = 'applied';
 
-  if (fixtureName === 'receiptFirst') {
+  if (receiptFirst) {
     const { running } = action.action;
+    if (fixtureName === 'startOverlapsStop' && !running) {
+      started();
+      emit({ kind: 'takeover', takeover: connected.state.takeover });
+    }
     window.addEventListener('flclash:e2e:confirm', () => {
       if (latestRequest !== requestId) return;
       if (running) {
@@ -190,13 +201,20 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
   return { kind: 'runtime', reply: { kind: 'host', receipt: { requestId, disposition } } };
 }
 
-const client = new MockAppClient(initial, { read, write });
+let snapshotReads = 0;
+class FixtureClient extends MockAppClient {
+  async snapshot(): Promise<AppSnapshot> {
+    document.documentElement.dataset.snapshotReads = String(++snapshotReads);
+    return super.snapshot();
+  }
+}
+const client = new FixtureClient(initial, { read, write });
 
 if (fixtureName === 'start') {
   window.addEventListener('flclash:e2e:confirm', () => emit({ kind: 'takeover', takeover: connected.state.takeover }), { once: true });
 }
 
-if (fixtureName === 'receiptFirst') {
+if (receiptFirst) {
   window.addEventListener('flclash:e2e:traffic', () => emit({
     kind: 'traffic', runningRevision: null, traffic: disconnected.state.core.traffic,
   }));

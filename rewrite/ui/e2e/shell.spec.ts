@@ -100,6 +100,39 @@ test.describe('after first launch', () => {
     await expect(toggle).toBeEnabled();
   });
 
+  test('waits for Stop when an earlier Start took over before the cancellation receipt', async ({ page }) => {
+    await openHome(page, 'startOverlapsStop');
+    const toggle = page.getByRole('switch', { name: '连接' });
+    await toggle.click();
+    await expect(page.locator('html')).toHaveAttribute('data-receipt', 'start');
+    await page.getByRole('button', { name: '停止', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-receipt', 'stop');
+    await expect(toggle).toBeChecked();
+    await expect(toggle).toBeDisabled();
+    await confirmTakeover(page);
+    await expect(toggle).not.toBeChecked();
+    await expect(toggle).toBeEnabled();
+  });
+
+  test('keeps Stop pending when a fresh snapshot still reports the same failed phase', async ({ page }) => {
+    await page.clock.install();
+    await openHome(page, 'failedWithTakeover');
+    const toggle = page.getByRole('switch', { name: '连接' });
+    const root = page.locator('html');
+    await expect(toggle).toBeChecked();
+    await expect(root).toHaveAttribute('data-snapshot-reads', '1');
+    await toggle.click();
+    await expect(root).toHaveAttribute('data-receipt', 'stop');
+    await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:traffic')));
+    await page.clock.runFor(4_100);
+    await expect(root).toHaveAttribute('data-snapshot-reads', '2');
+    await expect(toggle).toBeChecked();
+    await expect(toggle).toBeDisabled();
+    await confirmTakeover(page);
+    await expect(toggle).not.toBeChecked();
+    await expect(toggle).toBeEnabled();
+  });
+
   test('does not present an arbitrary group selection as the active exit', async ({ page }) => {
     await openHome(page, 'ambiguous');
     const nodes = page.getByRole('link', { name: /节点.*规则决定出口/ });

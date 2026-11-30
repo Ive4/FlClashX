@@ -13,8 +13,12 @@ import { useRuntimeFeed } from './runtime-feed';
 type AppProps = { client: AppClient; invalidEvents?: EventTarget };
 
 function MainRoutes({ client, invalidEvents }: AppProps) {
-  const { feed, retry } = useRuntimeFeed(client, invalidEvents);
-  const connection = useConnection(client, feed.kind === 'live' ? feed.snapshot : null, retry);
+  const { feed, retry, getLiveSnapshot } = useRuntimeFeed(client, invalidEvents);
+  const connection = useConnection(client, {
+    snapshot: feed.kind === 'live' ? feed.snapshot : null,
+    getLiveSnapshot,
+    refresh: retry,
+  });
 
   return (
     <AppShell>

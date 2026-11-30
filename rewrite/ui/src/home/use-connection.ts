@@ -8,7 +8,7 @@ import { connectionState } from './connection-state';
 type Operation = {
   kind: 'start' | 'stop' | 'permission';
   before: EventCursor;
-  phase: RuntimePhase;
+  phase: RuntimePhase['kind'];
 };
 type Submission =
   | { kind: 'pending' | 'accepted'; operation: Operation }
@@ -19,15 +19,20 @@ const failedAction = { start: '连接请求失败', stop: '停止请求失败', 
 function hasTransition(operation: Operation, snapshot: AppSnapshot) {
   if (operation.kind === 'permission'
     || BigInt(snapshot.cursor.sequence) <= BigInt(operation.before.sequence)) return false;
-  const { phase } = snapshot.state;
+  const phase = snapshot.state.phase.kind;
   if (phase === operation.phase) return false;
-  if (phase.kind === 'failed') return true;
   return operation.kind === 'start'
-    ? phase.kind === 'starting' || phase.kind === 'awaitingPermission' || phase.kind === 'running'
-    : phase.kind === 'stopping' || phase.kind === 'stopped' || phase.kind === 'suspended';
+    ? phase === 'starting' || phase === 'awaitingPermission' || phase === 'running' || phase === 'failed'
+    : (phase === 'stopped' || phase === 'suspended') && !connectionState(snapshot).active;
 }
 
-export function useConnection(client: AppClient, snapshot: AppSnapshot | null, refresh: () => void) {
+export function useConnection(client: AppClient, {
+  snapshot, getLiveSnapshot, refresh,
+}: {
+  snapshot: AppSnapshot | null;
+  getLiveSnapshot: () => AppSnapshot | null;
+  refresh: () => void;
+}) {
   const [submission, setSubmission] = useState<Submission | null>(null);
   const latest = useRef<Operation | null>(null);
   const current = submission && snapshot?.cursor.sessionId === submission.operation.before.sessionId
@@ -36,8 +41,13 @@ export function useConnection(client: AppClient, snapshot: AppSnapshot | null, r
   const transitioned = !!snapshot && !!current && current.kind !== 'error' && hasTransition(current.operation, snapshot);
 
   useEffect(() => {
-    if (transitioned) setSubmission((stored) => stored === current ? null : stored);
-  }, [current, transitioned]);
+    const alreadyStopped = current?.kind === 'accepted' && current.operation.kind === 'stop'
+      && snapshot?.state.phase.kind === 'stopped' && !connectionState(snapshot).active
+      && getLiveSnapshot() === snapshot;
+    if (transitioned || alreadyStopped) {
+      setSubmission((stored) => stored === current ? null : stored);
+    }
+  }, [current, getLiveSnapshot, snapshot, transitioned]);
 
   useEffect(() => {
     if (current?.kind !== 'accepted' || transitioned) return;
@@ -46,8 +56,9 @@ export function useConnection(client: AppClient, snapshot: AppSnapshot | null, r
   }, [current, refresh, transitioned]);
 
   async function send(kind: Operation['kind'], action: WriteAction) {
-    if (!snapshot) return;
-    const operation = { kind, before: snapshot.cursor, phase: snapshot.state.phase };
+    const live = getLiveSnapshot();
+    if (!live || live.cursor.sessionId !== snapshot?.cursor.sessionId) return;
+    const operation = { kind, before: live.cursor, phase: live.state.phase.kind };
     latest.current = operation;
     setSubmission({ kind: 'pending', operation });
     try {
@@ -59,8 +70,7 @@ export function useConnection(client: AppClient, snapshot: AppSnapshot | null, r
       }
       if (reply.kind === 'runtime' && reply.reply.kind === 'host') {
         const { disposition } = reply.reply.receipt;
-        const alreadyStopped = kind === 'stop' && operation.phase.kind === 'stopped' && !connectionState(snapshot).active;
-        if (disposition !== 'superseded' && !alreadyStopped) {
+        if (disposition !== 'superseded') {
           setSubmission((stored) => stored?.operation === operation ? { kind: 'accepted', operation } : stored);
           return;
         }
