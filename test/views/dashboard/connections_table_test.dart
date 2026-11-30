@@ -108,6 +108,28 @@ void main() {
     await teardown(tester);
   });
 
+  testWidgets('recent requests identify the profile of the exit node', (
+    tester,
+  ) async {
+    for (final id in [1, 2]) {
+      container
+          .read(profilesProvider.notifier)
+          .put(
+            Profile(id: id, label: 'P$id', autoUpdateDuration: Duration.zero),
+          );
+    }
+    container.read(profileRoutingProvider.notifier).setEnabledProfiles([1, 2]);
+    container
+        .read(requestsProvider.notifier)
+        .addRequest(
+          _request('media.test', 40).copyWith(chains: ['flclash-2-JP-01']),
+        );
+
+    await pumpRequestsTable(tester);
+    expect(find.text('P2 / JP-01', findRichText: true), findsOneWidget);
+    await teardown(tester);
+  });
+
   testWidgets('a column dragged wider in the card keeps its width', (
     tester,
   ) async {

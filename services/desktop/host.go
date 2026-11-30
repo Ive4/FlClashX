@@ -46,6 +46,7 @@ type attachRequest struct {
 	UIPID      int    `json:"uiPid"`
 	HelperURL  string `json:"helperUrl"`
 	CoreSHA256 string `json:"coreSha256"`
+	CoreEngine string `json:"coreEngine"`
 }
 
 type lightweightRequest struct {
@@ -78,6 +79,7 @@ type host struct {
 	coreDone     chan struct{}
 	coreSession  string
 	corePID      int
+	coreEngine   string
 	helperURL    string
 	lightweight  bool
 	runningSince *int64
@@ -349,8 +351,24 @@ func (h *host) attach(request attachRequest) (any, error) {
 	if h.frontSession != "" && h.frontSession != request.SessionID && !h.lightweight && processAlive(h.uiPID) {
 		return nil, errors.New("another frontend owns the session")
 	}
+	switch request.CoreEngine {
+	case "", "go":
+		request.CoreEngine = "go"
+	case "rust":
+	default:
+		return nil, errors.New("invalid core engine")
+	}
 	wasLightweight, runningSince := h.lightweight, h.runningSince
 	reused := h.core != nil && processAlive(h.corePID)
+	if reused && h.coreEngine == "" {
+		h.coreEngine = "go"
+	}
+	if reused && request.CoreEngine != h.coreEngine {
+		if err := h.stopCore(); err != nil {
+			return nil, err
+		}
+		reused, runningSince = false, nil
+	}
 	if !reused {
 		if h.core != nil {
 			return nil, errors.New("core exit is not confirmed")
@@ -375,7 +393,7 @@ func (h *host) attach(request attachRequest) (any, error) {
 	h.lightweight = false
 	core := h.core
 	go h.readFrontend(front, core, request.SessionID)
-	return map[string]any{"pid": os.Getpid(), "corePid": h.corePID, "wasLightweight": wasLightweight, "coreReused": reused, "runningSince": runningSince, "mode": h.mode, "profileId": h.tray.profileID, "selectedMap": h.tray.selections}, nil
+	return map[string]any{"pid": os.Getpid(), "corePid": h.corePID, "coreEngine": h.coreEngine, "wasLightweight": wasLightweight, "coreReused": reused, "runningSince": runningSince, "mode": h.mode, "profileId": h.tray.profileID, "selectedMap": h.tray.selections}, nil
 }
 
 func (h *host) startCore(request attachRequest) error {
@@ -392,7 +410,11 @@ func (h *host) startCore(request attachRequest) error {
 			PID       int    `json:"pid"`
 			SessionID string `json:"sessionId"`
 		}
-		err = h.helperRequest("/start", map[string]string{"address": address, "sessionId": coreSession}, &response)
+		params := map[string]string{"address": address, "sessionId": coreSession}
+		if request.CoreEngine == "rust" {
+			params["coreEngine"] = "rust"
+		}
+		err = h.helperRequest("/start", params, &response)
 		if err == nil && (response.PID <= 0 || response.SessionID != coreSession) {
 			err = errors.New("invalid helper lease")
 		}
@@ -405,7 +427,11 @@ func (h *host) startCore(request attachRequest) error {
 	}
 	if h.helperURL == "" && err == nil {
 		h.helperURL = ""
-		command := exec.Command(h.config.Core, address)
+		corePath := h.config.Core
+		if request.CoreEngine == "rust" {
+			corePath = filepath.Join(filepath.Dir(corePath), "FlClashCoreRust"+filepath.Ext(corePath))
+		}
+		command := exec.Command(corePath, address)
 		prepareCommand(command)
 		command.Stdout, command.Stderr = io.Discard, io.Discard
 		err = command.Start()
@@ -447,6 +473,7 @@ func (h *host) startCore(request attachRequest) error {
 		_ = h.stopCore()
 		return err
 	}
+	h.coreEngine = request.CoreEngine
 	return nil
 }
 

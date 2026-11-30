@@ -14,6 +14,7 @@ export interface VpnRequest {
 export interface CoreRequest {
   endpoint: string;
   control: string;
+  engine: string;
 }
 
 export interface VpnCommand {

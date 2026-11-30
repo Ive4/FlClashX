@@ -132,14 +132,14 @@ class System {
   bool get hasHelperService =>
       isWindows || (isLinux && !isAppImage && _hasSystemd);
 
-  Future<bool> checkIsAdmin() async {
+  Future<bool> checkIsAdmin({String? coreExecutablePath}) async {
     if (hasHelperService) {
       return await helperClient.readiness() == HelperReadiness.ready;
     }
     if (system.isMacOS) {
       final result = await runProcess(
         'stat',
-        statArguments(appPath.corePath, isMacOS: true),
+        statArguments(coreExecutablePath ?? appPath.corePath, isMacOS: true),
       );
       return isPrivilegedStatOutput(
         result.stdout.toString(),
@@ -149,7 +149,7 @@ class System {
     if (system.isLinux) {
       final result = await runProcess(
         'stat',
-        statArguments(appPath.corePath, isMacOS: false),
+        statArguments(coreExecutablePath ?? appPath.corePath, isMacOS: false),
       );
       return isPrivilegedStatOutput(
         result.stdout.toString(),
@@ -204,7 +204,7 @@ class System {
     return "'${value.replaceAll("'", "'\\''")}'";
   }
 
-  Future<AuthorizeCode> authorizeCore() async {
+  Future<AuthorizeCode> authorizeCore({String? coreExecutablePath}) async {
     if (system.isAndroid) {
       return AuthorizeCode.error;
     }
@@ -222,7 +222,7 @@ class System {
       );
       return AuthorizeCode.error;
     }
-    final isAdmin = await checkIsAdmin();
+    final isAdmin = await checkIsAdmin(coreExecutablePath: coreExecutablePath);
     if (isAdmin) {
       return AuthorizeCode.none;
     }
@@ -236,7 +236,7 @@ class System {
         );
         return AuthorizeCode.error;
       }
-      final shell = macOSElevationShell(appPath.corePath);
+      final shell = macOSElevationShell(coreExecutablePath ?? appPath.corePath);
       final arguments = [
         '-e',
         'do shell script "$shell" with administrator privileges',
@@ -250,7 +250,7 @@ class System {
       final elevated = await linuxElevation.elevate([
         '/bin/sh',
         '-c',
-        linuxElevationShell(appPath.corePath),
+        linuxElevationShell(coreExecutablePath ?? appPath.corePath),
       ]);
       return elevated ? AuthorizeCode.success : AuthorizeCode.error;
     }

@@ -21,7 +21,7 @@ import (
 var coreName = "FlClashCore"
 
 const (
-	protocolVersion  = "6"
+	protocolVersion  = "7"
 	serviceName      = "flclash-helper"
 	unitPath         = "/etc/systemd/system/" + serviceName + ".service"
 	helperSocketPath = "/run/flclash/helper.sock"

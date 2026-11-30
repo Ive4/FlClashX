@@ -60,6 +60,14 @@ the library. The release-notes job disables both. The packaging entry point requ
 
 ## Flutter Development
 
+Set `FLCLASH_BUILD_RUST_CORE=true` when packaging both proxy cores with
+`dart setup.dart` or building Android through Gradle. For direct desktop
+Flutter builds, set `CARGO_FLCLASH_BUILD_RUST_CORE=true` so Flutter forwards
+the setting to the native build hook. Desktop builds stage `FlClashCoreRust`
+next to `FlClashCore`. The Rust toolchain pin lives in `core/rust/rust-toolchain.toml`. The
+[`setup-dual-core` action](../.github/actions/setup-dual-core/action.yaml)
+lists native build prerequisites by host.
+
 Use the default Flutter SDK directly:
 
 ```bash

@@ -1,4 +1,5 @@
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/core/engine.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/ui/color.dart';
 import 'package:flutter/services.dart';
@@ -256,6 +257,9 @@ abstract class Filter with _$Filter {
 abstract class AppSettingProps with _$AppSettingProps {
   const factory AppSettingProps({
     String? locale,
+    @Default(CoreEngine.go)
+    @JsonKey(unknownEnumValue: CoreEngine.go)
+    CoreEngine coreEngine,
     @Default(defaultDashboardWidgets)
     @JsonKey(fromJson: dashboardWidgetsFromJson)
     List<DashboardWidget> dashboardWidgets,
@@ -282,6 +286,9 @@ abstract class AppSettingProps with _$AppSettingProps {
     @Default(false) bool hidden,
     @Default(false) bool developerMode,
     @Default(RestoreStrategy.compatible) RestoreStrategy restoreStrategy,
+    @Default(ApplicationRuleSyncMode.merge)
+    @JsonKey(unknownEnumValue: ApplicationRuleSyncMode.merge)
+    ApplicationRuleSyncMode applicationRuleSyncMode,
     @Default(true) bool showTrayTitle,
     @Default(true) bool monochromeTrayIcon,
     @Default(true) bool checkCertificate,
@@ -542,9 +549,55 @@ abstract class ThemeProps with _$ThemeProps {
 }
 
 @freezed
+abstract class ApplicationProxyTarget with _$ApplicationProxyTarget {
+  const factory ApplicationProxyTarget({
+    required int profileId,
+    required String group,
+    @Default('') String keyword,
+  }) = _ApplicationProxyTarget;
+
+  factory ApplicationProxyTarget.fromJson(Map<String, Object?> json) =>
+      _$ApplicationProxyTargetFromJson(json);
+}
+
+@freezed
+abstract class ProfileRouting with _$ProfileRouting {
+  const factory ProfileRouting({
+    List<int>? enabledProfileIds,
+    @Default({}) Map<String, List<ApplicationProxyTarget>> applicationRoutes,
+    @Default({}) Set<String> automaticApplicationRoutes,
+  }) = _ProfileRouting;
+
+  factory ProfileRouting.fromJson(Map<String, Object?> json) =>
+      _$ProfileRoutingFromJson(json);
+}
+
+String profileOutboundPrefix(int id) => 'flclash-$id-';
+
+String scopedProfileOutbound(int id, String name) => switch (name) {
+  'DIRECT' || 'REJECT' || 'REJECT-DROP' || 'PASS' || 'COMPATIBLE' => name,
+  _ => '${profileOutboundPrefix(id)}$name',
+};
+
+final _profileOutboundName = RegExp(r'^flclash-(\d+)-');
+
+int? profileIdOfOutbound(String name) {
+  final match = _profileOutboundName.firstMatch(name);
+  return match == null ? null : int.tryParse(match.group(1)!);
+}
+
+String profileOutboundLabel(String name, Map<int, String> labels) {
+  final match = _profileOutboundName.firstMatch(name);
+  if (match == null) return name;
+  final profile = labels[int.tryParse(match.group(1)!)];
+  return profile == null ? name : '$profile / ${name.substring(match.end)}';
+}
+
+@freezed
 abstract class Config with _$Config {
   const factory Config({
     int? currentProfileId,
+    @Default(ProfileRouting()) ProfileRouting profileRouting,
     @Default([]) List<HotKeyAction> hotKeyActions,
     @JsonKey(fromJson: AppSettingProps.safeFromJson)
     @Default(defaultAppSettingProps)

@@ -2,8 +2,17 @@
 
 ## Core Integration
 
-The Go wrapper in `core/` embeds the mihomo revision pinned by official FlClash v0.9.4.
-Desktop builds use `FlClashCore`. Android packages `libclash.so` and HarmonyOS packages `libflclash.so`.
+The Go wrapper in `core/` embeds the mihomo revision pinned in `build_config.yaml`.
+Dual-core packages pair it with the Rust wrapper in `core/rust/`. Desktop uses
+`FlClashCore` for Go and `FlClashCoreRust` for Rust. Android packages Go as
+`libclash.so` and HarmonyOS as `libflclash.so`. Both mobile platforms package
+Rust separately as `libflclash_rust.so`.
+
+`CoreAction` applies engine selection through the existing platform lifecycle
+and profile setup. It saves the choice after setup succeeds and requests the
+previous engine again if the transition fails. Desktop keeps one process lease.
+The native Android service owns JNI dispatch and VPN transitions. HarmonyOS
+selects the library when creating the authenticated VPN extension session.
 
 Android lib mode:
 

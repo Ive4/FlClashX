@@ -1,4 +1,5 @@
-export const runCore: (endpoint: string) => Promise<void>;
+export const isEngineAvailable: (engine: string) => boolean;
+export const runCore: (endpoint: string, engine: string) => Promise<void>;
 export const startTun: (fd: number, options: string) => Promise<void>;
 export const stopTun: () => Promise<void>;
 export const stopCore: () => void;

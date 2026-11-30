@@ -10,6 +10,7 @@ export default class FlClashVpnAbility extends VpnExtensionAbility {
   private connection?: vpnExtension.VpnConnection;
   private timer: number = -1;
   private destroyed: boolean = false;
+  private shutdownRequested: boolean = false;
   private status: string = '';
   private stage: string = 'initializing';
   private control: string = '';
@@ -37,6 +38,7 @@ export default class FlClashVpnAbility extends VpnExtensionAbility {
     });
     this.owners = new ConnectionOwners(`${this.context.filesDir}/vpn-applications.json`);
     this.run(request).catch((error: Error) => {
+      if (this.destroyed) return;
       console.error(`FlClash Core: ${error.message}`);
       this.diagnostics?.record('core_failed', error.message);
       this.diagnostics?.state('core_failed', false);
@@ -48,17 +50,24 @@ export default class FlClashVpnAbility extends VpnExtensionAbility {
   private async run(request: CoreRequest): Promise<void> {
     this.connection = vpnExtension.createVpnConnection(this.context);
     await this.connection.protectProcessNet();
-    const operation = bridge.runCore(request.endpoint);
+    if (this.destroyed) return;
+    const operation = bridge.runCore(request.endpoint, request.engine);
     writeVpnState(`${this.control}.core`, 'ready');
     this.diagnostics?.state('core_ready', true);
     this.timer = setInterval(() => {
       this.consume().catch((error: Error) => console.error(error.message));
       this.owners?.poll().catch((error: Error) => console.error(error.message));
     }, 100);
-    await operation;
+    try {
+      await operation;
+    } finally {
+      if (this.timer !== -1) { clearInterval(this.timer); this.timer = -1; }
+      if (!this.destroyed) await this.stopTunnel();
+    }
+    if (this.destroyed) return;
     this.diagnostics?.state('core_returned', false);
     writeVpnState(`${this.control}.core`, 'stopped');
-    await this.stopExtension();
+    if (!this.shutdownRequested) await this.stopExtension();
   }
 
   private async stopExtension(): Promise<void> {
@@ -73,6 +82,11 @@ export default class FlClashVpnAbility extends VpnExtensionAbility {
     this.lastCommand = text;
     this.processing = true;
     const command = JSON.parse(text) as VpnCommand;
+    if (command.action === 'shutdown') {
+      this.shutdownRequested = true;
+      bridge.stopCore();
+      return;
+    }
     if (command.action === 'lightweight') {
       try {
         await bridge.enterLightweight(JSON.stringify({

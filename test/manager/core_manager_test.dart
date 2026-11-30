@@ -289,7 +289,10 @@ void main() {
     final listener =
         tester.state(find.byType(CoreManager)) as CoreEventListener;
     listener.onCrash('boom');
-    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1999));
+    expect(action.restarts, 0);
+    expect(container.read(coreStatusProvider), CoreStatus.disconnected);
+    await tester.pump(const Duration(milliseconds: 1));
     expect(action.restarts, 1);
     expect(container.read(coreStatusProvider), CoreStatus.connected);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
@@ -322,7 +325,7 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     coreEventManager.sendEvent(_crash);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
     expect(action.restarts, 0);
     expect(container.read(coreStatusProvider), CoreStatus.disconnected);
     await tester.pumpWidget(const SizedBox.shrink());

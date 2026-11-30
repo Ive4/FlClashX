@@ -7,6 +7,7 @@ import 'package:fl_clash/state.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'desktop/model.dart';
+import 'engine.dart';
 import 'interface.dart';
 import 'method.dart';
 import 'spill.dart';
@@ -37,6 +38,23 @@ class CoreLib extends CoreHandlerInterface {
   factory CoreLib() {
     _instance ??= CoreLib._internal();
     return _instance!;
+  }
+
+  Future<bool> isEngineAvailable(CoreEngine engine) async =>
+      await _service?.isEngineAvailable(engine) ?? engine == CoreEngine.go;
+
+  Future<void> selectEngine(CoreEngine engine) {
+    if (_closed) {
+      return Future.error(StateError('Core lifecycle is closed'));
+    }
+    final selection = _lastOperation.then((_) async {
+      if (_closed) {
+        throw StateError('Core lifecycle is closed');
+      }
+      await _service?.selectEngine(engine);
+    });
+    _lastOperation = selection.then<void>((_) {}, onError: (Object _) {});
+    return selection;
   }
 
   Future<CoreLifecycleResult> _enqueue(

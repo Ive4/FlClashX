@@ -23,7 +23,11 @@ class HelperBuilder {
   final BuildNotice notice;
   final List<String> harnessInputs;
 
-  Future<BuildExecution> build(Target target, String coreSha256) async {
+  Future<BuildExecution> build(
+    Target target,
+    String coreSha256, {
+    String rustCoreSha256 = '',
+  }) async {
     final source = p.join(rootDir, config.helperDir);
     final output = p.join(
       rootDir,
@@ -39,7 +43,8 @@ class HelperBuilder {
     };
     final exe = '${config.coreName}${target.executableExtension}';
     final flags =
-        '-s -w -X main.expectedCoreSHA256=$coreSha256 -X "main.coreName=$exe"';
+        '-s -w -X main.expectedCoreSHA256=$coreSha256 '
+        '-X main.expectedRustCoreSHA256=$rustCoreSha256 -X "main.coreName=$exe"';
     final args = ['build', '-mod=readonly', '-trimpath', '-ldflags=$flags'];
     return cache.run(
       key: '${target.platformDir}-${target.goarch}-helper-release',

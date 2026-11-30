@@ -30,8 +30,9 @@ const (
 )
 
 type startParams struct {
-	Address   string `json:"address"`
-	SessionID string `json:"sessionId"`
+	Address    string `json:"address"`
+	SessionID  string `json:"sessionId"`
+	CoreEngine string `json:"coreEngine"`
 }
 
 type stopParams struct {
@@ -179,8 +180,12 @@ func isLowerHex(value string, length int) bool {
 }
 
 func openVerifiedCore(path string) (*os.File, error) {
-	if err := coreHashConfigured(); err != nil {
-		return nil, err
+	expected := expectedCoreSHA256
+	if filepath.Base(path) == rustCoreName() {
+		expected = expectedRustCoreSHA256
+	}
+	if !isLowerHex(expected, 64) {
+		return nil, errors.New("expected Core SHA256 is missing or invalid")
 	}
 	file, err := openCore(path)
 	if err != nil {
@@ -191,11 +196,15 @@ func openVerifiedCore(path string) (*os.File, error) {
 		file.Close()
 		return nil, err
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != expectedCoreSHA256 {
+	if hex.EncodeToString(hash.Sum(nil)) != expected {
 		file.Close()
 		return nil, errors.New("Core executable SHA256 mismatch")
 	}
 	return file, nil
+}
+
+func rustCoreName() string {
+	return "FlClashCoreRust" + filepath.Ext(coreName)
 }
 
 func isLocalHost(host string) bool {
@@ -311,26 +320,50 @@ func (h *helper) ping(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(protocolHeader, protocolVersion)
 	params, err := url.ParseQuery(r.URL.RawQuery)
 	values := params["coreSha256"]
-	if err != nil || len(params) != 1 || len(values) != 1 {
+	rustValues, hasRust := params["rustCoreSha256"]
+	keys := 1
+	if hasRust {
+		keys++
+	}
+	if err != nil || len(params) != keys || len(values) != 1 || (hasRust && len(rustValues) != 1) {
 		writeError(w, http.StatusBadRequest, "invalidRequest", "invalid ping query")
 		return
 	}
-	if values[0] != expectedCoreSHA256 {
+	if values[0] != expectedCoreSHA256 || (hasRust && rustValues[0] != expectedRustCoreSHA256) {
 		h.log("Helper ping rejected a Core SHA256 mismatch")
 		writeError(w, http.StatusConflict, "coreSha256Mismatch", "Core SHA256 mismatch")
 		return
 	}
-	file, err := openCore(filepath.Join(filepath.Dir(h.path), coreName))
-	if err != nil {
-		h.log(fmt.Sprintf("Helper ping failed: %v", err))
-		writeText(w, http.StatusConflict, err.Error())
-		return
+	binaries := []string{coreName}
+	if hasRust {
+		binaries = append(binaries, rustCoreName())
 	}
-	file.Close()
+	for _, binary := range binaries {
+		file, err := openCore(filepath.Join(filepath.Dir(h.path), binary))
+		if err != nil {
+			h.log(fmt.Sprintf("Helper ping failed: %v", err))
+			writeText(w, http.StatusConflict, err.Error())
+			return
+		}
+		file.Close()
+	}
 	writeText(w, http.StatusOK, h.path)
 }
 
 func (h *helper) start(w http.ResponseWriter, params startParams) {
+	binary := coreName
+	switch params.CoreEngine {
+	case "", "go":
+	case "rust":
+		if !isLowerHex(expectedRustCoreSHA256, 64) {
+			writeError(w, http.StatusConflict, "coreVerificationFailed", "Rust core is not configured in this Helper")
+			return
+		}
+		binary = rustCoreName()
+	default:
+		writeError(w, http.StatusBadRequest, "invalidRequest", "invalid Core engine")
+		return
+	}
 	if !isAllowedCoreAddress(params.Address) {
 		writeError(w, http.StatusBadRequest, "invalidRequest", "invalid Core address")
 		return
@@ -353,7 +386,7 @@ func (h *helper) start(w http.ResponseWriter, params startParams) {
 		h.reportStopFailure(w, err)
 		return
 	}
-	path := filepath.Join(filepath.Dir(h.path), coreName)
+	path := filepath.Join(filepath.Dir(h.path), binary)
 	process, release, failure := h.spawn(path, params.Address)
 	if failure != nil {
 		h.log(failure.Message)

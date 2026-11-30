@@ -226,6 +226,10 @@ Future<int> _package(
         '--flutter-build-args=${flutterBuildArgs.join(',')}',
       ...descriptionArgs,
     ],
+    environment: {
+      if (Platform.environment['FLCLASH_BUILD_RUST_CORE'] == 'true')
+        'CARGO_FLCLASH_BUILD_RUST_CORE': 'true',
+    },
     includeParentEnvironment: true,
     runInShell: Platform.isWindows,
     mode: ProcessStartMode.inheritStdio,

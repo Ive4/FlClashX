@@ -138,6 +138,29 @@ void main() {
   });
 
   group('AppSettingProps JSON round-trip', () {
+    test('stores the cloud application rule mode and defaults to merging', () {
+      for (final mode in ApplicationRuleSyncMode.values) {
+        final setting = AppSettingProps(applicationRuleSyncMode: mode);
+        expect(
+          roundTrip(
+            setting.toJson,
+            AppSettingProps.fromJson,
+          ).applicationRuleSyncMode,
+          mode,
+        );
+      }
+      expect(
+        AppSettingProps.fromJson({}).applicationRuleSyncMode,
+        ApplicationRuleSyncMode.merge,
+      );
+      expect(
+        AppSettingProps.fromJson({
+          'applicationRuleSyncMode': 'futureMode',
+        }).applicationRuleSyncMode,
+        ApplicationRuleSyncMode.merge,
+      );
+    });
+
     test(
       'remembers the requests feed and defaults older settings to recent',
       () {
@@ -929,6 +952,35 @@ void main() {
       expect(props.toString(), isNot(contains('密碼')));
       expect(props.toString(), contains('password: ***'));
     });
+
+    test(
+      'config preserves explicit enabled profiles and application targets',
+      () {
+        final config = Config.fromJson({
+          'themeProps': <String, Object?>{},
+          'profileRouting': {
+            'enabledProfileIds': [4, 7],
+            'automaticApplicationRoutes': ['android:single.app'],
+            'applicationRoutes': {
+              'android:single.app': [
+                {'profileId': 4, 'group': 'Auto'},
+              ],
+              'android:example.app': [
+                {'profileId': 4, 'group': 'Auto'},
+                {'profileId': 7, 'group': 'Auto', 'keyword': 'Tokyo'},
+              ],
+            },
+          },
+        });
+        final persisted = config.toJson()['profileRouting'];
+        expect(persisted, isNotNull);
+        final restored = roundTrip(config.toJson, Config.fromJson);
+        expect(restored, config);
+        expect(restored.profileRouting.automaticApplicationRoutes, {
+          'android:single.app',
+        });
+      },
+    );
 
     test('DAVProps accepts and rewrites a legacy plain-text password', () {
       final props = DAVProps.fromJson({

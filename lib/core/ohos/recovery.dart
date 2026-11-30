@@ -1,13 +1,19 @@
 import 'dart:async';
 
 final class OhosCoreRecovery {
+  static const _retryDelays = [
+    Duration(seconds: 2),
+    Duration(seconds: 4),
+    Duration(seconds: 8),
+    Duration(seconds: 16),
+    Duration(seconds: 32),
+  ];
+
   final Future<bool> Function() recover;
   final bool Function() shouldRecover;
   final Future<bool> Function() canRecover;
   final void Function(String event) record;
-  final DateTime Function() _now;
-  final _attempts = <DateTime>[];
-  bool _pending = false;
+  Timer? _retryTimer;
   bool _foreground = false;
   bool _recovering = false;
   bool _disposed = false;
@@ -17,73 +23,59 @@ final class OhosCoreRecovery {
     required this.shouldRecover,
     required this.record,
     Future<bool> Function()? canRecover,
-    DateTime Function()? now,
-  }) : canRecover = canRecover ?? (() async => true),
-       _now = now ?? DateTime.now;
+  }) : canRecover = canRecover ?? (() async => true);
 
   void request() {
-    if (_disposed || _recovering) return;
-    _pending = true;
+    if (_disposed || _retryTimer != null || _recovering) return;
     record('recovery_requested');
-    unawaited(_drain());
+    _schedule(0);
   }
 
   void setForeground(bool foreground) {
     _foreground = foreground;
-    if (foreground) unawaited(_drain());
   }
 
-  Future<void> _drain() async {
-    if (_disposed || !_pending || _recovering) return;
-    _pending = false;
-    if (!shouldRecover()) {
-      record('recovery_cancelled');
-      return;
-    }
+  void _schedule(int attempt) {
+    _retryTimer = Timer(_retryDelays[attempt], () {
+      _retryTimer = null;
+      unawaited(_attemptRecovery(attempt));
+    });
+  }
+
+  Future<void> _attemptRecovery(int attempt) async {
     _recovering = true;
     try {
-      final eligible = await canRecover();
+      // A failed launch can mark the native session inactive during cleanup.
+      final eligible =
+          shouldRecover() &&
+          (attempt > 0 ||
+              await Future.sync(canRecover).onError((_, _) => false));
       if (_disposed) return;
       if (!eligible || !shouldRecover()) {
         record('recovery_cancelled');
         return;
       }
-      final now = _now();
-      _attempts.removeWhere(
-        (attempt) => now.difference(attempt) >= const Duration(minutes: 2),
-      );
-      if (_attempts.length >= 2) {
-        record('recovery_rate_limited');
-        return;
-      }
-      _attempts.add(now);
       if (!_foreground) record('recovery_in_background');
       record('recovery_started');
-      final restored = await recover();
-      if (!_disposed) {
-        record(restored ? 'recovery_succeeded' : 'recovery_failed');
-        if (!restored) _deferUntilForeground();
-      }
-    } catch (_) {
-      if (!_disposed) {
-        record('recovery_failed');
-        _deferUntilForeground();
+      final restored = await Future.sync(recover).onError((_, _) => false);
+      if (_disposed) return;
+      record(restored ? 'recovery_succeeded' : 'recovery_failed');
+      if (restored) return;
+      final next = attempt + 1;
+      if (next == _retryDelays.length) {
+        record('recovery_exhausted');
+      } else if (shouldRecover()) {
+        _schedule(next);
+      } else {
+        record('recovery_cancelled');
       }
     } finally {
       _recovering = false;
-      if (_pending && _foreground) unawaited(_drain());
-    }
-  }
-
-  void _deferUntilForeground() {
-    if (!_foreground && shouldRecover()) {
-      _pending = true;
-      record('recovery_deferred_until_foreground');
     }
   }
 
   void dispose() {
     _disposed = true;
-    _pending = false;
+    _retryTimer?.cancel();
   }
 }

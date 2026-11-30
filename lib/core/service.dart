@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:fl_clash/common/constant.dart';
+import 'package:fl_clash/common/path.dart';
 import 'package:fl_clash/common/system.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/core.dart';
@@ -8,11 +10,13 @@ import 'package:flutter/foundation.dart';
 
 import 'desktop/helper_client.dart';
 import 'desktop/background_client.dart';
+import 'desktop/core_manifest.dart';
 import 'desktop/launcher.dart';
 import 'desktop/lifecycle.dart';
 import 'desktop/model.dart';
 import 'desktop/rpc_client.dart';
 import 'desktop/transport.dart';
+import 'engine.dart';
 import 'event.dart';
 import 'interface.dart';
 import 'method.dart';
@@ -25,6 +29,14 @@ class CoreService extends CoreHandlerInterface {
   final CoreRpcChannel _rpcClient;
   late final StreamSubscription<DesktopCoreFailure> _crashSubscription;
   Future<CoreLifecycleResult>? _closeOperation;
+  CoreEngine engine = CoreEngine.go;
+
+  Future<bool> isEngineAvailable(CoreEngine engine) async {
+    return await File(appPath.coreExecutable(engine)).exists() &&
+        (engine == CoreEngine.go ||
+            Platform.isMacOS ||
+            await CoreManifest.readCoreSha256(engine: engine) != null);
+  }
 
   factory CoreService() {
     return _instance ??= CoreService._create();
@@ -37,25 +49,17 @@ class CoreService extends CoreHandlerInterface {
 
   factory CoreService._create() {
     final address = system.isWindows ? windowsPipeName : unixSocketPath;
-    final directLauncher = DirectCoreLauncher();
-
+    late final CoreService service;
     final lifecycle = DesktopCoreLifecycle(
       transportFactory: () => IpcCoreTransport(address: address),
-      launcherResolver: BackgroundLauncherResolver(
-        HelperLauncherResolver(
-          hasHelper: system.hasHelperService && !safeModeBuild,
-          directLauncher: directLauncher,
-          helperLauncher: HelperLauncher(helperClient),
-          helperReady: () => helperClient.readiness(),
-        ),
-        desktopBackground,
-      ),
+      launcherResolver: _EngineLauncherResolver(() => service.engine),
       verifyPeerPid: system.isWindows,
     );
-    return CoreService._(
+    service = CoreService._(
       lifecycle: lifecycle,
       rpcClient: CoreRpcClient(lifecycle.transport),
     );
+    return service;
   }
 
   @visibleForTesting
@@ -119,3 +123,26 @@ class CoreService extends CoreHandlerInterface {
 }
 
 final coreService = system.isDesktop ? CoreService() : null;
+
+final class _EngineLauncherResolver implements DesktopCoreLauncherResolver {
+  const _EngineLauncherResolver(this.readEngine);
+
+  final CoreEngine Function() readEngine;
+
+  @override
+  Future<CoreProcessLauncher> resolve() {
+    final engine = readEngine();
+    return BackgroundLauncherResolver(
+      HelperLauncherResolver(
+        hasHelper: system.hasHelperService && !safeModeBuild,
+        directLauncher: DirectCoreLauncher(
+          corePath: appPath.coreExecutable(engine),
+        ),
+        helperLauncher: HelperLauncher(helperClient, engine: engine),
+        helperReady: () => helperClient.readiness(),
+      ),
+      desktopBackground,
+      engine: engine,
+    ).resolve();
+  }
+}

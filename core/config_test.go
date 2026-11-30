@@ -336,6 +336,30 @@ func TestUpdateConfigServesTheControllerBehindTheSecretItWasGiven(t *testing.T) 
 	if got := status("Bearer " + secret); got != http.StatusOK {
 		t.Errorf("with the secret: status %d, want %d", got, http.StatusOK)
 	}
+
+	closed, rotated := "", "rotated"
+	for _, params := range []*UpdateParams{
+		{Secret: &rotated},
+		{ExternalController: &closed},
+		{ExternalController: &address},
+	} {
+		if err := updateConfig(params); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := status("Bearer " + secret); got != http.StatusUnauthorized {
+		t.Errorf("with the previous secret: status %d, want %d", got, http.StatusUnauthorized)
+	}
+	if got := status("Bearer " + rotated); got != http.StatusOK {
+		t.Errorf("with the rotated secret: status %d, want %d", got, http.StatusOK)
+	}
+	if err := updateConfig(&UpdateParams{ExternalController: &closed}); err != nil {
+		t.Fatal(err)
+	}
+	if conn, err := net.DialTimeout("tcp", address, 250*time.Millisecond); err == nil {
+		_ = conn.Close()
+		t.Fatal("the controller still accepts connections after being closed")
+	}
 }
 
 // geoUpdaterCalls counts the reconciliation the code under test asked for. The

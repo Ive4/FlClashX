@@ -97,6 +97,20 @@ extension RestoreStrategyL10n on RestoreStrategy {
   }
 }
 
+extension ApplicationRuleSyncModeL10n on ApplicationRuleSyncMode {
+  String get label {
+    final appLocalizations = currentAppLocalizations;
+    return switch (this) {
+      ApplicationRuleSyncMode.merge =>
+        appLocalizations.applicationRuleSyncMerge,
+      ApplicationRuleSyncMode.localOnly =>
+        appLocalizations.applicationRuleSyncLocalOnly,
+      ApplicationRuleSyncMode.remoteOnly =>
+        appLocalizations.applicationRuleSyncRemoteOnly,
+    };
+  }
+}
+
 extension ColorStyleL10n on ColorStyle {
   String get label {
     final appLocalizations = currentAppLocalizations;

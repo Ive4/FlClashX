@@ -26,7 +26,12 @@ class GitHubSyncSection extends StatefulWidget {
   final SnippetService service;
   final GitHubSyncClient? client;
   final Future<bool> Function(Uri)? launchBrowser;
-  final Future<void> Function(BackupDelivery, BackupFetch?) onBackup;
+  final Future<void> Function(
+    BackupDelivery, {
+    BackupFetch? mergeFrom,
+    BackupFetch? existingCloudBackup,
+  })
+  onBackup;
   final Future<void> Function(BackupFetch, RestoreStrategy) onRestore;
 
   @override
@@ -199,36 +204,62 @@ class _GitHubSyncSectionState extends State<GitHubSyncSection> {
     );
   }
 
-  Future<String?> _password({required bool creating, required String message}) {
+  Future<String?> _password({
+    required bool creating,
+    required String message,
+    String? title,
+  }) {
     return dialogs.showCommonDialog<String>(
       context: context,
-      child: GitHubBackupPasswordDialog(creating: creating, message: message),
+      child: GitHubBackupPasswordDialog(
+        creating: creating,
+        message: message,
+        title: title,
+      ),
     );
   }
 
   Future<void> _upload() async {
+    final selectedId = _selected?.id;
     await _refresh();
     if (!mounted) return;
     final strings = GitHubSyncStrings(context, widget.service);
     final session = _session!;
     final target = _selected;
+    if (selectedId != null && selectedId != target?.id) {
+      throw const GitHubSyncException(GitHubSyncFailure.changed);
+    }
     final mode = target == null
         ? RestoreStrategy.override
         : await _chooseMode(upload: true);
     if (mode == null || !mounted) return;
     final merge = mode == RestoreStrategy.compatible;
-    final password = await _password(
-      creating: true,
-      message: [
-        if (target != null) _backupLabel(target),
-        target == null
-            ? strings.newBackup
-            : (merge ? strings.mergeUpload : strings.replaceUpload),
-        if (merge) strings.mergePassword,
-        strings.disclosure,
-      ].join('\n\n'),
-    );
+    String? currentPassword;
+    if (target != null) {
+      currentPassword = await _password(
+        creating: false,
+        title: strings.currentPassword,
+        message: [
+          _backupLabel(target),
+          merge ? strings.mergePassword : strings.currentPasswordHelp,
+        ].join('\n\n'),
+      );
+      if (currentPassword == null || !mounted) return;
+    }
+    final password = merge
+        ? currentPassword
+        : await _password(
+            creating: true,
+            message: [
+              if (target != null) _backupLabel(target),
+              target == null ? strings.newBackup : strings.replaceUpload,
+              strings.disclosure,
+            ].join('\n\n'),
+          );
     if (password == null || !mounted) return;
+    final fetch = target == null
+        ? null
+        : _archiveFetch(session, target, currentPassword!, strings);
     await widget.onBackup(
       (path) async {
         try {
@@ -247,21 +278,8 @@ class _GitHubSyncSectionState extends State<GitHubSyncSection> {
           throw MessageException(strings.error(error));
         }
       },
-      merge
-          ? (path) async {
-              try {
-                await _client.download(
-                  session,
-                  target!,
-                  path,
-                  password: password,
-                );
-                return path;
-              } catch (error) {
-                throw MessageException(strings.error(error));
-              }
-            }
-          : null,
+      mergeFrom: merge ? fetch : null,
+      existingCloudBackup: merge ? null : fetch,
     );
   }
 
@@ -280,15 +298,25 @@ class _GitHubSyncSectionState extends State<GitHubSyncSection> {
           '${_backupLabel(target)}\n\n${mode == RestoreStrategy.compatible ? strings.mergeDownload : strings.replaceDownload}',
     );
     if (password == null || !mounted) return;
-    await widget.onRestore((path) async {
-      try {
-        await _client.download(session, target, path, password: password);
-        return path;
-      } catch (error) {
-        throw MessageException(strings.error(error));
-      }
-    }, mode);
+    await widget.onRestore(
+      _archiveFetch(session, target, password, strings),
+      mode,
+    );
   }
+
+  BackupFetch _archiveFetch(
+    GitHubSession session,
+    GitHubBackup target,
+    String password,
+    GitHubSyncStrings strings,
+  ) => (path) async {
+    try {
+      await _client.download(session, target, path, password: password);
+      return path;
+    } catch (error) {
+      throw MessageException(strings.error(error));
+    }
+  };
 
   String _backupLabel(GitHubBackup backup) =>
       '${backup.updatedAt.toLocal().toString().split('.').first} · ${backup.id}';
@@ -575,9 +603,11 @@ class GitHubBackupPasswordDialog extends StatefulWidget {
     super.key,
     required this.creating,
     required this.message,
+    this.title,
   });
   final bool creating;
   final String message;
+  final String? title;
 
   @override
   State<GitHubBackupPasswordDialog> createState() =>
@@ -610,7 +640,8 @@ class _GitHubBackupPasswordDialogState
     final strings = GitHubSyncStrings(context);
     final l = context.appLocalizations;
     return CommonDialog(
-      title: widget.creating ? strings.encrypt : strings.decrypt,
+      title:
+          widget.title ?? (widget.creating ? strings.encrypt : strings.decrypt),
       hasFields: true,
       actions: [
         TextButton(

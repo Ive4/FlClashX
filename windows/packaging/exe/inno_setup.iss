@@ -32,7 +32,7 @@ begin
     Locator.Security_.Privileges.AddAsString('SeDebugPrivilege', True);
     Wmi := Locator.ConnectServer('.', 'root\CIMV2');
     Processes := Wmi.ExecQuery('SELECT * FROM Win32_Process WHERE Name = ''FlClashX.exe'' OR ' +
-      'Name = ''FlClash.exe'' OR Name = ''FlClashDesktop.exe'' OR Name = ''FlClashCore.exe''');
+      'Name = ''FlClash.exe'' OR Name = ''FlClashDesktop.exe'' OR Name = ''FlClashCore.exe'' OR Name = ''FlClashCoreRust.exe''');
     for i := 0 to Processes.Count - 1 do
     begin
       try

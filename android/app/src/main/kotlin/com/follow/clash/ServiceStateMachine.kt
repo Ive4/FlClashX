@@ -1,6 +1,7 @@
 package com.follow.clash
 
 import com.follow.clash.common.RunIntentArbiter
+import com.follow.clash.core.CoreEngine
 import com.follow.clash.models.SharedState
 import com.follow.clash.service.models.NotificationParams
 import com.follow.clash.service.models.VpnOptions
@@ -50,6 +51,7 @@ internal enum class StartFailure(val code: String) {
 internal class ServiceStateMachine(private val host: ServiceStateHost) {
     private val transitionLock = Mutex()
     private val startPreparationLock = Mutex()
+    private val coreSelectionLock = Mutex()
     private val mutableRunState = MutableStateFlow(RunState.STOPPED)
     private val arbiter = RunIntentArbiter()
 
@@ -138,6 +140,16 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
         return host.scope.async { stop(request) }
     }
 
+    suspend fun selectCoreEngine(engine: CoreEngine) = coreSelectionLock.withLock {
+        transitionLock.withLock {
+            val previous = arbiter.current()
+            host.selectCoreEngine(engine) {
+                if (arbiter.resetToStopped(previous)) abandonVpnPreparation()
+                transitioning(RunState.STOPPING) { host.stopService() }
+            }
+        }
+    }
+
     fun syncSharedState(state: SharedState) {
         sharedState = state
         applySharedState()
@@ -157,7 +169,8 @@ internal class ServiceStateMachine(private val host: ServiceStateHost) {
             abandon(request)
             return
         }
-        if (!setupCore()) {
+        val setup = coreSelectionLock.withLock { isCurrent(request) && setupCore() }
+        if (!setup) {
             abandon(request)
         } else if (launchStart(request).await() == StartOutcome.FAILED) {
             host.showToast(START_FAILED_MESSAGE)

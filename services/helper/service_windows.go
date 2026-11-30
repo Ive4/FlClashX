@@ -18,7 +18,7 @@ import (
 var coreName = "FlClashCore.exe"
 
 const (
-	protocolVersion      = "8"
+	protocolVersion      = "9"
 	serviceName          = "FlClashHelperService"
 	serviceOperationWait = 10 * time.Second
 	servicePollInterval  = 100 * time.Millisecond

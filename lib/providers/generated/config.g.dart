@@ -320,6 +320,100 @@ abstract class _$CurrentProfileId extends $Notifier<int?> {
   }
 }
 
+@ProviderFor(ProfileRoutingState)
+final profileRoutingProvider = ProfileRoutingStateProvider._();
+
+final class ProfileRoutingStateProvider
+    extends $NotifierProvider<ProfileRoutingState, ProfileRouting> {
+  ProfileRoutingStateProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'profileRoutingProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$profileRoutingStateHash();
+
+  @$internal
+  @override
+  ProfileRoutingState create() => ProfileRoutingState();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(ProfileRouting value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<ProfileRouting>(value),
+    );
+  }
+}
+
+String _$profileRoutingStateHash() =>
+    r'8b519769f982ec436edea1518e1bd5d4c95aaad6';
+
+abstract class _$ProfileRoutingState extends $Notifier<ProfileRouting> {
+  ProfileRouting build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<ProfileRouting, ProfileRouting>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<ProfileRouting, ProfileRouting>,
+              ProfileRouting,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
+@ProviderFor(enabledProfileIds)
+final enabledProfileIdsProvider = EnabledProfileIdsProvider._();
+
+final class EnabledProfileIdsProvider
+    extends $FunctionalProvider<List<int>, List<int>, List<int>>
+    with $Provider<List<int>> {
+  EnabledProfileIdsProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'enabledProfileIdsProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$enabledProfileIdsHash();
+
+  @$internal
+  @override
+  $ProviderElement<List<int>> $createElement($ProviderPointer pointer) =>
+      $ProviderElement(pointer);
+
+  @override
+  List<int> create(Ref ref) {
+    return enabledProfileIds(ref);
+  }
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(List<int> value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<List<int>>(value),
+    );
+  }
+}
+
+String _$enabledProfileIdsHash() => r'4100867875d1bbeb49adfd8a44253ef007c9f288';
+
 @ProviderFor(DavSetting)
 final davSettingProvider = DavSettingProvider._();
 
@@ -619,4 +713,4 @@ final class _ConfigProvider extends $FunctionalProvider<Config, Config, Config>
   }
 }
 
-String _$_configHash() => r'a9e717216fc1ca6b3526907bd578c4982bb6961a';
+String _$_configHash() => r'43154a7b607b593e6aecaefa5010e5935c58618d';

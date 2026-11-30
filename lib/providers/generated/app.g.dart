@@ -185,7 +185,7 @@ final class RequestsProvider
   }
 }
 
-String _$requestsHash() => r'0c189e6181931d1d844dfd3f6091b1e3f668e06f';
+String _$requestsHash() => r'f199b07a8a9cfb676bd34d58f03a9d6ef4bb96f2';
 
 abstract class _$Requests extends $Notifier<ConnectionLog> {
   ConnectionLog build();
@@ -198,6 +198,66 @@ abstract class _$Requests extends $Notifier<ConnectionLog> {
             as $ClassProviderElement<
               AnyNotifier<ConnectionLog, ConnectionLog>,
               ConnectionLog,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, build);
+  }
+}
+
+@ProviderFor(ProfileProxyTraffic)
+final profileProxyTrafficProvider = ProfileProxyTrafficProvider._();
+
+final class ProfileProxyTrafficProvider
+    extends
+        $NotifierProvider<ProfileProxyTraffic, Map<int, ProxyTrafficStats>> {
+  ProfileProxyTrafficProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'profileProxyTrafficProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$profileProxyTrafficHash();
+
+  @$internal
+  @override
+  ProfileProxyTraffic create() => ProfileProxyTraffic();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(Map<int, ProxyTrafficStats> value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<Map<int, ProxyTrafficStats>>(value),
+    );
+  }
+}
+
+String _$profileProxyTrafficHash() =>
+    r'7c2ae88b81d3b1a51373021e38c92b67cf45ed76';
+
+abstract class _$ProfileProxyTraffic
+    extends $Notifier<Map<int, ProxyTrafficStats>> {
+  Map<int, ProxyTrafficStats> build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref =
+        this.ref
+            as $Ref<Map<int, ProxyTrafficStats>, Map<int, ProxyTrafficStats>>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<
+                Map<int, ProxyTrafficStats>,
+                Map<int, ProxyTrafficStats>
+              >,
+              Map<int, ProxyTrafficStats>,
               Object?,
               Object?
             >;

@@ -7,6 +7,11 @@ import 'package:fl_clash/models/models.dart';
 import 'package:flutter/foundation.dart';
 
 typedef DAVClientFactory = DAVClient Function(DAVProps props);
+typedef DAVBackupSnapshot = ({
+  String? archivePath,
+  String? etag,
+  bool createOnly,
+});
 
 class DAVClient {
   DAVClient(DAVProps dav)
@@ -37,20 +42,43 @@ class DAVClient {
 
   String get backupFile => '$root/$fileName';
 
-  Future<void> upload(String localPath) async {
+  Future<void> upload(String localPath, {DAVBackupSnapshot? previous}) async {
     await _transport.mkcol(root);
-    await _transport.put(backupFile, await io.File(localPath).readAsBytes());
+    await _transport.put(
+      backupFile,
+      await io.File(localPath).readAsBytes(),
+      ifMatch: previous?.etag,
+      createOnly: previous?.createOnly ?? false,
+    );
   }
 
   Future<void> download(String localPath) async {
-    late final List<int> bytes;
+    await _download(localPath, allowMissing: false);
+  }
+
+  Future<DAVBackupSnapshot> downloadIfExists(String localPath) =>
+      _download(localPath, allowMissing: true);
+
+  Future<DAVBackupSnapshot> _download(
+    String localPath, {
+    required bool allowMissing,
+  }) async {
+    final file = io.File(localPath);
     try {
-      bytes = await _transport.get(backupFile);
+      final (:bytes, :etag) = await _transport.getWithMetadata(backupFile);
+      await file.safeWriteAsBytes(bytes);
+      return (archivePath: localPath, etag: etag, createOnly: false);
     } on DAVException catch (error) {
       if (error.statusCode != io.HttpStatus.notFound) rethrow;
-      bytes = await _transport.get('/FlClash/$fileName');
     }
-    await io.File(localPath).safeWriteAsBytes(bytes);
+    try {
+      final bytes = await _transport.get('/FlClash/$fileName');
+      await file.safeWriteAsBytes(bytes);
+      return (archivePath: localPath, etag: null, createOnly: true);
+    } on DAVException catch (error) {
+      if (!allowMissing || error.statusCode != io.HttpStatus.notFound) rethrow;
+      return (archivePath: null, etag: null, createOnly: true);
+    }
   }
 }
 

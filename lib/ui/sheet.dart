@@ -63,6 +63,7 @@ Future<T?> showFormSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   SheetProps props = const SheetProps(),
+  double? maxWidth,
 }) {
   if (context.isMobileView) {
     return _showBottomSheet<T>(context, builder: builder, props: props);
@@ -71,6 +72,7 @@ Future<T?> showFormSheet<T>({
   return navigator.push(
     FormSheetRoute<T>(
       builder: builder,
+      maxWidth: maxWidth,
       backgroundColor: props.backgroundColor,
       barrierColor: context.colorScheme.modalScrim,
       barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,

@@ -1,2 +1,5 @@
 -keep class go.** { *; }
 -keep class com.follow.clash.core.mobile.** { *; }
+-keep class com.follow.clash.core.rust.** { *; }
+-keepclassmembers class * implements com.follow.clash.core.rust.TunHandler { *; }
+-keepclassmembers class * implements com.follow.clash.core.rust.ResultHandler { *; }

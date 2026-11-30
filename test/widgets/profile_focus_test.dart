@@ -95,6 +95,35 @@ Future<ProviderContainer> pumpProfiles(
 }
 
 void main() {
+  testWidgets('profile cards can be enabled and disabled independently', (
+    tester,
+  ) async {
+    final profiles = [urlProfile('Work'), urlProfile('Home')];
+    await pumpProfiles(tester, profiles: profiles);
+
+    Finder statusOf(String label) => find.descendant(
+      of: find.ancestor(
+        of: find.text(label),
+        matching: find.byType(ProfileItem),
+      ),
+      matching: find.byType(SelectionBadge),
+    );
+
+    expect(statusOf('Work'), findsOneWidget);
+    expect(statusOf('Home'), findsNothing);
+    await tester.tap(find.text('Home'));
+    await tester.pump();
+    expect(statusOf('Work'), findsOneWidget);
+    expect(statusOf('Home'), findsOneWidget);
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+    expect(statusOf('Work'), findsNothing);
+    expect(statusOf('Home'), findsOneWidget);
+    await tester.tap(find.text('Home'));
+    await tester.pump();
+    expect(statusOf('Home'), findsNothing);
+  });
+
   testWidgets('a focused profile card opens its menu', (tester) async {
     final profiles = [
       urlProfile('url 1'),

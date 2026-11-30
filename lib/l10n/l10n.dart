@@ -55,11 +55,151 @@ class AppLocalizations {
     return Localizations.of<AppLocalizations>(context, AppLocalizations);
   }
 
+  /// `Core selection`
+  String get coreSelection {
+    return Intl.message(
+      'Core selection',
+      name: 'coreSelection',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `The selected core could not apply the active profile.`
+  String get coreSwitchFailed {
+    return Intl.message(
+      'The selected core could not apply the active profile.',
+      name: 'coreSwitchFailed',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Start the core to preview nodes from providers.`
+  String get applicationProxyProviderNodesAfterStart {
+    return Intl.message(
+      'Start the core to preview nodes from providers.',
+      name: 'applicationProxyProviderNodesAfterStart',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Clear selection`
+  String get applicationProxyClearSelection {
+    return Intl.message(
+      'Clear selection',
+      name: 'applicationProxyClearSelection',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Manual selection`
+  String get applicationProxyManualSelect {
+    return Intl.message(
+      'Manual selection',
+      name: 'applicationProxyManualSelect',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Automatic selection`
+  String get applicationProxyAutoSelect {
+    return Intl.message(
+      'Automatic selection',
+      name: 'applicationProxyAutoSelect',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Choose one group from any profile. Clear all selections to follow the default rules.`
+  String get applicationProxyManualSelectHint {
+    return Intl.message(
+      'Choose one group from any profile. Clear all selections to follow the default rules.',
+      name: 'applicationProxyManualSelectHint',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Uses one available group at a time. Switches when the current group becomes unavailable.`
+  String get applicationProxyAutoSelectHint {
+    return Intl.message(
+      'Uses one available group at a time. Switches when the current group becomes unavailable.',
+      name: 'applicationProxyAutoSelectHint',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Node preview`
+  String get applicationProxyNodePreview {
+    return Intl.message(
+      'Node preview',
+      name: 'applicationProxyNodePreview',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Selected`
+  String get applicationProxyPreviewSelected {
+    return Intl.message(
+      'Selected',
+      name: 'applicationProxyPreviewSelected',
+      desc: '',
+      args: [],
+    );
+  }
+
   /// `Application proxy`
   String get applicationProxyFeature {
     return Intl.message(
       'Application proxy',
       name: 'applicationProxyFeature',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `App proxy groups`
+  String get applicationProxyGroups {
+    return Intl.message(
+      'App proxy groups',
+      name: 'applicationProxyGroups',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Node name contains`
+  String get applicationProxyNodeNameContains {
+    return Intl.message(
+      'Node name contains',
+      name: 'applicationProxyNodeNameContains',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Proxy group unavailable`
+  String get applicationProxyGroupUnavailable {
+    return Intl.message(
+      'Proxy group unavailable',
+      name: 'applicationProxyGroupUnavailable',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `No matching nodes`
+  String get applicationProxyNoMatchingNodes {
+    return Intl.message(
+      'No matching nodes',
+      name: 'applicationProxyNoMatchingNodes',
       desc: '',
       args: [],
     );
@@ -328,6 +468,26 @@ class AppLocalizations {
   /// `Profiles`
   String get profiles {
     return Intl.message('Profiles', name: 'profiles', desc: '', args: []);
+  }
+
+  /// `{count} profiles enabled`
+  String enabledProfileCount(Object count) {
+    return Intl.message(
+      '$count profiles enabled',
+      name: 'enabledProfileCount',
+      desc: '',
+      args: [count],
+    );
+  }
+
+  /// `No profiles enabled`
+  String get noEnabledProfiles {
+    return Intl.message(
+      'No profiles enabled',
+      name: 'noEnabledProfiles',
+      desc: '',
+      args: [],
+    );
   }
 
   /// `Tools`
@@ -4071,6 +4231,56 @@ class AppLocalizations {
     return Intl.message(
       'Compatible',
       name: 'restoreStrategyCompatible',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Cloud app rule restore`
+  String get applicationRuleSyncMode {
+    return Intl.message(
+      'Cloud app rule restore',
+      name: 'applicationRuleSyncMode',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Merge`
+  String get applicationRuleSyncMerge {
+    return Intl.message(
+      'Merge',
+      name: 'applicationRuleSyncMerge',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Local only`
+  String get applicationRuleSyncLocalOnly {
+    return Intl.message(
+      'Local only',
+      name: 'applicationRuleSyncLocalOnly',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Remote only`
+  String get applicationRuleSyncRemoteOnly {
+    return Intl.message(
+      'Remote only',
+      name: 'applicationRuleSyncRemoteOnly',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Applies to app access lists and routing rules from the same operating system. Merge adds cloud entries and keeps local choices when they conflict. Local only keeps this device’s rules. Remote only uses the cloud rules when available.`
+  String get applicationRuleSyncHelp {
+    return Intl.message(
+      'Applies to app access lists and routing rules from the same operating system. Merge adds cloud entries and keeps local choices when they conflict. Local only keeps this device’s rules. Remote only uses the cloud rules when available.',
+      name: 'applicationRuleSyncHelp',
       desc: '',
       args: [],
     );
@@ -8083,16 +8293,6 @@ class AppLocalizations {
     return Intl.message('Not running', name: 'notRunning', desc: '', args: []);
   }
 
-  /// `Peak {value}`
-  String trafficPeak(Object value) {
-    return Intl.message(
-      'Peak $value',
-      name: 'trafficPeak',
-      desc: '',
-      args: [value],
-    );
-  }
-
   /// `Total {value}`
   String trafficTotal(Object value) {
     return Intl.message(
@@ -8988,6 +9188,56 @@ class AppLocalizations {
     return Intl.message(
       'Use a separate backup password and keep it in your password manager.',
       name: 'snippetPasswordHelp',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Current backup password`
+  String get snippetCurrentPassword {
+    return Intl.message(
+      'Current backup password',
+      name: 'snippetCurrentPassword',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Enter the current password to keep app rules saved by devices on other operating systems.`
+  String get snippetCurrentPasswordHelp {
+    return Intl.message(
+      'Enter the current password to keep app rules saved by devices on other operating systems.',
+      name: 'snippetCurrentPasswordHelp',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Replace the selected cloud backup with local data. App rules saved by devices on other operating systems are kept.`
+  String get snippetReplaceUpload {
+    return Intl.message(
+      'Replace the selected cloud backup with local data. App rules saved by devices on other operating systems are kept.',
+      name: 'snippetReplaceUpload',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Keep local-only records. Cloud records and files win for the same ID. Keep this device’s app settings. Individual YAML files are replaced as a whole. The cloud app rule restore option controls app access lists and routing rules.`
+  String get snippetMergeDownload {
+    return Intl.message(
+      'Keep local-only records. Cloud records and files win for the same ID. Keep this device’s app settings. Individual YAML files are replaced as a whole. The cloud app rule restore option controls app access lists and routing rules.',
+      name: 'snippetMergeDownload',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Replace local profiles, rules and app settings. Local-only records are removed. The cloud app rule restore option controls app access lists and routing rules.`
+  String get snippetReplaceDownload {
+    return Intl.message(
+      'Replace local profiles, rules and app settings. Local-only records are removed. The cloud app rule restore option controls app access lists and routing rules.',
+      name: 'snippetReplaceDownload',
       desc: '',
       args: [],
     );

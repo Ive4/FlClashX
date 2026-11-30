@@ -9,6 +9,10 @@ Do not run IDE dependency resolution concurrently with this build.
 
 Toolchains used: Harmony Flutter `3.47.7+ohos-0.0.1-pre`, DevEco Studio
 `26.0.0.851`, SDK `26.0.0.105` and HarmonyOS Go for the Core and native API. `OHOS_NDK_HOME` must point to the SDK native folder.
+Install the Rust standard library for ARM64 HarmonyOS with
+`rustup target add aarch64-unknown-linux-ohos --toolchain stable`.
+The default Windows Rust toolchain also needs the MSVC C++ Build Tools to compile host build scripts.
+Set `FLCLASH_OHOS_RUST_TOOLCHAIN` to use a different installed Rust toolchain.
 SQLite 3.54.1 amalgamation is downloaded from sqlite.org and checked against its
 published SHA3-256 before compilation with the HarmonyOS NDK.
 
@@ -23,11 +27,12 @@ IDE sync after stock Flutter `pub get` fails with `undefined.filter`.
 
 Current boundaries:
 
-- The Go libraries and SQLite build for HarmonyOS ARM64; desktop IPC and hotkeys are excluded.
+- The Go and Rust libraries and SQLite build for HarmonyOS ARM64. Desktop IPC and hotkeys are excluded.
 - Directory, package and device metadata channels are implemented in EntryAbility.
 - Preferences use the existing atomic file store on HarmonyOS.
-- The build script cross-compiles the existing Go Core. The VPN extension owns
-  both the Core and system TUN descriptor. Flutter controls the Core through a
+- The build script cross-compiles the Go Core as `libflclash.so` and the Rust
+  Core as `libflclash_rust.so`. The VPN extension selects one library when it
+  starts and owns both the Core and system TUN descriptor. Flutter controls the Core through a
   loopback TCP connection authenticated with a fresh 256-bit token. No TUN
   descriptor crosses the VPN process boundary.
 - VPN authorization is currently requested when initializing the Core. Starting
@@ -43,10 +48,10 @@ Current boundaries:
   process while the UI survived. The Core releases reclaimable memory when the
   UI goes into the background or the VPN process receives a memory-pressure
   callback. After an unexpected disconnect, a VPN that was running is restored
-  as soon as the UI process receives the disconnect, including in the background.
-  If a background attempt fails, returning to the foreground permits one retry.
-  At most two automatic attempts are allowed in two minutes. User stop and safe
-  mode cancel recovery. This mitigates process loss.
+  by up to five automatic Core restart attempts, including in the background
+  while the UI process can run. The attempts wait 2, 4, 8, 16, and 32 seconds,
+  starting at disconnect and then after each failed attempt. Successful
+  recovery, user stop, and safe mode end the retry sequence.
   VPN status polling discards results across Core state transitions and does not
   convert an unfinished native session into a stop request during recovery.
   `EntryAbility` requests a `dataTransfer` continuous task while the VPN is
@@ -73,9 +78,9 @@ Current boundaries:
   from a Dart worker isolate. Snippet sessions use Asset Store Kit, and local
   backup import/export uses the system document picker. These paths have been
   checked on the API 26 device, including WebDAV backup and restore.
-- Connectivity, app links and remaining native plugins still
-  require adaptation. UI-process termination currently closes the control channel
-  and stops the VPN; reconnecting a new UI to a surviving Core is not implemented.
+- Connectivity, app links and remaining native plugins still require adaptation.
+  Lightweight mode keeps the VPN extension alive. Flutter reuses the running
+  session after authenticating and confirming it matches the selected Core.
 - The separate Go Core probe is not the application Core integration.
 
 ## Core disconnect diagnostics

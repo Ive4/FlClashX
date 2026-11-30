@@ -10,6 +10,8 @@ import android.os.Looper
 import com.follow.clash.common.GlobalState
 import com.follow.clash.common.intent
 import com.follow.clash.core.Core
+import com.follow.clash.core.CoreEngine
+import com.google.gson.JsonParser
 import com.follow.clash.service.ManagedService
 import com.follow.clash.service.NetworkObserver
 import com.follow.clash.service.ProxyService
@@ -17,6 +19,7 @@ import com.follow.clash.service.ServiceConfig
 import com.follow.clash.service.VpnService
 import com.follow.clash.service.models.VpnOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -31,6 +34,17 @@ import kotlin.coroutines.resume
 object ServiceController {
     private val lock = Mutex()
     private var binding: ManagedServiceBinding? = null
+    private val coreMethodLock = Any()
+    private val pendingCoreMethods = MutableStateFlow(0)
+    private var switchingEngine = false
+
+    private val enginePreferences
+        get() = GlobalState.application.getSharedPreferences("core", Context.MODE_PRIVATE)
+
+    fun initializeCoreEngine() {
+        val stored = enginePreferences.getString("engine", null)
+        Core.initializeEngine(CoreEngine.entries.firstOrNull { it.id == stored } ?: CoreEngine.GO)
+    }
 
     @Volatile
     internal var runtime: ServiceRuntime? = null
@@ -49,8 +63,54 @@ object ServiceController {
     }
 
     fun invokeMethod(data: String, callback: (ByteArray) -> Unit): Result<Unit> = runCatching {
-        Core.invokeMethod(data) { result ->
-            callback(result ?: ByteArray(0))
+        synchronized(coreMethodLock) {
+            check(!switchingEngine) { "The Core is switching engines" }
+            pendingCoreMethods.value++
+            try {
+                Core.invokeMethod(data) { result ->
+                    try {
+                        callback(result ?: ByteArray(0))
+                    } finally {
+                        synchronized(coreMethodLock) { pendingCoreMethods.value-- }
+                    }
+                }
+            } catch (error: Throwable) {
+                pendingCoreMethods.value--
+                throw error
+            }
+        }
+    }
+
+    suspend fun selectCoreEngine(engine: CoreEngine, stopRun: suspend () -> Unit) {
+        if (engine == Core.engine) return
+        check(Core.isEngineAvailable(engine)) { "The ${engine.id} Core is unavailable" }
+        synchronized(coreMethodLock) { switchingEngine = true }
+        try {
+            // An old setupConfig or startListener can still reopen the old engine's listeners.
+            withTimeout(5_000) {
+                pendingCoreMethods.first { it == 0 }
+            }
+            withContext(NonCancellable) {
+                stopRun()
+                Core.stopTun()
+                suspendCancellableCoroutine { continuation ->
+                    Core.invokeMethod("""{"method":"shutdown"}""") { result ->
+                        val response = runCatching {
+                            val reply = JsonParser.parseString(result?.decodeToString()).asJsonObject
+                            check(reply["result"]?.asBoolean == true) { "The Core did not shut down" }
+                        }
+                        continuation.resumeWith(response)
+                    }
+                }
+                Core.selectEngine(engine)
+                withContext(Dispatchers.IO) {
+                    check(enginePreferences.edit().putString("engine", engine.id).commit()) {
+                        "Could not save the selected Core engine"
+                    }
+                }
+            }
+        } finally {
+            synchronized(coreMethodLock) { switchingEngine = false }
         }
     }
 
@@ -66,7 +126,7 @@ object ServiceController {
         }
     }
 
-    fun setEventListener(callback: ((ByteArray) -> Unit)?): Result<Unit> = runCatching {
+    fun setEventListener(callback: (ByteArray) -> Unit): Result<Unit> = runCatching {
         Core.updateEventListener(callback)
     }
 

@@ -6,6 +6,8 @@ class CoreAction extends _$CoreAction {
 
   int _requestedRestartRevision = 0;
   Future<bool>? _restartOperation;
+  Future<void>? _engineSwitchOperation;
+  CoreEngine? _requestedEngine;
 
   @override
   void build() {}
@@ -27,10 +29,16 @@ class CoreAction extends _$CoreAction {
     }
   }
 
-  Future<void> startCore() async {
+  Future<void> startCore({CoreEngine? initialEngine}) async {
     ref.read(coreStopReasonProvider.notifier).value = null;
     ref.read(coreStatusProvider.notifier).value = CoreStatus.connecting;
     try {
+      if (initialEngine != null) {
+        final available = await _core.isEngineAvailable(initialEngine);
+        if (available || initialEngine != CoreEngine.go) {
+          await _core.selectEngine(available ? initialEngine : CoreEngine.go);
+        }
+      }
       final result = await startLifecycle();
       await _applyLifecycleResult(result);
     } catch (error) {
@@ -99,6 +107,92 @@ class CoreAction extends _$CoreAction {
 
   Future<void> crash() async {
     await _core.crash();
+  }
+
+  Future<void> selectEngine(CoreEngine engine) {
+    _requestedEngine = engine;
+    return _engineSwitchOperation ??= _switchEngine();
+  }
+
+  Future<void> _switchEngine() async {
+    try {
+      while (_requestedEngine != null) {
+        try {
+          await _restartOperation;
+        } catch (_) {
+          // A failed recovery must not consume the user's selection.
+        }
+        final target = _requestedEngine!;
+        _requestedEngine = null;
+        final previous = ref.read(appSettingProvider).coreEngine;
+        if (target == previous ||
+            !await _core.isEngineAvailable(target) ||
+            _requestedEngine != null) {
+          continue;
+        }
+        await _switchToEngine(target, previous);
+      }
+    } finally {
+      _engineSwitchOperation = null;
+    }
+  }
+
+  Future<void> _switchToEngine(CoreEngine target, CoreEngine previous) async {
+    final previousExecutable = _core.desktopExecutablePath;
+    var restartForRollback = previousExecutable == null;
+    try {
+      await _core.selectEngine(target);
+      final executable = _core.desktopExecutablePath;
+      if (executable != null &&
+          executable != previousExecutable &&
+          !system.hasHelperService &&
+          !ref.read(safeModeProvider) &&
+          ref.read(patchClashConfigProvider).tun.enable &&
+          await system.authorizeCore(coreExecutablePath: executable) ==
+              AuthorizeCode.error) {
+        throw CoreMethodException(
+          code: 'core_switch_unauthorized',
+          message: currentAppLocalizations.tunAuthorizationFailed,
+        );
+      }
+      restartForRollback = true;
+      if (!await restartCore()) {
+        throw CoreMethodException(
+          code: 'core_switch_failed',
+          message:
+              ref.read(coreStopReasonProvider) ??
+              currentAppLocalizations.coreSwitchFailed,
+        );
+      }
+      final config = ref.read(configProvider);
+      final saved = await preferences.saveConfig(
+        config.copyWith(
+          appSettingProps: config.appSettingProps.copyWith(coreEngine: target),
+        ),
+      );
+      if (!saved) {
+        throw CoreMethodException(
+          code: 'core_switch_save_failed',
+          message: currentAppLocalizations.coreSwitchFailed,
+        );
+      }
+      ref
+          .read(appSettingProvider.notifier)
+          .update((state) => state.copyWith(coreEngine: target));
+    } catch (error) {
+      try {
+        await _core.selectEngine(previous);
+        if (restartForRollback) {
+          await restartCore();
+        }
+      } catch (recoveryError) {
+        commonPrint.log(
+          compactError(recoveryError),
+          logLevel: coreFailureLogLevel(recoveryError),
+        );
+      }
+      dialogs.showNotifier(compactError(error), level: MessageLevel.error);
+    }
   }
 
   Future<bool> restartCore() {

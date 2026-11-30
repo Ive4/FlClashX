@@ -54,6 +54,57 @@ class CurrentProfileId extends _$CurrentProfileId
   }
 }
 
+@Riverpod(keepAlive: true, name: 'profileRoutingProvider')
+class ProfileRoutingState extends _$ProfileRoutingState
+    with AutoDisposeNotifierMixin {
+  @override
+  ProfileRouting build() => const ProfileRouting();
+
+  void toggleProfile(int id) {
+    final enabled = {
+      ...(state.enabledProfileIds ??
+          [
+            if (ref.read(currentProfileIdProvider) case final int legacy)
+              legacy,
+          ]),
+    };
+    if (!enabled.remove(id)) enabled.add(id);
+    setEnabledProfiles(enabled.toList());
+  }
+
+  void setEnabledProfiles(List<int> ids) {
+    state = state.copyWith(enabledProfileIds: ids);
+    ref.read(currentProfileIdProvider.notifier).value = ids.firstOrNull;
+  }
+
+  void setApplicationTargets(
+    String appKey,
+    List<ApplicationProxyTarget> targets, {
+    required bool automatic,
+  }) {
+    final routes = {...state.applicationRoutes};
+    final automaticRoutes = {...state.automaticApplicationRoutes}
+      ..remove(appKey);
+    if (targets.isEmpty) {
+      routes.remove(appKey);
+    } else {
+      routes[appKey] = automatic ? targets : [targets.first];
+      if (automatic) automaticRoutes.add(appKey);
+    }
+    state = state.copyWith(
+      applicationRoutes: routes,
+      automaticApplicationRoutes: automaticRoutes,
+    );
+  }
+}
+
+@riverpod
+List<int> enabledProfileIds(Ref ref) {
+  final enabled = ref.watch(profileRoutingProvider).enabledProfileIds;
+  return enabled ??
+      [if (ref.watch(currentProfileIdProvider) case final int id) id];
+}
+
 @riverpod
 class DavSetting extends _$DavSetting with AutoDisposeNotifierMixin {
   @override
@@ -129,6 +180,7 @@ Config _config(Ref ref) {
     networkProps: networkProps,
     themeProps: themeProps,
     currentProfileId: currentProfileId,
+    profileRouting: ref.watch(profileRoutingProvider),
     davProps: davProps,
     hotKeyActions: hotKeyActions,
     proxiesStyleProps: proxiesStyleProps,
@@ -144,6 +196,7 @@ void writeConfig(Ref ref, Config config) {
   ref.read(networkSettingProvider.notifier).value = config.networkProps;
   ref.read(themeSettingProvider.notifier).value = config.themeProps;
   ref.read(currentProfileIdProvider.notifier).value = config.currentProfileId;
+  ref.read(profileRoutingProvider.notifier).value = config.profileRouting;
   ref.read(davSettingProvider.notifier).value = config.davProps;
   ref.read(hotKeyActionsProvider.notifier).value = config.hotKeyActions;
   ref.read(proxiesStyleSettingProvider.notifier).value =
@@ -163,6 +216,7 @@ List<Override> buildConfigOverrides(Config config) {
     currentProfileIdProvider.overrideWithBuild(
       (_, _) => config.currentProfileId,
     ),
+    profileRoutingProvider.overrideWithBuild((_, _) => config.profileRouting),
     davSettingProvider.overrideWithBuild((_, _) => config.davProps),
     hotKeyActionsProvider.overrideWithBuild((_, _) => config.hotKeyActions),
     proxiesStyleSettingProvider.overrideWithBuild(

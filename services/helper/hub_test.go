@@ -1,13 +1,46 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 const testSession = "0123456789abcdef0123456789abcdef"
+
+func TestRustExecutableUsesItsOwnDigest(t *testing.T) {
+	goHash, rustHash := expectedCoreSHA256, expectedRustCoreSHA256
+	t.Cleanup(func() {
+		expectedCoreSHA256, expectedRustCoreSHA256 = goHash, rustHash
+	})
+	directory := t.TempDir()
+	goBinary := filepath.Join(directory, coreName)
+	rustBinary := filepath.Join(directory, rustCoreName())
+	for path, data := range map[string]string{goBinary: "go core", rustBinary: "rust core"} {
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expectedCoreSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("go core")))
+	expectedRustCoreSHA256 = expectedCoreSHA256
+	if file, err := openVerifiedCore(rustBinary); err == nil {
+		file.Close()
+		t.Fatal("Rust core accepted the Go digest")
+	}
+	expectedRustCoreSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("rust core")))
+	for _, path := range []string{goBinary, rustBinary} {
+		file, err := openVerifiedCore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file.Close()
+	}
+}
 
 func TestHelperHTTPBoundary(t *testing.T) {
 	h := &helper{}

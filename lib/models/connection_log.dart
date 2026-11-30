@@ -17,6 +17,7 @@ extension ConnectionStatusOfRequest on TrackerInfo {
 
 class _Entries {
   final byId = <String, TrackerInfo>{};
+  final unscopedProfiles = <String, int?>{};
   final activeIds = <String>{};
   final closedOrder = Queue<String>();
   var failed = 0;
@@ -46,6 +47,12 @@ class ConnectionLog {
   int get length => _entries.byId.length;
 
   TrackerInfo? operator [](String id) => _entries.byId[id];
+
+  int? rememberUnscopedProfile(String id, int? profileId) =>
+      _entries.unscopedProfiles.putIfAbsent(id, () => profileId);
+
+  bool acceptsSnapshot(DateTime requestedAt) =>
+      _entries.lastPoll?.isAfter(requestedAt) != true;
 
   int count(ConnectionStatus status) => switch (status) {
     ConnectionStatus.all => length,
@@ -124,8 +131,7 @@ class ConnectionLog {
   }
 
   ConnectionLog sync(List<TrackerInfo> active, DateTime requestedAt) {
-    final lastPoll = _entries.lastPoll;
-    if (lastPoll != null && requestedAt.isBefore(lastPoll)) return this;
+    if (!acceptsSnapshot(requestedAt)) return this;
     _entries.lastPoll = requestedAt;
     var updated = this;
     final listed = <String>{};
@@ -163,7 +169,9 @@ class ConnectionLog {
   void _trim() {
     final closedOrder = _entries.closedOrder;
     while (closedOrder.length > closedCapacity) {
-      if (_entries.byId.remove(closedOrder.removeFirst())?.failure != null) {
+      final id = closedOrder.removeFirst();
+      _entries.unscopedProfiles.remove(id);
+      if (_entries.byId.remove(id)?.failure != null) {
         _entries.failed--;
       }
     }

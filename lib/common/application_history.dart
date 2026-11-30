@@ -149,15 +149,22 @@ class ApplicationHistory extends ChangeNotifier {
     }
   }
 
-  List<Package> packages(AccessControlProps access, {required bool windows}) {
+  List<Package> packages(
+    AccessControlProps access, {
+    required bool windows,
+    Iterable<String> routedKeys = const [],
+  }) {
     final identities = {
       for (final MapEntry(:key, :value) in entries.entries)
         if (value.identity.windows == windows) key: value.identity,
     };
     final selected = <String>{};
-    final savedKeys =
-        access.desktopRules?.keys ??
-        {...access.acceptList, ...access.rejectList};
+    final savedKeys = {
+      ...routedKeys,
+      ...?access.desktopRules?.keys,
+      if (access.desktopRules == null) ...access.acceptList,
+      if (access.desktopRules == null) ...access.rejectList,
+    };
     for (final key in savedKeys) {
       final identity = ApplicationIdentity.fromSelection(key, windows: windows);
       if (identity == null) continue;

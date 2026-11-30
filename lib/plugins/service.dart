@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/core/engine.dart';
 import 'package:fl_clash/core/event.dart';
 import 'package:fl_clash/core/method.dart';
 import 'package:fl_clash/core/spill.dart';
@@ -143,6 +144,16 @@ class Service {
   Future<String> init() async {
     return await methodChannel.invokeMethod<String>('init') ?? '';
   }
+
+  Future<bool> isEngineAvailable(CoreEngine engine) async =>
+      await methodChannel.invokeMethod<bool>(
+        'isEngineAvailable',
+        engine.name,
+      ) ??
+      false;
+
+  Future<void> selectEngine(CoreEngine engine) =>
+      methodChannel.invokeMethod<void>('selectEngine', engine.name);
 
   Future<String> syncState(SharedState state) async {
     return await methodChannel.invokeMethod<String>(

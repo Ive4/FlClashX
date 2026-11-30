@@ -1,3 +1,4 @@
+import 'package:fl_clash/common/string.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:path/path.dart' as p;
@@ -318,3 +319,28 @@ String _applicationCondition(ApplicationIdentity identity) {
   }
   return '(PROCESS-PATH-REGEX,${identity._rulePattern})';
 }
+
+String? applicationProxyCondition(
+  String appKey, {
+  required bool windows,
+  required bool macOS,
+  required bool android,
+}) {
+  if (windows || macOS) {
+    final identity = ApplicationIdentity.fromSelection(
+      appKey,
+      windows: windows,
+    );
+    return identity == null ? null : _applicationCondition(identity);
+  }
+  const androidPrefix = 'android:';
+  if (!android || !appKey.startsWith(androidPrefix)) return null;
+  final package = appKey.substring(androidPrefix.length);
+  if (!RegExp(r'^[a-zA-Z][\w]*(\.[a-zA-Z][\w]*)+$').hasMatch(package)) {
+    return null;
+  }
+  return '(PROCESS-NAME-REGEX,^${_escapeRuleRegex(package)}\$)';
+}
+
+String applicationProxyGroupName(String appKey) =>
+    'flclash-app-${appKey.toMd5()}';

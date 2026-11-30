@@ -66,6 +66,133 @@ void main() {
       jsonDecode(jsonEncode(container.read(configProvider).toJson()))
           as Map<String, Object?>;
 
+  String accessKey(String name) => switch (Platform.operatingSystem) {
+    'macos' || 'windows' => '${Platform.operatingSystem}:PROCESS-NAME:$name',
+    _ => 'com.example.$name',
+  };
+
+  test(
+    'cloud restore replaces profile content and keeps local enablement',
+    () async {
+      await testDatabase.profilesDao.putAll([
+        _profile(1, 'Local enabled then removed').toCompanion(),
+        _profile(2, 'Local enabled and retained').toCompanion(),
+      ]);
+      final target = buildContainer()..listen(configProvider, (_, _) {});
+      target.read(profileRoutingProvider.notifier).setEnabledProfiles([1, 2]);
+      target
+          .read(appSettingProvider.notifier)
+          .update(
+            (state) => state.copyWith(
+              applicationRuleSyncMode: ApplicationRuleSyncMode.localOnly,
+            ),
+          );
+
+      await actionOf(target).applyRestore(
+        MigrationData(
+          configMap: const {
+            'currentProfileId': 3,
+            'profileRouting': {
+              'enabledProfileIds': [3],
+            },
+            'appSettingProps': {'autoLaunch': true},
+          },
+          profiles: [_profile(2, 'Updated from cloud'), _profile(3, 'New')],
+        ),
+        RestoreOption.all,
+        strategy: RestoreStrategy.override,
+        cloudSync: true,
+      );
+
+      expect(target.read(enabledProfileIdsProvider), [2]);
+      expect(target.read(currentProfileIdProvider), 2);
+      expect(target.read(appSettingProvider).autoLaunch, isTrue);
+      expect(
+        target.read(appSettingProvider).applicationRuleSyncMode,
+        ApplicationRuleSyncMode.localOnly,
+      );
+      expect(
+        {
+          for (final p in await testDatabase.profilesDao.query().get())
+            p.id: p.label,
+        },
+        {2: 'Updated from cloud', 3: 'New'},
+      );
+    },
+  );
+
+  test(
+    'cloud import to an unconfigured device keeps profiles disabled',
+    () async {
+      final target = buildContainer()..listen(configProvider, (_, _) {});
+
+      await actionOf(target).applyRestore(
+        MigrationData(
+          configMap: const {
+            'currentProfileId': 9,
+            'profileRouting': {
+              'enabledProfileIds': [9],
+            },
+          },
+          profiles: [_profile(9, 'From an older cloud backup')],
+        ),
+        RestoreOption.onlyProfiles,
+        cloudSync: true,
+      );
+
+      expect(target.read(currentProfileIdProvider), isNull);
+      expect(target.read(profileRoutingProvider).enabledProfileIds, isEmpty);
+    },
+  );
+
+  test(
+    'cloud profiles-only import also applies the scoped rule preference',
+    () async {
+      final target = buildContainer()..listen(configProvider, (_, _) {});
+      final local = AccessControlProps(acceptList: [accessKey('local')]);
+      target
+          .read(vpnSettingProvider.notifier)
+          .update((state) => state.copyWith(accessControlProps: local));
+      target
+          .read(appSettingProvider.notifier)
+          .update(
+            (state) => state.copyWith(
+              applicationRuleSyncMode: ApplicationRuleSyncMode.remoteOnly,
+            ),
+          );
+      final legacyConfig = {
+        'vpnProps': {
+          'accessControlProps': AccessControlProps(
+            enable: true,
+            rejectList: [accessKey('remote')],
+          ).toJson(),
+        },
+      };
+      final action = actionOf(target);
+      await action.applyRestore(
+        MigrationData(configMap: legacyConfig),
+        RestoreOption.onlyProfiles,
+        cloudSync: true,
+      );
+      expect(target.read(vpnSettingProvider).accessControlProps, local);
+
+      await action.applyRestore(
+        MigrationData(
+          configMap: {
+            ...legacyConfig,
+            'applicationAccessPlatform': Platform.operatingSystem,
+          },
+        ),
+        RestoreOption.onlyProfiles,
+        cloudSync: true,
+      );
+      final access = target.read(vpnSettingProvider).accessControlProps;
+      expect(access.enable, isTrue);
+      expect(access.acceptList, isEmpty);
+      expect(access.rejectList, [accessKey('remote')]);
+    },
+  );
+
   test(
     'explicit restore mode overrides the saved preference without changing it',
     () async {
@@ -159,6 +286,91 @@ void main() {
       expect(target.read(excludeSSIDsProvider), ['home-wifi']);
       expect(workDirs(), isEmpty);
     });
+
+    test(
+      'cloud replace preserves other platforms and replaces its own scope',
+      () async {
+        await testDatabase.profilesDao.putAll([
+          _profile(1, 'Local profile').toCompanion(),
+        ]);
+        final source = buildContainer()..listen(configProvider, (_, _) {});
+        source.read(profileRoutingProvider.notifier).setEnabledProfiles([1]);
+        final local = AccessControlProps(rejectList: [accessKey('local')]);
+        source
+            .read(vpnSettingProvider.notifier)
+            .update((state) => state.copyWith(accessControlProps: local));
+        final platform = Platform.operatingSystem;
+        final foreign = platform == 'macos' ? 'windows' : 'macos';
+        const foreignScope = {
+          'access': {'desktopRules': <String, bool>{}},
+          'routing': {'applicationRoutes': <String, Object?>{}},
+        };
+        final previous = join(kept.path, 'previous.tar.xz');
+        final snapshot = join(kept.path, backupDatabaseName);
+        await testDatabase.customStatement('VACUUM INTO ?', [snapshot]);
+        await writeBackupArchive(
+          archivePath: previous,
+          configMap: {
+            'version': 1,
+            'applicationRulesByPlatform': {foreign: foreignScope, platform: {}},
+          },
+          databaseSnapshotPath: snapshot,
+          homeDirPath: kept.path,
+          entries: const [],
+        );
+        final action = actionOf(source);
+        final uploaded = await action.backup(
+          (path) async {
+            final archive = await restoreTask((
+              archivePath: path,
+              stagingDirPath: join(kept.path, 'check'),
+            ));
+            final config = archive.configMap!;
+            expect(config, isNot(contains('currentProfileId')));
+            expect(
+              config['profileRouting'],
+              isNot(contains('enabledProfileIds')),
+            );
+            expect(
+              config['appSettingProps'],
+              isNot(contains('applicationRuleSyncMode')),
+            );
+            expect(config['vpnProps'], isNot(contains('accessControlProps')));
+            final scopes = config['applicationRulesByPlatform']! as Map;
+            expect(scopes[foreign], foreignScope);
+            final scope = scopes[platform]! as Map;
+            expect(
+              scope['access'],
+              containsPair('rejectList', [accessKey('local')]),
+            );
+            expect(archive.profiles.map((p) => p.id), [1]);
+            return true;
+          },
+          cloudSync: true,
+          existingCloudBackup: (_) async => previous,
+        );
+        expect(uploaded, isTrue);
+        expect(workDirs(), isEmpty);
+      },
+    );
+
+    test(
+      'cloud replace stops when the existing backup cannot be fetched',
+      () async {
+        var delivered = false;
+        await expectLater(
+          actionOf(buildContainer()).backup(
+            (_) async => delivered = true,
+            cloudSync: true,
+            existingCloudBackup: (_) async =>
+                throw const SocketException('offline'),
+          ),
+          throwsA(isA<SocketException>()),
+        );
+        expect(delivered, isFalse);
+        expect(workDirs(), isEmpty);
+      },
+    );
 
     test('removes the work directory when delivery fails', () async {
       final container = buildContainer();

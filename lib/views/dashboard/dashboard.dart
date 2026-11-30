@@ -188,10 +188,7 @@ class _DesktopDashboard extends StatelessWidget {
                 ),
                 sized(
                   topHeight,
-                  row(const [
-                    (1, SpeedCard(direction: TrafficDirection.upload)),
-                    (1, SpeedCard(direction: TrafficDirection.download)),
-                  ]),
+                  const RepaintBoundary(child: NetworkSpeedCard()),
                 ),
                 sized(
                   controlHeight,
@@ -214,11 +211,7 @@ class _DesktopDashboard extends StatelessWidget {
         final rows = [
           sized(
             topHeight,
-            row(const [
-              (2, CurrentOutboundCard()),
-              (1, SpeedCard(direction: TrafficDirection.upload)),
-              (1, SpeedCard(direction: TrafficDirection.download)),
-            ]),
+            row(const [(2, CurrentOutboundCard()), (2, NetworkSpeedCard())]),
           ),
           sized(
             controlHeight,

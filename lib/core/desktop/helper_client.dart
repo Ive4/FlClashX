@@ -10,6 +10,7 @@ import 'package:fl_clash/enum/enum.dart';
 import 'package:path/path.dart' as p;
 import 'package:win32_registry/win32_registry.dart';
 
+import '../engine.dart';
 import 'core_manifest.dart';
 import 'launcher.dart';
 import 'model.dart';
@@ -175,9 +176,15 @@ final class HelperClient {
         _logPingFailure('Core manifest is missing or invalid', logFailure);
         return HelperReadiness.manifestMissing;
       }
+      final rustCoreSha256 = await CoreManifest.readCoreSha256(
+        engine: CoreEngine.rust,
+      );
       final response = await _dio.get<Object?>(
         '$baseUrl/ping',
-        queryParameters: {'coreSha256': coreSha256},
+        queryParameters: {
+          'coreSha256': coreSha256,
+          'rustCoreSha256': ?rustCoreSha256,
+        },
         cancelToken: cancelToken,
         options: _options(ResponseType.plain, acceptAnyStatus: true),
       );
@@ -266,12 +273,17 @@ final class HelperClient {
   Future<HelperStartResponse> start({
     required String address,
     required String sessionId,
+    CoreEngine engine = CoreEngine.go,
   }) async {
     _validateSessionId(sessionId);
     try {
       final response = await _dio.post<Object?>(
         '$baseUrl/start',
-        data: {'address': address, 'sessionId': sessionId},
+        data: {
+          'address': address,
+          'sessionId': sessionId,
+          if (engine != CoreEngine.go) 'coreEngine': engine.name,
+        },
         options: _options(ResponseType.json, receiveTimeout: startTimeout),
       );
       final data = _responseMap(response, operation: 'start');
@@ -443,8 +455,13 @@ final class HelperClient {
 final class HelperLauncher implements CoreProcessLauncher {
   final HelperClient client;
   final ProcessLivenessProbe livenessProbe;
+  final CoreEngine engine;
 
-  const HelperLauncher(this.client, {this.livenessProbe = isProcessAlive});
+  const HelperLauncher(
+    this.client, {
+    this.livenessProbe = isProcessAlive,
+    this.engine = CoreEngine.go,
+  });
 
   @override
   Future<CoreProcessLease> start({
@@ -455,6 +472,7 @@ final class HelperLauncher implements CoreProcessLauncher {
       final response = await client.start(
         address: address,
         sessionId: sessionId,
+        engine: engine,
       );
       return HelperCoreLease(
         sessionId: response.sessionId,

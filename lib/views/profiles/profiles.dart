@@ -133,7 +133,6 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
             ),
             child: _ProfilesGrid(
               profiles: state.profiles,
-              currentProfileId: state.currentProfileId,
               spacing: spacing,
               revealsSelected: !picker,
             ),
@@ -147,13 +146,11 @@ class _ProfilesViewState extends ConsumerState<ProfilesView> {
 class _ProfilesGrid extends ConsumerStatefulWidget {
   const _ProfilesGrid({
     required this.profiles,
-    required this.currentProfileId,
     required this.spacing,
     required this.revealsSelected,
   });
 
   final List<Profile> profiles;
-  final int? currentProfileId;
   final double spacing;
   final bool revealsSelected;
 
@@ -208,8 +205,9 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
     if (!mounted || !_controller.hasClients) {
       return;
     }
+    final enabledIds = ref.read(enabledProfileIdsProvider).toSet();
     final index = widget.profiles.indexWhere(
-      (profile) => profile.id == widget.currentProfileId,
+      (profile) => enabledIds.contains(profile.id),
     );
     if (index == -1) {
       return;
@@ -235,6 +233,7 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
   @override
   Widget build(BuildContext context) {
     final profiles = widget.profiles;
+    final enabledIds = ref.watch(enabledProfileIdsProvider).toSet();
     return WidthBuilder(
       builder: (_, width) {
         return GridView.builder(
@@ -253,10 +252,10 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
             return ProfileItem(
               key: ValueKey(profile.id),
               profile: profile,
-              groupValue: widget.currentProfileId,
-              onChanged: (profileId) {
-                ref.read(currentProfileIdProvider.notifier).value = profileId;
-              },
+              isSelected: enabledIds.contains(profile.id),
+              onToggle: () => ref
+                  .read(profileRoutingProvider.notifier)
+                  .toggleProfile(profile.id),
             );
           },
         );
@@ -267,14 +266,14 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
 
 class ProfileItem extends ConsumerWidget {
   final Profile profile;
-  final int? groupValue;
-  final void Function(int? value) onChanged;
+  final bool isSelected;
+  final VoidCallback onToggle;
 
   const ProfileItem({
     super.key,
     required this.profile,
-    required this.groupValue,
-    required this.onChanged,
+    required this.isSelected,
+    required this.onToggle,
   });
 
   Future<void> _handleDeleteProfile(BuildContext context, WidgetRef ref) async {
@@ -499,35 +498,35 @@ class ProfileItem extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final isUpdating = ref.watch(isUpdatingProvider(profile.updatingKey));
     final subscriptionInfo = _subscriptionInfo;
-    final isSelected = profile.id == groupValue;
-    return ContextMenuRegion(
-      menuItems: isUpdating ? null : _menuItems(context, ref),
-      child: CommonCard(
-        enterActionsOnRight: true,
-        radius: AppCorner.xl,
-        isSelected: isSelected,
-        onPressed: () {
-          onChanged(profile.id);
-        },
-        child: ListItem(
-          key: Key(profile.id.toString()),
-          minTileHeight: _profileItemHeight,
-          minVerticalPadding: listRowVerticalPadding,
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            spacing: 8,
-            children: [
-              if (profile.type == ProfileType.custom)
-                _GroupsCountChip(profileId: profile.id)
-              else
-                _buildTrailing(context, isUpdating: isUpdating),
-              if (isSelected) const SelectionBadge(size: 24),
-            ],
-          ),
-          title: _ProfileCardTitle(
-            profile: profile,
-            expire: subscriptionInfo?.expireDate,
-            subtitle: _subtitle(context),
+    return Semantics(
+      checked: isSelected,
+      child: ContextMenuRegion(
+        menuItems: isUpdating ? null : _menuItems(context, ref),
+        child: CommonCard(
+          enterActionsOnRight: true,
+          radius: AppCorner.xl,
+          isSelected: isSelected,
+          onPressed: onToggle,
+          child: ListItem(
+            key: Key(profile.id.toString()),
+            minTileHeight: _profileItemHeight,
+            minVerticalPadding: listRowVerticalPadding,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 8,
+              children: [
+                if (profile.type == ProfileType.custom)
+                  _GroupsCountChip(profileId: profile.id)
+                else
+                  _buildTrailing(context, isUpdating: isUpdating),
+                if (isSelected) const SelectionBadge(size: 24),
+              ],
+            ),
+            title: _ProfileCardTitle(
+              profile: profile,
+              expire: subscriptionInfo?.expireDate,
+              subtitle: _subtitle(context),
+            ),
           ),
         ),
       ),

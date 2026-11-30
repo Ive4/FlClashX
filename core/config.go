@@ -153,10 +153,16 @@ func applyConfig(params *SetupParams) error {
 	configMu.Lock()
 	defer configMu.Unlock()
 
-	setTestURL(params.TestURL)
-	skipCertVerify.Store(params.SkipCertVerify)
+	fusion := params.Base.usesFusion()
+	if !fusion {
+		setTestURL(params.TestURL)
+		skipCertVerify.Store(params.SkipCertVerify)
+	}
 	cfg, err := loadSetupConfig(params)
 	if err != nil {
+		if fusion {
+			return err
+		}
 		// The fallback is what keeps the listeners serving while the host
 		// reports the error, but it applies a config with no proxies in it.
 		// From the UI that is indistinguishable from a subscription that went
@@ -173,6 +179,10 @@ func applyConfig(params *SetupParams) error {
 		cfg = fallback
 	}
 
+	if fusion {
+		setTestURL(params.TestURL)
+		skipCertVerify.Store(params.SkipCertVerify)
+	}
 	currentConfig = cfg
 	hub.ApplyConfig(cfg)
 	patchSelectGroup(params.SelectedMap)

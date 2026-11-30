@@ -90,6 +90,8 @@ jobs:
         shell: pwsh
         run: ./tool/setup_windows_go_cgo.ps1
 
+      - uses: ./.github/actions/setup-dual-core
+
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ matrix.channel }}
@@ -110,6 +112,8 @@ jobs:
           git config core.longpaths true
           flutter pub get
           dart setup.dart windows --env stable --targets exe
+          $arch = if ('${{ matrix.arch }}' -eq 'amd64') { 'x64' } else { 'arm64' }
+          if (!(Test-Path "build/windows/$arch/runner/Release/FlClashCoreRust.exe")) { throw 'Rust Core was not staged for the installer' }
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
@@ -143,6 +147,10 @@ jobs:
         with:
           ndk-version: r28c
           link-to-sdk: true
+
+      - uses: ./.github/actions/setup-dual-core
+        with:
+          android: 'true'
 
       - uses: subosito/flutter-action@v2
         with:
@@ -206,6 +214,8 @@ jobs:
               x86_64) version_code=$((BUILD + 4000)) ;;
             esac
             apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
+            unzip -Z1 "$apk" | grep -Fx "lib/$abi/libclash.so"
+            unzip -Z1 "$apk" | grep -Fx "lib/$abi/libflclash_rust.so"
             badging="$("$build_tools/aapt" dump badging "$apk")"
             printf 'APK metadata for %s\n' "$abi"
             sed -n '/^package: /p; /^native-code: /p' <<< "$badging"
@@ -264,6 +274,8 @@ jobs:
             services/desktop/go.sum
             plugins/go_api/native/go.sum
 
+      - uses: ./.github/actions/setup-dual-core
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -286,7 +298,7 @@ jobs:
           app=build/macos/Build/Products/Release/FlClashX.app
           arch="$PACKAGE_ARCH"
           if [[ "$arch" == amd64 ]]; then arch=x86_64; fi
-          for binary in FlClashX FlClashCore FlClashDesktop; do
+          for binary in FlClashX FlClashCore FlClashCoreRust FlClashDesktop; do
             lipo "$app/Contents/MacOS/$binary" -verify_arch "$arch"
           done
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = com.follow.clash

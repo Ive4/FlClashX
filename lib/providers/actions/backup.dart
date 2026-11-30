@@ -11,9 +11,30 @@ class BackupAction extends _$BackupAction {
   @override
   void build() {}
 
-  Future<bool> backup(BackupDelivery deliver, {BackupFetch? mergeFrom}) {
+  Future<bool> backup(
+    BackupDelivery deliver, {
+    BackupFetch? mergeFrom,
+    bool cloudSync = false,
+    BackupFetch? existingCloudBackup,
+  }) {
     return _withWorkDir((workDir) async {
-      var archivePath = await _createArchive(workDir);
+      Map<String, Object?>? remoteConfig;
+      if (cloudSync && mergeFrom == null && existingCloudBackup != null) {
+        final remotePath = await existingCloudBackup(
+          join(workDir, 'remote.backup'),
+        );
+        if (remotePath != null) {
+          remoteConfig = await readBackupConfigTask((
+            archivePath: remotePath,
+            stagingDirPath: join(workDir, 'remote-config'),
+          ));
+        }
+      }
+      var archivePath = await _createArchive(
+        workDir,
+        cloudSync: cloudSync,
+        remoteConfig: remoteConfig,
+      );
       if (mergeFrom != null) {
         final remotePath = await mergeFrom(join(workDir, 'remote.backup'));
         if (remotePath == null) return false;
@@ -34,6 +55,7 @@ class BackupAction extends _$BackupAction {
     RestoreOption option,
     BackupFetch fetch, {
     RestoreStrategy? strategy,
+    bool cloudSync = false,
   }) {
     return _withWorkDir((workDir) async {
       final archivePath = await fetch(join(workDir, 'download.tar.xz'));
@@ -59,6 +81,7 @@ class BackupAction extends _$BackupAction {
         option,
         stagingDirPath: stagingDirPath,
         strategy: strategy,
+        cloudSync: cloudSync,
       );
       return true;
     });
@@ -83,7 +106,11 @@ class BackupAction extends _$BackupAction {
     await Directory(join(homeDirPath, 'restore')).safeDelete(recursive: true);
   }
 
-  Future<String> _createArchive(String workDir) async {
+  Future<String> _createArchive(
+    String workDir, {
+    required bool cloudSync,
+    Map<String, Object?>? remoteConfig,
+  }) async {
     final databaseSnapshotPath = join(workDir, backupDatabaseName);
     await database.customStatement('VACUUM INTO ?', [databaseSnapshotPath]);
     final (profileIds, scriptIds, providers) = await (
@@ -91,8 +118,14 @@ class BackupAction extends _$BackupAction {
       database.scriptsDao.query().map((item) => item.id).get(),
       database.clashProvidersDao.query().get(),
     ).wait;
-    final configMap = ref.read(configProvider).toJson();
-    configMap['applicationAccessPlatform'] = Platform.operatingSystem;
+    final config = ref.read(configProvider);
+    final platform = Platform.operatingSystem;
+    final configMap = cloudSync
+        ? retainCloudApplicationScopes(
+            cloudBackupConfig(config, platform),
+            remoteConfig,
+          )
+        : (config.toJson()..['applicationAccessPlatform'] = platform);
     configMap['version'] = await preferences.getVersion();
     final archivePath = join(workDir, 'backup.tar.xz');
     await backupTask((
@@ -115,11 +148,15 @@ class BackupAction extends _$BackupAction {
     RestoreOption option, {
     String? stagingDirPath,
     RestoreStrategy? strategy,
+    bool cloudSync = false,
   }) async {
     final configMap = data.configMap;
-    final config = option == RestoreOption.onlyProfiles || configMap == null
-        ? null
-        : Config.fromJson(configMap);
+    final config = switch (option) {
+      RestoreOption.all when configMap != null => Config.fromJson(
+        cloudSync ? cloudPortableSettings(configMap) : configMap,
+      ),
+      _ => null,
+    };
     final isOverride =
         (strategy ?? ref.read(appSettingProvider).restoreStrategy) ==
         RestoreStrategy.override;
@@ -143,9 +180,10 @@ class BackupAction extends _$BackupAction {
       await putBack?.call();
       rethrow;
     }
+    if (cloudSync) await _applyCloudSettings(config, configMap);
     await _clearReplacedProviderCaches(previousProviders);
     await _clearOutdatedCompiledRuleSets(data.clashProviders);
-    if (config == null) {
+    if (cloudSync || config == null) {
       return;
     }
     final savedAccess = config.vpnProps.accessControlProps;
@@ -182,6 +220,49 @@ class BackupAction extends _$BackupAction {
         vpnProps: config.vpnProps.copyWith(
           accessControlProps: accessControlProps,
         ),
+      ),
+    );
+  }
+
+  Future<void> _applyCloudSettings(
+    Config? remoteSettings,
+    Map<String, Object?>? remoteConfig,
+  ) async {
+    final profileIds = (await database.profilesDao.ids().get()).toSet();
+    final local = ref.read(configProvider);
+    final enabled = ref
+        .read(enabledProfileIdsProvider)
+        .where(profileIds.contains)
+        .toList();
+    final current = enabled.contains(local.currentProfileId)
+        ? local.currentProfileId
+        : enabled.firstOrNull;
+    final rules = cloudApplicationRules(
+      local,
+      remoteConfig,
+      platform: Platform.operatingSystem,
+    );
+    final routing = rules.routing.copyWith(enabledProfileIds: enabled);
+    final vpn = (remoteSettings ?? local).vpnProps.copyWith(
+      accessControlProps: rules.access,
+    );
+    if (remoteSettings == null) {
+      ref.read(profileRoutingProvider.notifier).value = routing;
+      ref.read(currentProfileIdProvider.notifier).value = current;
+      ref.read(vpnSettingProvider.notifier).value = vpn;
+      return;
+    }
+    writeConfig(
+      ref,
+      remoteSettings.copyWith(
+        currentProfileId: current,
+        profileRouting: routing,
+        appSettingProps: remoteSettings.appSettingProps.copyWith(
+          applicationRuleSyncMode:
+              local.appSettingProps.applicationRuleSyncMode,
+        ),
+        davProps: remoteSettings.davProps ?? local.davProps,
+        vpnProps: vpn,
       ),
     );
   }

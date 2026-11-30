@@ -18,6 +18,7 @@ try {
     & $flutter pub get
     if ($LASTEXITCODE -ne 0) { throw 'HarmonyOS pub get failed' }
     & "$PSScriptRoot/build_go_ohos.ps1" -GoHome $env:HM_GO_HOME
+    & "$PSScriptRoot/build_rust_ohos.ps1" -NativeSdk $env:OHOS_NDK_HOME
     $originalPath = $env:PATH
     $goDirectory = Join-Path $env:HM_GO_HOME 'bin'
     $env:PATH = "$goDirectory;$env:PATH"

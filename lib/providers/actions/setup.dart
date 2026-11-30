@@ -95,9 +95,7 @@ class SetupAction extends _$SetupAction {
     ref.read(delayDataSourceProvider.notifier).value = {};
     final setupResult = applyProfile(force: true);
     ref.read(logsProvider.notifier).value = FixedList(maxLogsLength);
-    ref.read(requestsProvider.notifier).value = ConnectionLog(
-      maxRequestsLength,
-    );
+    ref.read(requestsProvider.notifier).clear();
     ref.read(dnsQueriesProvider.notifier).value = FixedList(
       maxDnsQueriesLength,
     );
@@ -526,10 +524,14 @@ class SetupAction extends _$SetupAction {
   }
 
   void applyIfGlobalRulesUsed() {
-    final profile = ref.read(currentProfileProvider);
-    if (profile == null ||
-        profile.type == ProfileType.custom ||
-        !profile.extendType.usesRules) {
+    final enabled = ref.read(enabledProfileIdsProvider);
+    final profiles = ref.read(profilesProvider);
+    if (!profiles.any(
+      (profile) =>
+          enabled.contains(profile.id) &&
+          profile.type != ProfileType.custom &&
+          profile.extendType.usesRules,
+    )) {
       return;
     }
     applyProfileDebounce(silence: true);
@@ -538,7 +540,9 @@ class SetupAction extends _$SetupAction {
   /// Whether the Core runs what the current profile and settings make now.
   Future<bool> inputsApplied() async {
     final applied = _appliedInputs;
-    if (applied == null) {
+    if (applied == null ||
+        ref.read(enabledProfileIdsProvider).length > 1 ||
+        _applicationRoutes.isNotEmpty) {
       return false;
     }
     final profileId = ref.read(currentProfileIdProvider);
@@ -617,6 +621,8 @@ class SetupAction extends _$SetupAction {
   Future<BuiltProfile> getProfile({
     required SetupState setupState,
     required PatchClashConfig patchConfig,
+    bool fusionSource = false,
+    bool includeGlobalRules = true,
   }) async {
     final profileId = setupState.profileId;
     if (profileId == null) {
@@ -697,8 +703,14 @@ class SetupAction extends _$SetupAction {
         defaultTunDnsMode: system.isMacOS
             ? (networkSetting.autoSetSystemDns ? 'native' : 'disabled')
             : null,
-        accessControlProps: _desktopAccessControl,
-        addedRules: setupState.addedRules,
+        accessControlProps: fusionSource
+            ? const AccessControlProps()
+            : _desktopAccessControl,
+        addedRules: includeGlobalRules
+            ? setupState.addedRules
+            : setupState.addedRules
+                  .where((rule) => rule.profileId != null)
+                  .toList(),
         exitTargets: setupState.exitTargets,
         outboundNames: outboundNames,
         defaultExitTarget: profileBase == null
@@ -727,6 +739,128 @@ class SetupAction extends _$SetupAction {
         rules: res.counts.rules + base.rules,
       ),
       base: SetupBase(path: path, overlay: res.yaml),
+    );
+  }
+
+  List<Map<String, Object?>> get _applicationRoutes {
+    final routes = ref.read(profileRoutingProvider).applicationRoutes;
+    final appKeys = routes.keys.toList()
+      ..sort((a, b) {
+        int specificity(String key) => key.contains(':PROCESS-PATH:')
+            ? 0
+            : key.contains(':PROCESS-PATH-REGEX:')
+            ? 1
+            : 2;
+        final order = specificity(a).compareTo(specificity(b));
+        return order == 0 ? a.compareTo(b) : order;
+      });
+    final result = <Map<String, Object?>>[];
+    for (final appKey in appKeys) {
+      final targets = routes[appKey]!;
+      final condition = applicationProxyCondition(
+        appKey,
+        windows: system.isWindows,
+        macOS: system.isMacOS,
+        android: system.isAndroid,
+      );
+      if (targets.isEmpty || condition == null) continue;
+      final name = applicationProxyGroupName(appKey);
+      result.add({
+        'name': name,
+        'rule': 'AND,((IN-TYPE,TUN),$condition),$name',
+        'sources': [
+          for (final target in targets)
+            {
+              'id': target.profileId,
+              'group': target.group,
+              'keyword': target.keyword,
+            },
+        ],
+      });
+    }
+    return result;
+  }
+
+  Future<BuiltProfile> _buildRunningProfile(
+    SetupState current,
+    PatchClashConfig patch,
+  ) async {
+    final enabled = ref.read(enabledProfileIdsProvider);
+    final routes = _applicationRoutes;
+    if (enabled.length <= 1 && routes.isEmpty) {
+      return getProfile(setupState: current, patchConfig: patch);
+    }
+    final ids = {
+      for (final profile in ref.read(profilesProvider))
+        if (enabled.contains(profile.id)) profile.id,
+      ...enabled,
+    };
+    final sources = <Map<String, Object?>>[];
+    final digests = <String>[];
+    var groups = 0;
+    var proxies = 0;
+    var rules = 0;
+    var hasPreparedSource = false;
+    var hasGlobalRules = false;
+    for (final id in ids) {
+      try {
+        final state = id == current.profileId
+            ? current
+            : await ref.read(setupStateProvider(id).future);
+        final prepared = await getProfile(
+          setupState: state,
+          patchConfig: patch,
+          fusionSource: true,
+          includeGlobalRules: !hasGlobalRules,
+        );
+        sources.add({
+          'id': id,
+          'path': ?prepared.base?.path,
+          'yaml': prepared.yaml,
+        });
+        digests.add(prepared.md5);
+        groups += prepared.counts.groups;
+        proxies += prepared.counts.proxies;
+        rules += prepared.counts.rules;
+        hasPreparedSource = true;
+        hasGlobalRules |= state.addedRules.any(
+          (rule) => rule.profileId == null,
+        );
+      } catch (error) {
+        sources.add({'id': id, 'yaml': ''});
+        digests.add('$id:unavailable');
+        commonPrint.log(compactError(error), logLevel: LogLevel.warning);
+      }
+    }
+    if (ids.isNotEmpty && !hasPreparedSource) {
+      throw StateError('No enabled profile could be prepared');
+    }
+    final empty = ids.isEmpty
+        ? await getProfile(setupState: current, patchConfig: patch)
+        : null;
+    final base = SetupBase(
+      path: '',
+      overlay: empty?.yaml ?? '',
+      sources: sources,
+      accessRules: applicationAccessRules(
+        _desktopAccessControl,
+        windows: system.isWindows,
+      ),
+      applicationRoutes: routes,
+      testUrl: patch.testUrl,
+    );
+    return (
+      yaml: '',
+      md5: jsonEncode([
+        digests,
+        empty?.md5,
+        ids.toList(),
+        base.accessRules,
+        routes,
+        patch.testUrl,
+      ]).toMd5(),
+      counts: (groups: groups, proxies: proxies, rules: rules + routes.length),
+      base: base,
     );
   }
 
@@ -805,7 +939,7 @@ class SetupAction extends _$SetupAction {
 
   PatchClashConfig _effectivePatchConfig(PatchClashConfig patchConfig) {
     final config = patchConfig.withApplicationProxy(
-      _desktopAccessControl.enable,
+      _desktopAccessControl.enable || _applicationRoutes.isNotEmpty,
       discoverApplications: system.isWindows || system.isMacOS,
     );
     if (ref.read(safeModeProvider)) {
@@ -827,7 +961,9 @@ class SetupAction extends _$SetupAction {
 
   @protected
   Future<AuthorizeCode> authorizeCore() {
-    return system.authorizeCore();
+    return system.authorizeCore(
+      coreExecutablePath: ref.read(coreHandlerProvider).desktopExecutablePath,
+    );
   }
 
   @visibleForTesting
@@ -890,16 +1026,28 @@ class SetupAction extends _$SetupAction {
     Future<void> Function()? preloadInvoke,
     FutureOr Function()? onUpdated,
   }) async {
-    var profile = ref.read(currentProfileProvider) ?? recoverMissingProfile();
-    // A refresh failure is surfaced by safeRun; setup keeps the old profile.
-    final nextProfile = await globalState.safeRun(
-      () => profile?.checkAndUpdateAndCopy(
-        validate: (path, key) => _core.validateProfile(path, key),
-      ),
-    );
-    if (nextProfile != null) {
-      profile = nextProfile;
-      ref.read(profilesProvider.notifier).put(nextProfile);
+    final explicit = ref.read(profileRoutingProvider).enabledProfileIds;
+    var profile = explicit == null
+        ? ref.read(currentProfileProvider) ?? recoverMissingProfile()
+        : explicit.isEmpty
+        ? null
+        : ref.read(profilesProvider).getProfile(explicit.first);
+    final refreshing = explicit == null
+        ? [?profile]
+        : [
+            for (final source in ref.read(profilesProvider))
+              if (explicit.contains(source.id)) source,
+          ];
+    for (final source in refreshing) {
+      final next = await globalState.safeRun(
+        () => source.checkAndUpdateAndCopy(
+          validate: (path, key) => _core.validateProfile(path, key),
+        ),
+      );
+      if (next != null) {
+        if (next.id == profile?.id) profile = next;
+        ref.read(profilesProvider.notifier).put(next);
+      }
     }
     commonPrint.log('setup ===> ${profile?.realLabel}');
     final patchConfig = ref.read(patchClashConfigProvider);
@@ -912,11 +1060,17 @@ class SetupAction extends _$SetupAction {
     final networkSetting = ref.read(networkSettingProvider);
     SetupState? setupState;
     final realProfile = await globalState.safeRun(() async {
-      final state = await ref.read(setupStateProvider(profile?.id).future);
+      final state = await ref.read(
+        setupStateProvider(explicit?.firstOrNull ?? profile?.id).future,
+      );
       setupState = state;
-      return getProfile(setupState: state, patchConfig: realPatchConfig);
+      return _buildRunningProfile(state, realPatchConfig);
     }, title: 'build profile');
     final profileFailed = realProfile == null;
+    final isFusion =
+        ref.read(enabledProfileIdsProvider).length > 1 ||
+        _applicationRoutes.isNotEmpty;
+    if (profileFailed && isFusion) return _SetupTaskResult.failed;
     final setupParams = _setupParams.copyWith(base: realProfile?.base);
     final inputs = switch (setupState) {
       final state? when !profileFailed => (
@@ -938,13 +1092,15 @@ class SetupAction extends _$SetupAction {
     }
     // Go answers a config it rejects by running its built-in default, which
     // has no proxies, so until this push succeeds no applied config is known.
-    _appliedInputs = null;
-    globalState.lastConfigMd5 = null;
-    globalState.lastConfigCounts = null;
+    if (!isFusion) {
+      _appliedInputs = null;
+      globalState.lastConfigMd5 = null;
+      globalState.lastConfigCounts = null;
+    }
     if (system.isAndroid) {
       await ref.read(vpnOptionsProvider.future);
       await preferences.saveShareState(ref.read(sharedStateProvider));
-      await preferences.saveAppliedConfigMd5(null);
+      if (!isFusion) await preferences.saveAppliedConfigMd5(null);
     }
     // Recaptured so _start's catch can roll back after safeRun swallows it.
     (Object, StackTrace)? handoffFailure;
@@ -956,8 +1112,10 @@ class SetupAction extends _$SetupAction {
             final configFilePath = await appPath.configFilePath;
             await File(configFilePath).writeAsStringAtomically(yamlString);
           }
-          final profileId = profile?.id;
-          if (profileId != null) {
+          for (final profileId in {
+            ...ref.read(enabledProfileIdsProvider),
+            if (profile != null) profile.id,
+          }) {
             await appPath.ensureProviderDirs(profileId);
           }
           final message = await _core.setupConfig(
@@ -965,7 +1123,9 @@ class SetupAction extends _$SetupAction {
             preloadInvoke: preloadInvoke,
           );
           if (message.isNotEmpty) {
-            globalState.lastConfigCounts = configCountsOf(const {});
+            if (!isFusion) {
+              globalState.lastConfigCounts = configCountsOf(const {});
+            }
             await globalState.safeRun(() => onUpdated?.call());
             throw MessageException(message);
           }

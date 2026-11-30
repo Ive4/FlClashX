@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:fl_clash/core/desktop/transport.dart';
+import 'package:fl_clash/core/engine.dart';
 import 'package:fl_clash/core/ohos/transport.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,7 +33,7 @@ void main() {
       jsonEncode({
         'address': '127.0.0.1:$port',
         'token': 'a' * 64,
-        'control': p.join(directory.path, 'old.control'),
+        'control': p.join(directory.path, 'core-1-1.control'),
       }),
     );
   }
@@ -77,7 +78,7 @@ void main() {
           }
         });
       });
-      final oldControl = p.join(directory.path, 'old.control');
+      final oldControl = p.join(directory.path, 'core-1-1.control');
       await File(p.join(directory.path, '.ohos-core-host.json')).writeAsString(
         jsonEncode({
           'address': '127.0.0.1:${server.port}',
@@ -106,6 +107,72 @@ void main() {
       send(await accepted.future, utf8.encode('same Core'));
       expect(utf8.decode(await frame), 'same Core');
       await resumed.close();
+    },
+  );
+
+  test(
+    'authenticates and stops a different Core before starting Rust',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('ohos_switch_');
+      addTearDown(() => directory.delete(recursive: true));
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      final token = 'a' * 64;
+      server.listen((socket) {
+        sockets.add(socket);
+        final received = <int>[];
+        socket.listen((chunk) {
+          received.addAll(chunk);
+          if (received.length == 68) {
+            expect(utf8.decode(received.sublist(4)), token);
+            send(socket, utf8.encode(token));
+          }
+        });
+      });
+      final oldControl = p.join(directory.path, 'core-go-1-1.control');
+      await File(p.join(directory.path, '.ohos-core-host.json')).writeAsString(
+        jsonEncode({
+          'address': '127.0.0.1:${server.port}',
+          'token': token,
+          'control': oldControl,
+        }),
+      );
+      final control = p.join(directory.path, 'core-rust-2-1.control');
+      transport = OhosCoreTransport(control, engine: CoreEngine.rust);
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'diagnostic') return null;
+        calls.add(call);
+        if (call.method == 'startCore') {
+          final request =
+              jsonDecode((call.arguments as Map)['request'] as String) as Map;
+          expect(request['control'], control);
+          expect(request['engine'], 'rust');
+          final endpoint = jsonDecode(request['endpoint'] as String) as Map;
+          final port = int.parse(
+            (endpoint['address'] as String).split(':').last,
+          );
+          final socket = await Socket.connect(
+            InternetAddress.loopbackIPv4,
+            port,
+          );
+          sockets.add(socket);
+          send(socket, utf8.encode(endpoint['token'] as String));
+        }
+        return true;
+      });
+      await transport.open();
+      await transport.waitUntilConnected(const Duration(seconds: 2));
+      expect(calls.map((call) => call.method), [
+        'resumeCore',
+        'stopCore',
+        'startCore',
+      ]);
+      expect(calls[0].arguments, {'control': oldControl});
+      expect(calls[1].arguments, {'control': oldControl});
+      expect(transport.address, control);
+      expect(OhosCoreTransport.resumeState, isNull);
+      await transport.close();
     },
   );
 
@@ -150,7 +217,7 @@ void main() {
     final file = await writeStaleSession(directory);
     final successor = jsonDecode(await file.readAsString()) as Map;
     successor['token'] = 'b' * 64;
-    successor['control'] = p.join(directory.path, 'successor.control');
+    successor['control'] = p.join(directory.path, 'core-2-1.control');
     final snapshot = jsonEncode(successor);
     final control = p.join(directory.path, 'new.control');
     transport = OhosCoreTransport(control);
@@ -218,7 +285,7 @@ void main() {
     final snapshot = jsonEncode({
       'address': '127.0.0.1:${server.port}',
       'token': 'a' * 64,
-      'control': p.join(directory.path, 'old.control'),
+      'control': p.join(directory.path, 'core-1-1.control'),
     });
     await file.writeAsString(snapshot);
     transport = OhosCoreTransport(p.join(directory.path, 'new.control'));

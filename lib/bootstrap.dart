@@ -114,7 +114,12 @@ class Bootstrap {
       profileId: config.currentProfileId,
     );
     if (_bootDecision.recovery == BootRecovery.clearProfile) {
-      config = config.copyWith(currentProfileId: null);
+      config = config.copyWith(
+        currentProfileId: null,
+        profileRouting: config.profileRouting.copyWith(
+          enabledProfileIds: const [],
+        ),
+      );
       await preferences.saveConfig(config);
     }
     final patchClashConfig = config.patchClashConfig.ensureControllerSecret();
@@ -201,7 +206,11 @@ class Bootstrap {
       );
     }
     await restoreLegacySystemDns();
-    await _container.read(coreActionProvider.notifier).startCore();
+    await _container
+        .read(coreActionProvider.notifier)
+        .startCore(
+          initialEngine: _container.read(appSettingProvider).coreEngine,
+        );
     if (!_bootDecision.isDegraded) {
       await _container.read(setupActionProvider.notifier).initStatus();
     }

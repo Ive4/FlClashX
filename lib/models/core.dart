@@ -22,8 +22,16 @@ abstract class SetupParams with _$SetupParams {
 
 @freezed
 abstract class SetupBase with _$SetupBase {
-  const factory SetupBase({required String path, required String overlay}) =
-      _SetupBase;
+  const factory SetupBase({
+    required String path,
+    required String overlay,
+    @JsonKey(includeIfNull: false) List<Map<String, Object?>>? sources,
+    @JsonKey(name: 'access-rules', includeIfNull: false)
+    List<String>? accessRules,
+    @JsonKey(name: 'application-routes', includeIfNull: false)
+    List<Map<String, Object?>>? applicationRoutes,
+    @JsonKey(name: 'test-url', includeIfNull: false) String? testUrl,
+  }) = _SetupBase;
 
   factory SetupBase.fromJson(Map<String, dynamic> json) =>
       _$SetupBaseFromJson(json);

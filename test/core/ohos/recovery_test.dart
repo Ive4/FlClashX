@@ -6,18 +6,16 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   late OhosCoreRecovery recovery;
   late List<String> events;
-  late DateTime now;
   late bool wanted;
-  late int calls;
   late bool eligible;
+  late int calls;
   late Future<bool> Function() restore;
 
   setUp(() {
     events = [];
-    now = DateTime(2026, 10, 27);
     wanted = true;
-    calls = 0;
     eligible = true;
+    calls = 0;
     restore = () async => true;
     recovery = OhosCoreRecovery(
       recover: () {
@@ -27,123 +25,121 @@ void main() {
       shouldRecover: () => wanted,
       canRecover: () async => eligible,
       record: events.add,
-      now: () => now,
     );
   });
 
   tearDown(() => recovery.dispose());
 
-  test(
-    'a background disconnect restores without waiting for foreground',
-    () async {
-      recovery.request();
-      await pumpEventQueue();
-      expect(calls, 1);
-      expect(events, contains('recovery_in_background'));
-      expect(events.last, 'recovery_succeeded');
-      recovery.setForeground(true);
-      expect(calls, 1);
-    },
-  );
+  testWidgets('background recovery waits two seconds then stops on success', (
+    tester,
+  ) async {
+    recovery.request();
+    await tester.pump(const Duration(milliseconds: 1999));
+    expect(calls, 0);
 
-  test('a failed background restore retries once on foreground', () async {
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(calls, 1);
+    expect(events, contains('recovery_in_background'));
+    expect(events.last, 'recovery_succeeded');
+
+    recovery.setForeground(true);
+    await tester.pump(const Duration(minutes: 2));
+    expect(calls, 1);
+  });
+
+  testWidgets('failures back off in the background and stop after five tries', (
+    tester,
+  ) async {
+    restore = () async {
+      eligible = false;
+      if (calls.isOdd) throw StateError('native start failed');
+      return false;
+    };
+    recovery.request();
+
+    var attempts = 0;
+    for (final seconds in [2, 4, 8, 16, 32]) {
+      await tester.pump(Duration(milliseconds: seconds * 1000 - 1));
+      expect(calls, attempts);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(calls, ++attempts);
+    }
+    expect(events.where((event) => event == 'recovery_failed'), hasLength(5));
+    expect(events.last, 'recovery_exhausted');
+
+    recovery.setForeground(true);
+    await tester.pump(const Duration(minutes: 2));
+    expect(calls, 5);
+  });
+
+  testWidgets('a new disconnect after success starts at two seconds again', (
+    tester,
+  ) async {
     restore = () async => false;
     recovery.request();
-    await pumpEventQueue();
+    await tester.pump(const Duration(seconds: 2));
     expect(calls, 1);
-    expect(events.last, 'recovery_deferred_until_foreground');
+
     restore = () async => true;
-    recovery.setForeground(true);
-    await pumpEventQueue();
+    await tester.pump(const Duration(seconds: 4));
     expect(calls, 2);
+    expect(events.last, 'recovery_succeeded');
+
+    recovery.request();
+    await tester.pump(const Duration(seconds: 2));
+    expect(calls, 3);
     expect(events.last, 'recovery_succeeded');
   });
 
-  test(
-    'a stop cancels a failed background restore before foreground',
-    () async {
-      restore = () async => throw StateError('background launch rejected');
-      recovery.request();
-      await pumpEventQueue();
-      expect(calls, 1);
-      expect(events.last, 'recovery_deferred_until_foreground');
-      wanted = false;
-      recovery.setForeground(true);
-      await pumpEventQueue();
-      expect(calls, 1);
-      expect(events.last, 'recovery_cancelled');
-    },
-  );
-
-  test('a stop while backgrounded cancels the pending recovery', () async {
+  testWidgets('stop cancels the next retry', (tester) async {
+    restore = () async => false;
     recovery.request();
+    await tester.pump(const Duration(seconds: 2));
+    expect(calls, 1);
+
     wanted = false;
-    recovery.setForeground(true);
-    await pumpEventQueue();
-    expect(calls, 0);
+    await tester.pump(const Duration(seconds: 4));
+    expect(calls, 1);
     expect(events.last, 'recovery_cancelled');
   });
 
-  test('overlapping disconnect and resume events coalesce', () async {
+  testWidgets('duplicate crashes and foreground changes keep one retry timer', (
+    tester,
+  ) async {
     final result = Completer<bool>();
     restore = () => result.future;
-    recovery.setForeground(true);
     recovery.request();
+    await tester.pump(const Duration(seconds: 1));
     recovery.request();
     recovery.setForeground(true);
-    await pumpEventQueue();
+    await tester.pump(const Duration(seconds: 1));
+    expect(calls, 1);
+
+    recovery.request();
+    await tester.pump(const Duration(minutes: 2));
     expect(calls, 1);
     result.complete(true);
-    await pumpEventQueue();
+    await tester.pump();
+    await tester.pump(const Duration(minutes: 2));
     expect(calls, 1);
-    expect(
-      events.where((event) => event == 'recovery_succeeded'),
-      hasLength(1),
-    );
+    expect(events.last, 'recovery_succeeded');
   });
 
-  test('repeated exits cannot cause an unlimited restart loop', () async {
-    recovery.setForeground(true);
-    for (var attempt = 0; attempt < 3; attempt++) {
-      recovery.request();
-      await pumpEventQueue();
-    }
-    expect(calls, 2);
-    expect(events.last, 'recovery_rate_limited');
-    now = now.add(const Duration(minutes: 2));
-    recovery.request();
-    await pumpEventQueue();
-    expect(calls, 3);
-  });
-
-  test(
-    'a failed restart is logged without an unhandled error or retry',
-    () async {
-      restore = () async => throw StateError('native start failed');
-      recovery.setForeground(true);
-      recovery.request();
-      await pumpEventQueue();
-      expect(calls, 1);
-      expect(events.last, 'recovery_failed');
-    },
-  );
-
-  test('disposal prevents a deferred restart', () async {
+  testWidgets('disposal cancels a pending restart', (tester) async {
     recovery.request();
     recovery.dispose();
-    recovery.setForeground(true);
+    await tester.pump(const Duration(seconds: 2));
     expect(calls, 0);
   });
 
-  test(
-    'a clean native teardown or system VPN disable is not restarted',
-    () async {
-      eligible = false;
-      recovery.setForeground(true);
-      recovery.request();
-      await pumpEventQueue();
-      expect(calls, 0);
-      expect(events.last, 'recovery_cancelled');
-    },
-  );
+  testWidgets('a clean native teardown during the wait prevents a restart', (
+    tester,
+  ) async {
+    recovery.request();
+    await tester.pump(const Duration(seconds: 1));
+    eligible = false;
+    await tester.pump(const Duration(seconds: 1));
+    expect(calls, 0);
+    expect(events.last, 'recovery_cancelled');
+  });
 }

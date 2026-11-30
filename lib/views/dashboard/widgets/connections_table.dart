@@ -6,6 +6,7 @@ import 'package:fl_clash/features/features.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/app.dart';
 import 'package:fl_clash/providers/core.dart';
+import 'package:fl_clash/providers/state.dart';
 import 'package:fl_clash/views/connection/requests.dart';
 import 'package:fl_clash/views/dashboard/layout.dart';
 import 'package:fl_clash/views/dashboard/style.dart';
@@ -682,16 +683,21 @@ class _Source extends StatelessWidget {
   }
 }
 
-class _Exit extends StatelessWidget {
+class _Exit extends ConsumerWidget {
   const _Exit(this.info);
 
   final TrackerInfo info;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final exit = info.chains.firstOrNull ?? '';
     return EmojiText(
-      exit.isEmpty ? '—' : exit,
+      exit.isEmpty
+          ? '—'
+          : profileOutboundLabel(
+              exit,
+              ref.watch(outboundProfileLabelsProvider),
+            ),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: isBuiltinOutbound(exit) ? _muted(context) : null,

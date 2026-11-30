@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:fl_clash/common/preferences.dart';
 import 'package:fl_clash/core/controller.dart';
 import 'package:fl_clash/core/desktop/model.dart';
+import 'package:fl_clash/core/engine.dart';
 import 'package:fl_clash/core/interface.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/l10n/l10n.dart';
@@ -17,9 +19,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:riverpod/riverpod.dart';
 
+import '../helpers/preferences.dart';
 import '../helpers/test_profiles.dart';
 
 class _MockCoreHandlerInterface extends Mock implements CoreHandlerInterface {}
+
+class _MockEngineController extends Mock implements CoreController {}
 
 void main() {
   group('ProfilesAction', () {
@@ -262,6 +267,71 @@ void main() {
   });
 
   group('CoreAction', () {
+    test('persists the selected backend after the profile applies', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      await mockPreferences();
+      final core = _MockEngineController();
+      when(
+        () => core.isEngineAvailable(CoreEngine.rust),
+      ).thenAnswer((_) async => true);
+      when(() => core.selectEngine(CoreEngine.rust)).thenAnswer((_) async {});
+      final action = _RestartRecordingCoreAction();
+      final container = ProviderContainer(
+        overrides: [
+          coreHandlerProvider.overrideWithValue(core),
+          coreActionProvider.overrideWith(() => action),
+        ],
+      );
+      addTearDown(container.dispose);
+      expect(container.read(appSettingProvider).coreEngine, CoreEngine.go);
+
+      await container
+          .read(coreActionProvider.notifier)
+          .selectEngine(CoreEngine.rust);
+
+      verify(() => core.selectEngine(CoreEngine.rust)).called(1);
+      expect(container.read(appSettingProvider).coreEngine, CoreEngine.rust);
+      expect(
+        (await preferences.getConfig())?.appSettingProps.coreEngine,
+        CoreEngine.rust,
+      );
+    });
+
+    test(
+      'restores the previous backend when the profile is rejected',
+      () async {
+        await mockPreferences();
+        final core = _MockEngineController();
+        when(
+          () => core.isEngineAvailable(CoreEngine.rust),
+        ).thenAnswer((_) async => true);
+        when(() => core.selectEngine(CoreEngine.rust)).thenAnswer((_) async {});
+        when(() => core.selectEngine(CoreEngine.go)).thenAnswer((_) async {});
+        final action = _RestartRecordingCoreAction()..restartResult = false;
+        final container = ProviderContainer(
+          overrides: [
+            coreHandlerProvider.overrideWithValue(core),
+            coreActionProvider.overrideWith(() => action),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.read(coreStopReasonProvider.notifier).value =
+            'Rejected profile';
+
+        await container
+            .read(coreActionProvider.notifier)
+            .selectEngine(CoreEngine.rust);
+
+        verifyInOrder([
+          () => core.selectEngine(CoreEngine.rust),
+          () => core.selectEngine(CoreEngine.go),
+        ]);
+        expect(action.restartCount, 2);
+        expect(container.read(appSettingProvider).coreEngine, CoreEngine.go);
+        expect(await preferences.getConfig(), isNull);
+      },
+    );
+
     test(
       'clears the DNS cache on a network change only while connected',
       () async {

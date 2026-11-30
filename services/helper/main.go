@@ -7,6 +7,7 @@ import (
 )
 
 var expectedCoreSHA256 string
+var expectedRustCoreSHA256 string
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {

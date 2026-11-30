@@ -1,6 +1,7 @@
 package com.follow.clash
 
 import com.follow.clash.common.AccessControlMode
+import com.follow.clash.core.CoreEngine
 import com.follow.clash.models.SetupParams
 import com.follow.clash.models.SharedState
 import com.follow.clash.service.models.AccessControlProps
@@ -100,6 +101,8 @@ private class FakeHost(override val scope: CoroutineScope) : ServiceStateHost {
     var duringSetup: (suspend () -> Unit)? = null
     var beforeStartService: (() -> Unit)? = null
     var lastStartOptions: VpnOptions? = null
+    var coreEngine = CoreEngine.GO
+    var availableCoreEngines = CoreEngine.entries.toSet()
 
     override var runtime: ServiceRuntime? = null
     override val homeDirPath = "/data/user/0/com.follow.clash/files"
@@ -165,6 +168,14 @@ private class FakeHost(override val scope: CoroutineScope) : ServiceStateHost {
     override suspend fun stopService() {
         stopCalls++
         runtime = null
+    }
+
+    override suspend fun selectCoreEngine(engine: CoreEngine, stopRun: suspend () -> Unit) {
+        if (coreEngine == engine) return
+        check(engine in availableCoreEngines)
+        stopRun()
+        check(runtime == null)
+        coreEngine = engine
     }
 }
 
@@ -239,6 +250,40 @@ class ServiceStateMachineTest {
         assertTrue(machine.requestStart().await())
         assertEquals(RunState.STARTED, machine.runState.value)
         assertEquals(1, host.startCalls)
+    }
+
+    @Test
+    fun `switching engines ends the old run and lets the next start use the new engine`() = runTest {
+        val host = FakeHost(backgroundScope)
+        val machine = ServiceStateMachine(host)
+        machine.syncSharedState(configuredState())
+        assertTrue(machine.requestStart().await())
+
+        machine.selectCoreEngine(CoreEngine.GO)
+        assertEquals(0, host.stopCalls)
+
+        machine.selectCoreEngine(CoreEngine.RUST)
+        assertEquals(1, host.stopCalls)
+        assertEquals(RunState.STOPPED, machine.runState.value)
+        assertFalse(machine.isRunRequested)
+        assertEquals(0, host.stoppedNotifications)
+
+        host.beforeStartService = { assertEquals(CoreEngine.RUST, host.coreEngine) }
+        assertTrue(machine.requestStart().await())
+    }
+
+    @Test
+    fun `an unavailable engine leaves the current service running`() = runTest {
+        val host = FakeHost(backgroundScope)
+        host.availableCoreEngines = setOf(CoreEngine.GO)
+        val machine = ServiceStateMachine(host)
+        machine.syncSharedState(configuredState())
+        assertTrue(machine.requestStart().await())
+
+        assertTrue(runCatching { machine.selectCoreEngine(CoreEngine.RUST) }.isFailure)
+        assertEquals(0, host.stopCalls)
+        assertEquals(RunState.STARTED, machine.runState.value)
+        assertEquals(CoreEngine.GO, host.coreEngine)
     }
 
     @Test

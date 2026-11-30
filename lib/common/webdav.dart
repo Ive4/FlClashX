@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show HttpHeaders;
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -83,7 +84,12 @@ class DAVTransport {
     );
   }
 
-  Future<void> put(String path, List<int> bytes) async {
+  Future<void> put(
+    String path,
+    List<int> bytes, {
+    String? ifMatch,
+    bool createOnly = false,
+  }) async {
     await _send(
       'PUT',
       path,
@@ -91,12 +97,17 @@ class DAVTransport {
       headers: {
         Headers.contentTypeHeader: 'application/octet-stream',
         Headers.contentLengthHeader: bytes.length,
+        HttpHeaders.ifMatchHeader: ?ifMatch,
+        if (createOnly) HttpHeaders.ifNoneMatchHeader: '*',
       },
       accept: const {200, 201, 204},
     );
   }
 
-  Future<Uint8List> get(String path) async {
+  Future<Uint8List> get(String path) async =>
+      (await getWithMetadata(path)).bytes;
+
+  Future<({Uint8List bytes, String? etag})> getWithMetadata(String path) async {
     final response = await _send(
       'GET',
       path,
@@ -114,7 +125,10 @@ class DAVTransport {
         reasonPhrase: response.statusMessage,
       );
     }
-    return bytes;
+    final etag = response.headers.value(HttpHeaders.etagHeader)?.trim();
+    final strongETag =
+        etag != null && etag.startsWith('"') && etag.endsWith('"');
+    return (bytes: bytes, etag: strongETag ? etag : null);
   }
 
   /// Some servers answer a plain GET with a 206 that spans the whole object.

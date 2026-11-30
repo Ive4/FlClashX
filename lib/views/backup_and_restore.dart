@@ -1,8 +1,8 @@
-import 'package:fl_clash/common/github_sync.dart';
 import 'dart:async';
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/common/dav_client.dart';
+import 'package:fl_clash/common/github_sync.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/features/form/form.dart';
 import 'package:fl_clash/l10n/l10n.dart';
@@ -73,14 +73,24 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
     );
   }
 
-  Future<void> _backup(BackupDelivery deliver, {BackupFetch? mergeFrom}) {
+  Future<void> _backup(
+    BackupDelivery deliver, {
+    BackupFetch? mergeFrom,
+    bool cloudSync = false,
+    BackupFetch? existingCloudBackup,
+  }) {
     final appLocalizations = context.appLocalizations;
     return _run(
       title: appLocalizations.backup,
       successMessage: appLocalizations.backupSuccess,
       task: () => ref
           .read(backupActionProvider.notifier)
-          .backup(deliver, mergeFrom: mergeFrom),
+          .backup(
+            deliver,
+            mergeFrom: mergeFrom,
+            cloudSync: cloudSync,
+            existingCloudBackup: existingCloudBackup,
+          ),
     );
   }
 
@@ -88,6 +98,7 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
     RestoreOption option,
     BackupFetch fetch, {
     RestoreStrategy? strategy,
+    bool cloudSync = false,
   }) {
     final appLocalizations = context.appLocalizations;
     return _run(
@@ -95,7 +106,7 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
       successMessage: appLocalizations.restoreSuccess,
       task: () => ref
           .read(backupActionProvider.notifier)
-          .restore(option, fetch, strategy: strategy),
+          .restore(option, fetch, strategy: strategy, cloudSync: cloudSync),
     );
   }
 
@@ -108,10 +119,19 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
   Future<void> _backupOnWebDAV() async {
     final client = _davConnection.client;
     if (client == null) return;
-    await _backup((archivePath) async {
-      await client.upload(archivePath);
-      return true;
-    });
+    DAVBackupSnapshot? previous;
+    await _backup(
+      (archivePath) async {
+        await client.upload(archivePath, previous: previous);
+        return true;
+      },
+      cloudSync: true,
+      existingCloudBackup: (downloadPath) async {
+        final snapshot = await client.downloadIfExists(downloadPath);
+        previous = snapshot;
+        return snapshot.archivePath;
+      },
+    );
   }
 
   Future<void> _restoreOnWebDAV() async {
@@ -122,7 +142,7 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
     await _restore(option, (downloadPath) async {
       await client.download(downloadPath);
       return downloadPath;
-    });
+    }, cloudSync: true);
   }
 
   Future<void> _backupOnLocal() {
@@ -171,14 +191,19 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
             GitHubSyncSection(
               key: ValueKey(service),
               service: service,
-              onBackup: (deliver, mergeFrom) =>
-                  _backup(deliver, mergeFrom: mergeFrom),
+              onBackup: (deliver, {mergeFrom, existingCloudBackup}) => _backup(
+                deliver,
+                mergeFrom: mergeFrom,
+                cloudSync: true,
+                existingCloudBackup: existingCloudBackup,
+              ),
               onRestore: (fetch, strategy) => _restore(
                 strategy == RestoreStrategy.compatible
                     ? RestoreOption.onlyProfiles
                     : RestoreOption.all,
                 fetch,
                 strategy: strategy,
+                cloudSync: true,
               ),
             ),
           generateSection(
@@ -268,6 +293,7 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
           ),
           generateSection(
             title: appLocalizations.options,
+            footer: appLocalizations.applicationRuleSyncHelp,
             items: [
               ConfigOptionsItem<RestoreStrategy>(
                 title: (l) => l.restoreStrategy,
@@ -279,6 +305,19 @@ class _BackupAndRestoreState extends ConsumerState<BackupAndRestore>
                 onChanged: (ref, value) => ref
                     .read(appSettingProvider.notifier)
                     .update((state) => state.copyWith(restoreStrategy: value)),
+              ),
+              ConfigOptionsItem<ApplicationRuleSyncMode>(
+                title: (l) => l.applicationRuleSyncMode,
+                options: ApplicationRuleSyncMode.values,
+                textBuilder: (mode) => mode.label,
+                selector: appSettingProvider.select(
+                  (state) => state.applicationRuleSyncMode,
+                ),
+                onChanged: (ref, value) => ref
+                    .read(appSettingProvider.notifier)
+                    .update(
+                      (state) => state.copyWith(applicationRuleSyncMode: value),
+                    ),
               ),
             ],
           ),

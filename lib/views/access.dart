@@ -16,6 +16,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'access_routes.dart';
+
 final _androidPackageNamePattern = RegExp(r'^[a-zA-Z]\w*(\.[a-zA-Z]\w*)+$');
 
 class AccessView extends ConsumerStatefulWidget {
@@ -71,6 +73,10 @@ class _AccessViewState extends ConsumerState<AccessView>
     if (_isDesktop) {
       _history = ref.read(applicationHistoryProvider);
       _history.addListener(_historyChanged);
+      ref.listenManual(
+        profileRoutingProvider.select((state) => state.applicationRoutes),
+        (_, _) => _historyChanged(),
+      );
       _historyRefresh = Timer.periodic(const Duration(seconds: 2), (_) {
         unawaited(_history.refreshBackground());
       });
@@ -155,6 +161,7 @@ class _AccessViewState extends ConsumerState<AccessView>
     ref.read(packagesProvider.notifier).value = _history.packages(
       access,
       windows: _isWindows,
+      routedKeys: ref.read(profileRoutingProvider).applicationRoutes.keys,
     );
   }
 
@@ -262,6 +269,72 @@ class _AccessViewState extends ConsumerState<AccessView>
       }
       return state.copyWith(desktopRules: rules);
     });
+  }
+
+  Future<void> _editProxyGroups(String key, String appName) async {
+    final routing = ref.read(profileRoutingProvider);
+    final targets = routing.applicationRoutes[key] ?? const [];
+    final result = await showApplicationProxyTargets(
+      context: context,
+      appKey: key,
+      appName: appName,
+      targets: targets,
+      automatic:
+          targets.length > 1 ||
+          routing.automaticApplicationRoutes.contains(key),
+    );
+    if (!mounted || result == null) return;
+    ref
+        .read(profileRoutingProvider.notifier)
+        .setApplicationTargets(
+          key,
+          result.targets,
+          automatic: result.automatic,
+        );
+  }
+
+  Widget _withProxyGroups(
+    String key,
+    String appName,
+    Widget Function(String? summary) builder,
+  ) {
+    return Consumer(
+      key: ValueKey(key),
+      builder: (context, ref, _) {
+        final labels = context.appLocalizations;
+        final targets = ref.watch(
+          profileRoutingProvider.select(
+            (state) => state.applicationRoutes[key],
+          ),
+        );
+        String? summary;
+        if (targets != null && targets.isNotEmpty) {
+          final profiles = ref.watch(profilesProvider);
+          final enabled = ref.watch(enabledProfileIdsProvider);
+          summary = [
+            for (final target in targets)
+              [
+                profiles.getProfile(target.profileId)?.realLabel ??
+                    labels.profile,
+                target.group,
+                if (target.keyword.isNotEmpty) target.keyword,
+                if (!enabled.contains(target.profileId))
+                  labels.applicationProxyGroupUnavailable,
+              ].join(' / '),
+          ].join(' · ');
+        }
+        return ContextMenuRegion(
+          menuItems: [
+            CommonPopupMenuItem(
+              glyph: AppGlyphs.shuffle,
+              label: labels.applicationProxyGroups,
+              onPressed: () => _editProxyGroups(key, appName),
+            ),
+          ],
+          child: builder(summary),
+        );
+      },
+    );
   }
 
   Future<void> _addDesktopApplication() async {
@@ -650,41 +723,48 @@ class _AccessViewState extends ConsumerState<AccessView>
           : labels.desktopAccessFollowsDefault,
       if (exceptions > 0) '${labels.desktopAccessPathExceptions} · $exceptions',
     ].join('   ');
-    final details = [
-      summary,
-      if (_showHistory && (!expanded || paths.isEmpty))
-        ?_desktopLastSeen(context, group.first.lastUpdateTime),
-    ].join('\n');
+    final lastSeen = _showHistory && (!expanded || paths.isEmpty)
+        ? _desktopLastSeen(context, group.first.lastUpdateTime)
+        : null;
     return Column(
       key: ValueKey(key),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ListItem(
-          title: Text(
-            group.first.label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          subtitle: Text(details, maxLines: 2, overflow: TextOverflow.ellipsis),
-          leading: paths.isEmpty
-              ? const GlyphIcon(AppGlyphs.appsList, size: 24)
-              : RotatedBox(
-                  quarterTurns: expanded ? 1 : 0,
-                  child: const GlyphIcon(AppGlyphs.chevronForward, size: 24),
+        _withProxyGroups(
+          key,
+          group.first.label,
+          (routes) => ListItem(
+            title: Text(
+              group.first.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              [summary, ?routes, ?lastSeen].join('\n'),
+              maxLines: routes == null ? 2 : 3,
+              overflow: TextOverflow.ellipsis,
+            ),
+            leading: paths.isEmpty
+                ? const GlyphIcon(AppGlyphs.appsList, size: 24)
+                : RotatedBox(
+                    quarterTurns: expanded ? 1 : 0,
+                    child: const GlyphIcon(AppGlyphs.chevronForward, size: 24),
+                  ),
+            trailing: Tooltip(
+              message: labels.desktopAccessAllowProxy,
+              child: Semantics(
+                label:
+                    '${labels.desktopAccessAllowProxy} · ${group.first.label}',
+                child: CommonCheckBox(
+                  value: access.allowsProxy(name),
+                  onChanged: (value) => _setDesktopRule(key, value),
                 ),
-          trailing: Tooltip(
-            message: labels.desktopAccessAllowProxy,
-            child: Semantics(
-              label: '${labels.desktopAccessAllowProxy} · ${group.first.label}',
-              child: CommonCheckBox(
-                value: access.allowsProxy(name),
-                onChanged: (value) => _setDesktopRule(key, value),
               ),
             ),
+            onTap: paths.isEmpty
+                ? null
+                : () => setState(() => _expandedNames.addOrRemove(key)),
           ),
-          onTap: paths.isEmpty
-              ? null
-              : () => setState(() => _expandedNames.addOrRemove(key)),
         ),
         if (hasNameRule && (expanded || paths.isEmpty))
           Padding(
@@ -751,12 +831,19 @@ class _AccessViewState extends ConsumerState<AccessView>
   }
 
   Widget _packageRow(Package package, Set<String> selected) {
-    return PackageListItem(
+    Widget buildRow(String? routes) => PackageListItem(
       key: Key(package.packageName),
       package: package,
       value: selected.contains(package.packageName),
       showLastSeen: _showHistory,
+      proxyGroups: routes,
       onChanged: (_) => _handleSelected(package.packageName),
+    );
+    if (_isOhos) return buildRow(null);
+    return _withProxyGroups(
+      'android:${package.packageName}',
+      package.label,
+      buildRow,
     );
   }
 
@@ -768,20 +855,25 @@ class _AccessViewState extends ConsumerState<AccessView>
     final identity = _desktopIdentity(package.packageName);
     final key = identity.selectionKey;
     final labels = context.appLocalizations;
-    return PackageListItem(
-      key: ValueKey(key),
-      package: package,
-      value: access.allowsProxy(identity),
-      desktop: true,
-      showName: !nested,
-      showLastSeen: _showHistory,
-      restoreLabel: access.desktopRules?.containsKey(key) != true
-          ? null
-          : identity.action == RuleAction.PROCESS_NAME
-          ? labels.desktopAccessRestoreDefault
-          : labels.desktopAccessRestoreNameRule,
-      onRestore: () => _setDesktopRule(key, null),
-      onChanged: (value) => _setDesktopRule(key, value),
+    return _withProxyGroups(
+      key,
+      package.label,
+      (routes) => PackageListItem(
+        key: ValueKey(key),
+        package: package,
+        value: access.allowsProxy(identity),
+        desktop: true,
+        showName: !nested,
+        showLastSeen: _showHistory,
+        proxyGroups: routes,
+        restoreLabel: access.desktopRules?.containsKey(key) != true
+            ? null
+            : identity.action == RuleAction.PROCESS_NAME
+            ? labels.desktopAccessRestoreDefault
+            : labels.desktopAccessRestoreNameRule,
+        onRestore: () => _setDesktopRule(key, null),
+        onChanged: (value) => _setDesktopRule(key, value),
+      ),
     );
   }
 
@@ -866,6 +958,13 @@ class _AccessViewState extends ConsumerState<AccessView>
     final hasChanges =
         _accessControlForSave(accessControl, saved) !=
         _accessControlForSave(saved, saved);
+    final saveAction = hasChanges
+        ? IconButtonData(
+            glyph: AppGlyphs.check,
+            onPressed: _handleSave,
+            tooltip: context.appLocalizations.save,
+          )
+        : null;
     return CommonPopScope(
       onPop: hasChanges
           ? (_) {
@@ -876,16 +975,10 @@ class _AccessViewState extends ConsumerState<AccessView>
       child: CommonScaffold(
         isLoading: isLoading,
         searchState: AppBarSearchState(onSearch: _onSearch),
-        searchActions: [?selectAllAction],
+        searchActions: [?selectAllAction, ?saveAction],
         searchInBar: true,
         title: context.appLocalizations.appAccessControl,
-        confirmationAction: hasChanges
-            ? IconButtonData(
-                glyph: AppGlyphs.check,
-                onPressed: _handleSave,
-                tooltip: context.appLocalizations.save,
-              )
-            : null,
+        confirmationAction: saveAction,
         iconActions: [?selectAllAction],
         menuItems: _buildMenuItems(context, accessControl, visibleNames),
         body: needsInstalledAppsPermission
@@ -1014,6 +1107,7 @@ class PackageListItem extends StatelessWidget {
   final bool desktop;
   final bool showName;
   final bool showLastSeen;
+  final String? proxyGroups;
   final String? restoreLabel;
   final VoidCallback? onRestore;
 
@@ -1025,6 +1119,7 @@ class PackageListItem extends StatelessWidget {
     this.desktop = false,
     this.showName = true,
     this.showLastSeen = false,
+    this.proxyGroups,
     this.restoreLabel,
     this.onRestore,
   });
@@ -1043,13 +1138,21 @@ class PackageListItem extends StatelessWidget {
     final lastSeen = showLastSeen
         ? _desktopLastSeen(context, package.lastUpdateTime)
         : null;
-    final details = [if (showName) subtitle, ?lastSeen].join('\n');
+    final details = [
+      if (showName) desktop ? subtitle : proxyGroups ?? subtitle,
+      if (desktop) ?proxyGroups,
+      ?lastSeen,
+    ].join('\n');
     final caption = details.isEmpty
         ? null
         : Text(
             details,
             style: const TextStyle(overflow: TextOverflow.ellipsis),
-            maxLines: showName && lastSeen != null ? 2 : 1,
+            maxLines: desktop && proxyGroups != null
+                ? 3
+                : showName && lastSeen != null
+                ? 2
+                : 1,
           );
     return ListItem.checkbox(
       leading: desktop

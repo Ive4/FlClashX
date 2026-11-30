@@ -6,6 +6,7 @@ import android.net.VpnService
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.follow.clash.common.GlobalState
+import com.follow.clash.core.CoreEngine
 import com.follow.clash.models.SharedState
 import com.follow.clash.plugins.AppPlugin
 import com.follow.clash.plugins.ServicePlugin
@@ -54,6 +55,8 @@ internal interface ServiceStateHost {
     suspend fun startService(options: VpnOptions): Boolean
 
     suspend fun stopService()
+
+    suspend fun selectCoreEngine(engine: CoreEngine, stopRun: suspend () -> Unit)
 }
 
 internal fun interface TileGateway {
@@ -146,4 +149,7 @@ internal object AndroidServiceStateHost : ServiceStateHost {
         ServiceController.start(options)
 
     override suspend fun stopService() = ServiceController.stop()
+
+    override suspend fun selectCoreEngine(engine: CoreEngine, stopRun: suspend () -> Unit) =
+        ServiceController.selectCoreEngine(engine, stopRun)
 }

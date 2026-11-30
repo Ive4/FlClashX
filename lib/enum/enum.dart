@@ -874,6 +874,8 @@ enum RuleProviderFormat { yaml, text, mrs }
 
 enum RestoreStrategy { compatible, override }
 
+enum ApplicationRuleSyncMode { merge, localOnly, remoteOnly }
+
 enum TabAnimation { slide, fade }
 
 enum LiquidGlassMode { none, standard, ultra }

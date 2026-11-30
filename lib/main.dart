@@ -33,6 +33,10 @@ void main(List<String> args) {
           'assets/data/mihomo-license.txt',
         );
         yield LicenseEntryWithLineBreaks(['mihomo'], license);
+        final rustLicense = await rootBundle.loadString(
+          'assets/data/meow-rs-license.txt',
+        );
+        yield LicenseEntryWithLineBreaks(['meow-rs'], rustLicense);
         final nativeLicense = await rootBundle.loadString(
           'assets/data/go-api-licenses.txt',
         );
