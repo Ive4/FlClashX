@@ -1,0 +1,314 @@
+[
+  {
+    "id": "subscription-refresh-failure",
+    "platform": "portable",
+    "featureIds": [
+      "F01",
+      "F14"
+    ],
+    "fixtureSha256": "7be1141ac16fe44cb297854a2452ccf2153f55e3d3a35f0c580eb931b87d82dd",
+    "expected": {
+      "failedRefreshKeepsCachedProfile": true,
+      "runningStatePreserved": true
+    },
+    "observed": null,
+    "status": "pending",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "fixtureId": "profiles-save",
+        "assertion": "a failed download keeps the cached subscription and running state"
+      }
+    ]
+  },
+  {
+    "id": "fusion-same-name-groups",
+    "platform": "portable",
+    "featureIds": [
+      "F08",
+      "F16",
+      "F25"
+    ],
+    "fixtureSha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d",
+    "expected": {
+      "orderedRules": [
+        "SUB-RULE,(NETWORK,TCP),flclash-17-sub",
+        "DOMAIN,first.example,flclash-17-select",
+        "DOMAIN,second.example,flclash-42-select",
+        "MATCH,flclash-17-select"
+      ],
+      "scopedSubRule": "RULE-SET,flclash-17-site,flclash-17-select",
+      "fakeIpFilter": [
+        "first.example"
+      ]
+    },
+    "observed": null,
+    "status": "pending",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "fixtureId": "profile-fusion",
+        "assertion": "TestProfileFusionKeepsReferencesInTheirSources"
+      }
+    ]
+  },
+  {
+    "id": "fusion-bad-source-fallback",
+    "platform": "portable",
+    "featureIds": [
+      "F16",
+      "F17",
+      "F48"
+    ],
+    "fixtureSha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d",
+    "expected": {
+      "healthyNode": "flclash-42-hk",
+      "badSourceRemoved": true,
+      "failedApplyPreservesPublishedBytes": true
+    },
+    "observed": null,
+    "status": "pending",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "fixtureId": "profile-fusion",
+        "assertion": "TestProfileFusionKeepsHealthySourcesAndPreviousConfig"
+      }
+    ]
+  },
+  {
+    "id": "fusion-application-route",
+    "platform": "portable",
+    "featureIds": [
+      "F28",
+      "F29",
+      "F30"
+    ],
+    "fixtureSha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d",
+    "expected": {
+      "firstRules": [
+        "PROCESS-NAME,bypass,DIRECT",
+        "PROCESS-NAME,chat,__flclash_app_0"
+      ],
+      "matchingCandidate": "select",
+      "nodeNameContains": "hk",
+      "applicationRuleMatchesTun": true,
+      "applicationRuleMatchesHttp": false
+    },
+    "observed": null,
+    "status": "pending",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "fixtureId": "profile-fusion",
+        "assertion": "TestProfileFusionAddsAccessAndApplicationRulesFirst and TestLocalHTTPProxiesParticipateInLoadBalance (loopback and simulated ingress)"
+      }
+    ]
+  },
+  {
+    "id": "desktop-access-rule-projection",
+    "platform": "portable",
+    "featureIds": [
+      "F27",
+      "F28",
+      "F29"
+    ],
+    "fixtureSha256": "17916bdd844653fe09a34b985e0011f0472b0593be04c255fdbb0137ce5d73e0",
+    "expected": {
+      "exactWindowsPathEscaped": true,
+      "scope": "TUN",
+      "macosWhitelistIgnoresWindowsEntries": true
+    },
+    "observed": null,
+    "status": "pending",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "fixtureId": "application-rules",
+        "assertion": "blacklist scopes escaped exact Windows paths to TUN. The whitelist test ignores foreign IDs."
+      }
+    ]
+  },
+  {
+    "id": "android-vpn-permission",
+    "platform": "android",
+    "featureIds": [
+      "F02",
+      "F03",
+      "F42",
+      "F52"
+    ],
+    "fixtureSha256": "573412e6d087b087b0184e557a23448dd07801ababcd752aa43d3173cf282a75",
+    "expected": {
+      "noForegroundAndConsentMissing": "refuse-with-permission-message",
+      "proxyOnlyRequiresVpnConsent": false
+    },
+    "observed": null,
+    "status": "pending",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "fixtureId": "vpn-permission",
+        "assertion": "a missing vpn permission is reported when no app is attached. A proxy-only start does not need the VPN permission (FakeHost)."
+      }
+    ]
+  },
+  {
+    "id": "node-selection-route-stamp",
+    "platform": "portable",
+    "featureIds": [
+      "F05",
+      "F08"
+    ],
+    "fixtureSha256": "bd2b635308e191879e9fe88bfe8d22f854354d0aca356bf4a509705f4444aa37",
+    "expected": {
+      "initial": "node-a",
+      "selected": "node-b",
+      "routeVersionDelta": 1,
+      "reselectPublishes": false
+    },
+    "observed": null,
+    "status": "pending",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "fixtureId": "node-selection",
+        "assertion": "TestHandleChangeProxyReportsWhetherThePickMoved"
+      }
+    ]
+  },
+  {
+    "id": "legacy-settings-migration",
+    "platform": "portable",
+    "featureIds": [
+      "F48",
+      "F54"
+    ],
+    "fixtureSha256": "dec550c355a731621edd46476993f81c00646ac216fdc58405f8b6e7a4fbf6f6",
+    "expected": {
+      "cleanupFollowsSuccessfulSave": true,
+      "failedSaveKeepsLegacyVersion": 0,
+      "failedSaveKeepsLegacyConfig": true
+    },
+    "observed": null,
+    "status": "pending",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "fixtureId": "settings-migration",
+        "assertion": "commits v0 cleanup and version only after migrated data is saved. A failed save preserves the legacy Clash config (fake store)."
+      }
+    ]
+  },
+  {
+    "id": "legacy-sqlite-migration",
+    "platform": "portable",
+    "featureIds": [
+      "F33",
+      "F54"
+    ],
+    "fixtureSha256": "b6680316d223eae081eb7304504de8dbd8563df1942bfe3d9b1245b5b1374cab",
+    "expected": {
+      "fromSchema": 1,
+      "upgradesToCurrentSchema": true,
+      "oldRuleValuesParsed": true,
+      "orphanedRuleRowsRemoved": true
+    },
+    "observed": null,
+    "status": "pending",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "fixtureId": "sqlite-migration",
+        "assertion": "a v1 database is left at the current schema version. Every v1 rule row is parsed into the new columns. The upgrade drops rows orphaned by earlier deletes."
+      }
+    ]
+  },
+  {
+    "id": "legacy-backup-entries",
+    "platform": "portable",
+    "featureIds": [
+      "F54",
+      "F57"
+    ],
+    "fixtureSha256": "d2b283b103c8a8120b3fa393c2c39b4e953fde1c408a2e6be65fa08cf73cc5e9",
+    "expected": {
+      "format": "tar.xz",
+      "members": [
+        "database.sqlite",
+        "config.json",
+        "profiles/1.yaml",
+        "scripts/2.js"
+      ],
+      "onlyListedData": true,
+      "restoreStagesFiles": true
+    },
+    "observed": null,
+    "status": "pending",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "fixtureId": "backup-archive",
+        "assertion": "the archive carries the database, the config and only the listed files. Restoring returns the rows and stages the files."
+      }
+    ]
+  },
+  {
+    "id": "legacy-xz-codec",
+    "platform": "portable",
+    "featureIds": [
+      "F54"
+    ],
+    "fixtureSha256": "cde11f568771fea1ba66527c43315c98d7b0f1035eaada8d466078807bdca576",
+    "expected": {
+      "codec": "XZ/LZMA2",
+      "referenceText": "FlClashX reference fixture\n",
+      "repetitions": 20,
+      "corruptChecksumRejected": true
+    },
+    "observed": null,
+    "status": "pending",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "fixtureId": "backup-xz",
+        "assertion": "reads an XZ fixture produced by reference liblzma. A corrupted XZ checksum is rejected."
+      },
+      {
+        "level": "local-environment",
+        "host": {
+          "platform": "windows",
+          "arch": "x64",
+          "version": "10.0.26300.0"
+        },
+        "decoder": "Python 3.13.15 standard-library lzma",
+        "inputSha256": "155c69d410b5ff672337c0e44a220ac97295eac025c6cd4f9c49fa310e2a6dd2",
+        "decodedBytes": 540,
+        "corruptInputRejected": true
+      }
+    ]
+  },
+  {
+    "id": "android-tv-phone-import",
+    "platform": "android-tv",
+    "featureIds": [
+      "F13",
+      "F62"
+    ],
+    "fixtureSha256": "5193a396f374d583f8a0addb24c9491818eb508f335fb207f19d0bef8c7007b0",
+    "expected": {
+      "rejectsInvalidLink": true,
+      "acceptsOnlyFirstValidLink": true,
+      "requiresTvConfirmation": true
+    },
+    "observed": null,
+    "status": "pending",
+    "evidence": [
+      {
+        "level": "source-inspection",
+        "fixtureId": "tv-phone-import",
+        "assertion": "LinkReceiver loopback cases and subscription import confirmation in lib/views/profiles/add.dart"
+      }
+    ]
+  }
+]

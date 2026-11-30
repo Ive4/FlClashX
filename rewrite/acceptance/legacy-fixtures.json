@@ -1,0 +1,79 @@
+{
+  "legacyVersion": "0.9.5+2026112901",
+  "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+  "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+  "rustReference": {
+    "version": "0.28.0",
+    "upstreamCommit": "80816302e7ad8f868fdf1619a11bf3c8121696dd",
+    "lockFixture": "rust-lockfile",
+    "rewriteForkCommit": null
+  },
+  "fixtures": [
+    {
+      "id": "profiles-save",
+      "kind": "baseline-source",
+      "path": "test/providers/profiles_action_test.dart",
+      "sha256": "7be1141ac16fe44cb297854a2452ccf2153f55e3d3a35f0c580eb931b87d82dd"
+    },
+    {
+      "id": "profile-fusion",
+      "kind": "baseline-source",
+      "path": "core/profile_fusion_test.go",
+      "sha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d"
+    },
+    {
+      "id": "application-rules",
+      "kind": "baseline-source",
+      "path": "test/common/application_proxy_test.dart",
+      "sha256": "17916bdd844653fe09a34b985e0011f0472b0593be04c255fdbb0137ce5d73e0"
+    },
+    {
+      "id": "vpn-permission",
+      "kind": "baseline-source",
+      "path": "android/tests/app/ServiceStateMachineTest.kt",
+      "sha256": "573412e6d087b087b0184e557a23448dd07801ababcd752aa43d3173cf282a75"
+    },
+    {
+      "id": "node-selection",
+      "kind": "baseline-source",
+      "path": "core/route_test.go",
+      "sha256": "bd2b635308e191879e9fe88bfe8d22f854354d0aca356bf4a509705f4444aa37"
+    },
+    {
+      "id": "settings-migration",
+      "kind": "baseline-source",
+      "path": "test/common/migration_test.dart",
+      "sha256": "dec550c355a731621edd46476993f81c00646ac216fdc58405f8b6e7a4fbf6f6"
+    },
+    {
+      "id": "sqlite-migration",
+      "kind": "baseline-source",
+      "path": "test/database/migration_v1_to_v2_test.dart",
+      "sha256": "b6680316d223eae081eb7304504de8dbd8563df1942bfe3d9b1245b5b1374cab"
+    },
+    {
+      "id": "backup-archive",
+      "kind": "baseline-source",
+      "path": "test/common/backup_task_test.dart",
+      "sha256": "d2b283b103c8a8120b3fa393c2c39b4e953fde1c408a2e6be65fa08cf73cc5e9"
+    },
+    {
+      "id": "backup-xz",
+      "kind": "baseline-source",
+      "path": "test/common/backup_xz_test.dart",
+      "sha256": "cde11f568771fea1ba66527c43315c98d7b0f1035eaada8d466078807bdca576"
+    },
+    {
+      "id": "tv-phone-import",
+      "kind": "baseline-source",
+      "path": "test/common/link_receiver_test.dart",
+      "sha256": "5193a396f374d583f8a0addb24c9491818eb508f335fb207f19d0bef8c7007b0"
+    },
+    {
+      "id": "rust-lockfile",
+      "kind": "baseline-source",
+      "path": "core/rust/Cargo.lock",
+      "sha256": "54803ad12af30844c027b6fa613f0ca61a4f7fe9c35f2a840acc22621f1fe695"
+    }
+  ]
+}

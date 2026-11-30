@@ -1,0 +1,162 @@
+[
+  {
+    "platform": "windows",
+    "arch": "x64",
+    "version": null,
+    "webview": {
+      "engine": "webview2",
+      "version": null
+    },
+    "packageKind": "exe",
+    "verification": {
+      "status": "blocked",
+      "reason": "No signed rewrite package or isolated candidate host run.",
+      "evidence": [
+        {
+          "level": "local-environment",
+          "host": {
+            "platform": "windows",
+            "arch": "x64",
+            "version": "10.0.26300.0"
+          },
+          "observation": "Node verifier ran on the development host. No candidate WebView was measured."
+        }
+      ]
+    }
+  },
+  {
+    "platform": "windows",
+    "arch": "arm64",
+    "version": null,
+    "webview": {
+      "engine": "webview2",
+      "version": null
+    },
+    "packageKind": "exe",
+    "verification": {
+      "status": "blocked",
+      "reason": "No signed rewrite package or isolated candidate host run.",
+      "evidence": []
+    }
+  },
+  {
+    "platform": "windows",
+    "arch": "x64",
+    "version": null,
+    "webview": {
+      "engine": "webview2",
+      "version": null
+    },
+    "packageKind": "zip",
+    "verification": {
+      "status": "blocked",
+      "reason": "No signed rewrite package or isolated candidate host run.",
+      "evidence": []
+    }
+  },
+  {
+    "platform": "windows",
+    "arch": "arm64",
+    "version": null,
+    "webview": {
+      "engine": "webview2",
+      "version": null
+    },
+    "packageKind": "zip",
+    "verification": {
+      "status": "blocked",
+      "reason": "No signed rewrite package or isolated candidate host run.",
+      "evidence": []
+    }
+  },
+  {
+    "platform": "macos",
+    "arch": "x64",
+    "version": null,
+    "webview": {
+      "engine": "wkwebview",
+      "version": null
+    },
+    "packageKind": "dmg",
+    "verification": {
+      "status": "blocked",
+      "reason": "No signed rewrite DMG or target Mac run.",
+      "evidence": []
+    }
+  },
+  {
+    "platform": "macos",
+    "arch": "arm64",
+    "version": null,
+    "webview": {
+      "engine": "wkwebview",
+      "version": null
+    },
+    "packageKind": "dmg",
+    "verification": {
+      "status": "blocked",
+      "reason": "No signed rewrite DMG or target Mac run.",
+      "evidence": []
+    }
+  },
+  {
+    "platform": "ios",
+    "arch": "arm64",
+    "version": null,
+    "webview": {
+      "engine": "wkwebview",
+      "version": null
+    },
+    "packageKind": "ipa",
+    "verification": {
+      "status": "blocked",
+      "reason": "No signed rewrite IPA or eligible physical iOS device run.",
+      "evidence": []
+    }
+  },
+  {
+    "platform": "android",
+    "arch": "arm64-v8a",
+    "version": null,
+    "webview": {
+      "engine": "android-webview",
+      "version": null
+    },
+    "packageKind": "apk",
+    "verification": {
+      "status": "blocked",
+      "reason": "No signed rewrite APK or target device run for this ABI.",
+      "evidence": []
+    }
+  },
+  {
+    "platform": "android",
+    "arch": "armeabi-v7a",
+    "version": null,
+    "webview": {
+      "engine": "android-webview",
+      "version": null
+    },
+    "packageKind": "apk",
+    "verification": {
+      "status": "blocked",
+      "reason": "No signed rewrite APK or target device run for this ABI.",
+      "evidence": []
+    }
+  },
+  {
+    "platform": "android",
+    "arch": "x86_64",
+    "version": null,
+    "webview": {
+      "engine": "android-webview",
+      "version": null
+    },
+    "packageKind": "apk",
+    "verification": {
+      "status": "blocked",
+      "reason": "No signed rewrite APK or target device run for this ABI.",
+      "evidence": []
+    }
+  }
+]
