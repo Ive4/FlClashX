@@ -16,9 +16,26 @@ interface MockHandlers {
   write?(request: WriteRequest): WriteReply | Promise<WriteReply>;
 }
 
+interface RecordedWrite {
+  actionKey: string;
+  receipt: Promise<WriteReply>;
+}
+
+function actionKey(action: WriteRequest['action']): string {
+  return JSON.stringify(action, (_key, value: unknown) => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
+    const entries: [string, unknown][] = Object.entries(value);
+    entries.sort(([left], [right]) => {
+      if (left === right) return 0;
+      return left < right ? -1 : 1;
+    });
+    return Object.fromEntries(entries);
+  });
+}
+
 export class MockAppClient implements AppClient {
   readonly #listeners = new Set<(event: AppEvent) => void>();
-  readonly #receipts = new Map<RequestId, Promise<WriteReply>>();
+  readonly #writes = new Map<RequestId, RecordedWrite>();
   readonly #handlers: MockHandlers;
   #current: AppSnapshot;
 
@@ -39,15 +56,20 @@ export class MockAppClient implements AppClient {
 
   async write(request: WriteRequest): Promise<WriteReply> {
     if (!isWriteRequest(request)) throw contractError('validation_failed');
-    const recorded = this.#receipts.get(request.requestId);
-    if (recorded) return parseWriteReply(request, await recorded);
+    const original = structuredClone(request);
+    const key = actionKey(original.action);
+    const recorded = this.#writes.get(original.requestId);
+    if (recorded) {
+      if (recorded.actionKey !== key) throw contractError('validation_failed');
+      return parseWriteReply(original, await recorded.receipt);
+    }
 
     const receipt = Promise.resolve().then(() => {
       if (!this.#handlers.write) throw contractError('unsupported_config');
-      return this.#handlers.write(request);
+      return this.#handlers.write(structuredClone(original));
     });
-    this.#receipts.set(request.requestId, receipt);
-    return parseWriteReply(request, await receipt);
+    this.#writes.set(original.requestId, { actionKey: key, receipt });
+    return parseWriteReply(original, await receipt);
   }
 
   async subscribe(listener: (event: AppEvent) => void): Promise<() => void> {

@@ -10,6 +10,8 @@ import {
   type AppEvent,
   type AppSnapshot,
   type ReadRequest,
+  type WriteReply,
+  type WriteRequest,
 } from './generated.ts';
 import {
   isApplicationRules,
@@ -205,6 +207,66 @@ test('mock deduplicates retries with the same request ID', async () => {
   const results = await Promise.all([mock.write(request), mock.write(request)]);
   assert.deepEqual(results, [reply, reply]);
   assert.equal(attempts, 1);
+});
+
+test('mock rejects different payloads under the same request ID before and after completion', async () => {
+  const requestId = '00000000-0000-4000-8000-000000000070';
+  assert(isRequestId(requestId));
+  const stable: WriteRequest = {
+    requestId,
+    action: { kind: 'update', action: { kind: 'check', channel: 'stable' } },
+  };
+  const preview: WriteRequest = {
+    requestId,
+    action: { kind: 'update', action: { kind: 'check', channel: 'preview' } },
+  };
+  const receipt: WriteReply = { kind: 'update', reply: { kind: 'current' } };
+  const pendingReceipt = Promise.withResolvers<WriteReply>();
+  let writes = 0;
+  const client = new MockAppClient(noConfiguration, {
+    write: () => {
+      writes += 1;
+      return pendingReceipt.promise;
+    },
+  });
+
+  const first = client.write(stable);
+  const equivalent = client.write({
+    action: { action: { channel: 'stable', kind: 'check' }, kind: 'update' },
+    requestId,
+  });
+  const inFlightMismatch = assert.rejects(client.write(preview), { code: 'validation_failed' });
+  pendingReceipt.resolve(receipt);
+  const [one, two] = await Promise.all([first, equivalent, inFlightMismatch]);
+  assert.deepEqual([one, two], [receipt, receipt]);
+  await assert.rejects(client.write(preview), { code: 'validation_failed' });
+  assert.deepEqual(await client.write(stable), receipt);
+  assert.equal(writes, 1);
+});
+
+test('mock binds the request to the payload at the time of the first write', async () => {
+  const requestId = '00000000-0000-4000-8000-000000000071';
+  assert(isRequestId(requestId));
+  const request: WriteRequest = {
+    requestId,
+    action: { kind: 'update', action: { kind: 'check', channel: 'stable' } },
+  };
+  const original = structuredClone(request);
+  const seen: WriteRequest[] = [];
+  const client = new MockAppClient(noConfiguration, {
+    write: (input) => {
+      seen.push(input);
+      return { kind: 'update', reply: { kind: 'current' } };
+    },
+  });
+
+  const first = client.write(request);
+  request.action = { kind: 'update', action: { kind: 'check', channel: 'preview' } };
+  await first;
+  assert.deepEqual(seen, [original]);
+  await assert.rejects(client.write(request), { code: 'validation_failed' });
+  assert.deepEqual(await client.write(original), { kind: 'update', reply: { kind: 'current' } });
+  assert.equal(seen.length, 1);
 });
 
 test('bridge uses its three commands and event channel, and suppresses raw transport errors', async () => {
