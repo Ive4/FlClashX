@@ -1,0 +1,10 @@
+{
+  "formatVersion": 1,
+  "provenance": "pending-z1.1",
+  "expectedFormats": [
+    "sqlite",
+    "yaml",
+    "tar.xz"
+  ],
+  "samples": []
+}

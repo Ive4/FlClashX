@@ -1,0 +1,341 @@
+{
+  "noConfiguration": {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000002",
+      "sequence": "9007199254740993"
+    },
+    "state": {
+      "phase": {
+        "kind": "stopped"
+      },
+      "core": {
+        "status": "stopped",
+        "mode": "rule",
+        "runningRevision": null,
+        "selectedNodes": [],
+        "nodeCount": 0,
+        "traffic": {
+          "uploadBytes": "0",
+          "downloadBytes": "0",
+          "uploadRate": "0",
+          "downloadRate": "0"
+        }
+      },
+      "takeover": {
+        "localListener": "off",
+        "systemProxy": "off",
+        "tun": "off",
+        "vpn": "unsupported",
+        "vpnHttpProxy": "unsupported"
+      },
+      "config": {
+        "primaryProfile": null,
+        "activeSourceIds": [],
+        "savedRevision": null,
+        "runningRevision": null,
+        "latestApply": null
+      }
+    },
+    "capabilities": {
+      "desktopAppRoutes": true,
+      "systemProxy": true,
+      "tun": true,
+      "managedPerAppVpn": false,
+      "androidPackageLists": false,
+      "qrImageImport": true,
+      "qrCameraImport": false,
+      "backgroundControls": true
+    }
+  },
+  "permissionDenied": {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000002",
+      "sequence": "9007199254740993"
+    },
+    "state": {
+      "phase": {
+        "kind": "failed",
+        "error": {
+          "code": "permission_denied",
+          "field": "systemProxy",
+          "profile_id": null,
+          "retryable": false
+        }
+      },
+      "core": {
+        "status": "stopped",
+        "mode": "rule",
+        "runningRevision": null,
+        "selectedNodes": [],
+        "nodeCount": 0,
+        "traffic": {
+          "uploadBytes": "0",
+          "downloadBytes": "0",
+          "uploadRate": "0",
+          "downloadRate": "0"
+        }
+      },
+      "takeover": {
+        "localListener": "off",
+        "systemProxy": "failed",
+        "tun": "off",
+        "vpn": "unsupported",
+        "vpnHttpProxy": "unsupported"
+      },
+      "config": {
+        "primaryProfile": null,
+        "activeSourceIds": [],
+        "savedRevision": null,
+        "runningRevision": null,
+        "latestApply": null
+      }
+    },
+    "capabilities": {
+      "desktopAppRoutes": true,
+      "systemProxy": true,
+      "tun": true,
+      "managedPerAppVpn": false,
+      "androidPackageLists": false,
+      "qrImageImport": true,
+      "qrCameraImport": false,
+      "backgroundControls": true
+    }
+  },
+  "twoSourceSuccess": {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000002",
+      "sequence": "9007199254740993"
+    },
+    "state": {
+      "phase": {
+        "kind": "running"
+      },
+      "core": {
+        "status": "ready",
+        "mode": "rule",
+        "runningRevision": "9007199254740997",
+        "selectedNodes": [
+          {
+            "group": {
+              "sourceId": "9007199254740993",
+              "name": "自动选择"
+            },
+            "name": "DIRECT"
+          },
+          {
+            "group": {
+              "sourceId": "9007199254740995",
+              "name": "自动选择"
+            },
+            "name": "DIRECT"
+          }
+        ],
+        "nodeCount": 2,
+        "traffic": {
+          "uploadBytes": "0",
+          "downloadBytes": "0",
+          "uploadRate": "0",
+          "downloadRate": "0"
+        }
+      },
+      "takeover": {
+        "localListener": "on",
+        "systemProxy": "on",
+        "tun": "on",
+        "vpn": "unsupported",
+        "vpnHttpProxy": "unsupported"
+      },
+      "config": {
+        "primaryProfile": "9007199254740995",
+        "activeSourceIds": [
+          "9007199254740993",
+          "9007199254740995"
+        ],
+        "savedRevision": "9007199254740997",
+        "runningRevision": "9007199254740997",
+        "latestApply": {
+          "savedRevision": "9007199254740997",
+          "runningRevision": "9007199254740997",
+          "activeSourceIds": [
+            "9007199254740993",
+            "9007199254740995"
+          ],
+          "issues": [],
+          "effect": "reload"
+        }
+      }
+    },
+    "capabilities": {
+      "desktopAppRoutes": true,
+      "systemProxy": true,
+      "tun": true,
+      "managedPerAppVpn": false,
+      "androidPackageLists": false,
+      "qrImageImport": true,
+      "qrCameraImport": false,
+      "backgroundControls": true
+    }
+  },
+  "replacementFailed": {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000002",
+      "sequence": "9007199254740993"
+    },
+    "state": {
+      "phase": {
+        "kind": "running"
+      },
+      "core": {
+        "status": "ready",
+        "mode": "rule",
+        "runningRevision": "9007199254740997",
+        "selectedNodes": [
+          {
+            "group": {
+              "sourceId": "9007199254740993",
+              "name": "自动选择"
+            },
+            "name": "DIRECT"
+          },
+          {
+            "group": {
+              "sourceId": "9007199254740995",
+              "name": "自动选择"
+            },
+            "name": "DIRECT"
+          }
+        ],
+        "nodeCount": 2,
+        "traffic": {
+          "uploadBytes": "0",
+          "downloadBytes": "0",
+          "uploadRate": "0",
+          "downloadRate": "0"
+        }
+      },
+      "takeover": {
+        "localListener": "on",
+        "systemProxy": "on",
+        "tun": "on",
+        "vpn": "unsupported",
+        "vpnHttpProxy": "unsupported"
+      },
+      "config": {
+        "primaryProfile": "9007199254740995",
+        "activeSourceIds": [
+          "9007199254740993",
+          "9007199254740995"
+        ],
+        "savedRevision": "9007199254740998",
+        "runningRevision": "9007199254740997",
+        "latestApply": {
+          "savedRevision": "9007199254740998",
+          "runningRevision": "9007199254740997",
+          "activeSourceIds": [
+            "9007199254740993",
+            "9007199254740995"
+          ],
+          "issues": [
+            {
+              "code": "validation_failed",
+              "field": "proxy-providers",
+              "profile_id": "9007199254740995",
+              "retryable": false
+            }
+          ],
+          "effect": "draftOnly"
+        }
+      }
+    },
+    "capabilities": {
+      "desktopAppRoutes": true,
+      "systemProxy": true,
+      "tun": true,
+      "managedPerAppVpn": false,
+      "androidPackageLists": false,
+      "qrImageImport": true,
+      "qrCameraImport": false,
+      "backgroundControls": true
+    }
+  },
+  "restarted": {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000003",
+      "sequence": "0"
+    },
+    "state": {
+      "phase": {
+        "kind": "running"
+      },
+      "core": {
+        "status": "ready",
+        "mode": "rule",
+        "runningRevision": "9007199254740997",
+        "selectedNodes": [
+          {
+            "group": {
+              "sourceId": "9007199254740993",
+              "name": "自动选择"
+            },
+            "name": "DIRECT"
+          },
+          {
+            "group": {
+              "sourceId": "9007199254740995",
+              "name": "自动选择"
+            },
+            "name": "DIRECT"
+          }
+        ],
+        "nodeCount": 2,
+        "traffic": {
+          "uploadBytes": "0",
+          "downloadBytes": "0",
+          "uploadRate": "0",
+          "downloadRate": "0"
+        }
+      },
+      "takeover": {
+        "localListener": "on",
+        "systemProxy": "on",
+        "tun": "on",
+        "vpn": "unsupported",
+        "vpnHttpProxy": "unsupported"
+      },
+      "config": {
+        "primaryProfile": "9007199254740995",
+        "activeSourceIds": [
+          "9007199254740993",
+          "9007199254740995"
+        ],
+        "savedRevision": "9007199254740997",
+        "runningRevision": "9007199254740997",
+        "latestApply": {
+          "savedRevision": "9007199254740997",
+          "runningRevision": "9007199254740997",
+          "activeSourceIds": [
+            "9007199254740993",
+            "9007199254740995"
+          ],
+          "issues": [],
+          "effect": "reload"
+        }
+      }
+    },
+    "capabilities": {
+      "desktopAppRoutes": true,
+      "systemProxy": true,
+      "tun": true,
+      "managedPerAppVpn": false,
+      "androidPackageLists": false,
+      "qrImageImport": true,
+      "qrCameraImport": false,
+      "backgroundControls": true
+    }
+  }
+}

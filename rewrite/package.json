@@ -1,0 +1,28 @@
+{
+  "name": "flclashx-rewrite",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "26.8.1",
+    "npm": "12.2.0"
+  },
+  "packageManager": "npm@12.2.0",
+  "scripts": {
+    "test:contract": "node --test ui/src/api/contract.test.ts",
+    "typecheck:contract": "tsc --project ui/tsconfig.contract.json",
+    "generate:contract": "node scripts/generate-contract.mjs",
+    "check:contract": "npm run generate:contract -- --check && npm run typecheck:contract && npm run test:contract",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
+    "@types/node": "26.6.11",
+    "ajv": "8.20.0",
+    "json-schema-to-typescript": "16.0.0",
+    "typescript": "7.0.2"
+  }
+}

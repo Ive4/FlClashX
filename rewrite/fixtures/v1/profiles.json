@@ -1,0 +1,28 @@
+{
+  "baseRevision": "9007199254740997",
+  "enabledIds": [
+    "9007199254740995",
+    "9007199254740993"
+  ],
+  "sources": [
+    {
+      "id": "9007199254740993",
+      "revision": "1",
+      "format": "yaml",
+      "content": "proxy-groups:\n  - name: 自动选择\n    type: select\n    proxies: [DIRECT]\n"
+    },
+    {
+      "id": "9007199254740995",
+      "revision": "1",
+      "format": "yaml",
+      "content": "proxy-groups:\n  - name: 自动选择\n    type: select\n    proxies: [DIRECT]\n"
+    }
+  ],
+  "overrides": {},
+  "applicationRules": {
+    "defaultRoute": {
+      "kind": "profile"
+    },
+    "rules": []
+  }
+}

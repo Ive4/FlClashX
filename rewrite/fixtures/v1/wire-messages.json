@@ -1,0 +1,463 @@
+{
+  "reads": [
+    {
+      "kind": "runtime",
+      "query": {
+        "kind": "detail"
+      }
+    },
+    {
+      "kind": "profiles",
+      "query": {
+        "kind": "preview",
+        "id": "9007199254740993",
+        "revision": "9007199254740997"
+      }
+    },
+    {
+      "kind": "settings",
+      "query": {
+        "kind": "get"
+      }
+    },
+    {
+      "kind": "records",
+      "query": {
+        "kind": "page",
+        "query": {
+          "feed": "dns",
+          "filters": {},
+          "sort": "newest",
+          "cursor": null,
+          "limit": 25
+        }
+      }
+    }
+  ],
+  "readReplies": [
+    {
+      "kind": "runtime",
+      "detail": {
+        "state": {
+          "phase": {
+            "kind": "running"
+          },
+          "core": {
+            "status": "ready",
+            "mode": "rule",
+            "runningRevision": "9007199254740997",
+            "selectedNodes": [
+              {
+                "group": {
+                  "sourceId": "9007199254740993",
+                  "name": "自动选择"
+                },
+                "name": "DIRECT"
+              },
+              {
+                "group": {
+                  "sourceId": "9007199254740995",
+                  "name": "自动选择"
+                },
+                "name": "DIRECT"
+              }
+            ],
+            "nodeCount": 2,
+            "traffic": {
+              "uploadBytes": "0",
+              "downloadBytes": "0",
+              "uploadRate": "0",
+              "downloadRate": "0"
+            }
+          },
+          "takeover": {
+            "localListener": "on",
+            "systemProxy": "on",
+            "tun": "on",
+            "vpn": "unsupported",
+            "vpnHttpProxy": "unsupported"
+          },
+          "config": {
+            "primaryProfile": "9007199254740995",
+            "activeSourceIds": [
+              "9007199254740993",
+              "9007199254740995"
+            ],
+            "savedRevision": "9007199254740997",
+            "runningRevision": "9007199254740997",
+            "latestApply": {
+              "savedRevision": "9007199254740997",
+              "runningRevision": "9007199254740997",
+              "activeSourceIds": [
+                "9007199254740993",
+                "9007199254740995"
+              ],
+              "issues": [],
+              "effect": "reload"
+            }
+          }
+        },
+        "groups": [
+          {
+            "group": {
+              "sourceId": "9007199254740993",
+              "name": "自动选择"
+            },
+            "nodes": [
+              {
+                "node": {
+                  "group": {
+                    "sourceId": "9007199254740993",
+                    "name": "自动选择"
+                  },
+                  "name": "DIRECT"
+                },
+                "delayMs": null
+              }
+            ],
+            "selected": {
+              "group": {
+                "sourceId": "9007199254740993",
+                "name": "自动选择"
+              },
+              "name": "DIRECT"
+            }
+          },
+          {
+            "group": {
+              "sourceId": "9007199254740995",
+              "name": "自动选择"
+            },
+            "nodes": [
+              {
+                "node": {
+                  "group": {
+                    "sourceId": "9007199254740995",
+                    "name": "自动选择"
+                  },
+                  "name": "DIRECT"
+                },
+                "delayMs": null
+              }
+            ],
+            "selected": {
+              "group": {
+                "sourceId": "9007199254740995",
+                "name": "自动选择"
+              },
+              "name": "DIRECT"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "profiles",
+      "reply": {
+        "kind": "preview",
+        "preview": {
+          "id": "9007199254740993",
+          "revision": "9007199254740997",
+          "redactedYaml": "mode: rule",
+          "issues": []
+        }
+      }
+    },
+    {
+      "kind": "settings",
+      "settings": {
+        "revision": "9007199254740997",
+        "appearance": {
+          "theme": "system"
+        },
+        "network": {},
+        "applicationRules": {
+          "defaultRoute": {
+            "kind": "profile"
+          },
+          "rules": []
+        },
+        "resources": {},
+        "desktop": {}
+      }
+    },
+    {
+      "kind": "records",
+      "reply": {
+        "kind": "page",
+        "page": {
+          "cursor": "records-2",
+          "rows": [
+            {
+              "kind": "dns",
+              "id": "dns-1",
+              "observedAt": "2026-11-30T12:00:00Z",
+              "domain": "example.invalid",
+              "initiator": null,
+              "answers": []
+            }
+          ],
+          "completeness": "partial"
+        }
+      }
+    }
+  ],
+  "writes": [
+    {
+      "requestId": "00000000-0000-4000-8000-000000000040",
+      "action": {
+        "kind": "runtime",
+        "action": {
+          "kind": "testDelay",
+          "target": {
+            "kind": "group",
+            "group": {
+              "sourceId": "9007199254740993",
+              "name": "自动选择"
+            }
+          }
+        }
+      }
+    },
+    {
+      "requestId": "00000000-0000-4000-8000-000000000041",
+      "action": {
+        "kind": "profiles",
+        "action": {
+          "kind": "setEnabled",
+          "ids": [
+            "9007199254740995",
+            "9007199254740993"
+          ]
+        }
+      }
+    },
+    {
+      "requestId": "00000000-0000-4000-8000-000000000042",
+      "action": {
+        "kind": "settings",
+        "action": {
+          "kind": "save",
+          "patch": {
+            "network": {
+              "tun": true,
+              "overrides": {
+                "mixedPort": 7890
+              }
+            }
+          },
+          "expected": "9007199254740997"
+        }
+      }
+    },
+    {
+      "requestId": "00000000-0000-4000-8000-000000000043",
+      "action": {
+        "kind": "settings",
+        "action": {
+          "kind": "confirmReconnect",
+          "revision": "9007199254740998"
+        }
+      }
+    },
+    {
+      "requestId": "00000000-0000-4000-8000-000000000044",
+      "action": {
+        "kind": "records",
+        "action": {
+          "kind": "exportLogs",
+          "range": {
+            "from": "2026-11-30T12:00:00Z",
+            "until": "2026-11-30T12:01:00Z"
+          }
+        }
+      }
+    },
+    {
+      "requestId": "00000000-0000-4000-8000-000000000045",
+      "action": {
+        "kind": "backup",
+        "action": {
+          "kind": "preview",
+          "source": {
+            "kind": "localFile",
+            "grant": "00000000-0000-4000-8000-000000000041"
+          },
+          "scope": {
+            "profiles": true,
+            "settings": true,
+            "applicationRules": false
+          },
+          "policy": "keepExisting"
+        }
+      }
+    },
+    {
+      "requestId": "00000000-0000-4000-8000-000000000046",
+      "action": {
+        "kind": "backup",
+        "action": {
+          "kind": "restore",
+          "request": {
+            "scope": {
+              "profiles": true,
+              "settings": true,
+              "applicationRules": false
+            },
+            "policy": "keepExisting",
+            "applicationRuleSyncMode": "keepDestination",
+            "previewId": "00000000-0000-4000-8000-000000000042"
+          }
+        }
+      }
+    },
+    {
+      "requestId": "00000000-0000-4000-8000-000000000047",
+      "action": {
+        "kind": "native",
+        "action": {
+          "kind": "openPermission",
+          "capability": "systemProxy"
+        }
+      }
+    },
+    {
+      "requestId": "00000000-0000-4000-8000-000000000048",
+      "action": {
+        "kind": "update",
+        "action": {
+          "kind": "install",
+          "offerId": "00000000-0000-4000-8000-000000000043"
+        }
+      }
+    }
+  ],
+  "writeReplies": [
+    {
+      "kind": "runtime",
+      "reply": {
+        "kind": "core",
+        "reply": {
+          "kind": "delay",
+          "target": {
+            "kind": "group",
+            "group": {
+              "sourceId": "9007199254740993",
+              "name": "自动选择"
+            }
+          },
+          "samples": [
+            {
+              "node": {
+                "group": {
+                  "sourceId": "9007199254740993",
+                  "name": "自动选择"
+                },
+                "name": "DIRECT"
+              },
+              "delayMs": 18
+            }
+          ]
+        }
+      }
+    },
+    {
+      "kind": "profiles",
+      "reply": {
+        "kind": "apply",
+        "receipt": {
+          "savedRevision": "9007199254740998",
+          "runningRevision": "9007199254740997",
+          "activeSourceIds": [
+            "9007199254740993",
+            "9007199254740995"
+          ],
+          "issues": [
+            {
+              "code": "validation_failed",
+              "field": "proxy-providers",
+              "profile_id": "9007199254740995",
+              "retryable": false
+            }
+          ],
+          "effect": "draftOnly"
+        }
+      }
+    },
+    {
+      "kind": "settings",
+      "receipt": {
+        "savedRevision": "9007199254740998",
+        "runningRevision": "9007199254740997",
+        "activeSourceIds": [
+          "9007199254740993",
+          "9007199254740995"
+        ],
+        "issues": [],
+        "effect": "reconnectRequired"
+      }
+    },
+    {
+      "kind": "records",
+      "reply": {
+        "kind": "exportLogs",
+        "destination": "00000000-0000-4000-8000-000000000041",
+        "rows": 7
+      }
+    },
+    {
+      "kind": "backup",
+      "reply": {
+        "kind": "preview",
+        "preview": {
+          "previewId": "00000000-0000-4000-8000-000000000042",
+          "scope": {
+            "profiles": true,
+            "settings": true,
+            "applicationRules": false
+          },
+          "policy": "keepExisting",
+          "compatibleProfileIds": [
+            "9007199254740993",
+            "9007199254740995"
+          ],
+          "availableRuleSyncModes": [
+            "keepDestination"
+          ],
+          "retainedDestinationRules": 2,
+          "issues": []
+        }
+      }
+    },
+    {
+      "kind": "native",
+      "reply": {
+        "kind": "permission",
+        "capability": "systemProxy",
+        "granted": false
+      }
+    },
+    {
+      "kind": "update",
+      "reply": {
+        "kind": "installed",
+        "offerId": "00000000-0000-4000-8000-000000000043",
+        "verifiedVersion": "1.2.3"
+      }
+    }
+  ],
+  "errors": [
+    {
+      "code": "permission_denied",
+      "field": "systemProxy",
+      "profile_id": null,
+      "retryable": false
+    },
+    {
+      "code": "validation_failed",
+      "field": "proxy-providers",
+      "profile_id": "9007199254740995",
+      "retryable": false
+    }
+  ]
+}

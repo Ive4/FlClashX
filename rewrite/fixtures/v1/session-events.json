@@ -1,0 +1,61 @@
+[
+  {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000001",
+      "sequence": "9007199254740997"
+    },
+    "previousSequence": "9007199254740996",
+    "delta": {
+      "kind": "traffic",
+      "traffic": {
+        "uploadBytes": "1024",
+        "downloadBytes": "2048",
+        "uploadRate": "16",
+        "downloadRate": "32"
+      }
+    }
+  },
+  {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000002",
+      "sequence": "9007199254740993"
+    },
+    "previousSequence": "9007199254740992",
+    "delta": {
+      "kind": "phase",
+      "phase": {
+        "kind": "starting"
+      }
+    }
+  },
+  {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000002",
+      "sequence": "9007199254740994"
+    },
+    "previousSequence": "9007199254740993",
+    "delta": {
+      "kind": "phase",
+      "phase": {
+        "kind": "running"
+      }
+    }
+  },
+  {
+    "version": 1,
+    "cursor": {
+      "sessionId": "00000000-0000-4000-8000-000000000002",
+      "sequence": "9007199254740996"
+    },
+    "previousSequence": "9007199254740995",
+    "delta": {
+      "kind": "phase",
+      "phase": {
+        "kind": "stopped"
+      }
+    }
+  }
+]
