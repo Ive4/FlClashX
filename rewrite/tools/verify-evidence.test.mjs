@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { after, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { verifyEvidence } from './verify-evidence.mjs';
 
@@ -269,13 +269,82 @@ const rustPackages = [
   'meow-lwip', 'meow-proxy', 'meow-rules', 'meow-transport', 'meow-tunnel', 'meow-trie',
 ];
 
+function cargo(args, cwd) {
+  return execFileSync('cargo', ['+1.100.0', ...args], { cwd, encoding: 'utf8' });
+}
+
+function writeFiles(root, files) {
+  for (const [path, content] of Object.entries(files)) {
+    const target = join(root, path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  }
+}
+
+let fixturePin;
+let fixtureDirectory;
+const fixtureParent = realpathSync(tmpdir());
+const originalCargoHome = process.env.CARGO_HOME;
+after(() => {
+  if (originalCargoHome === undefined) delete process.env.CARGO_HOME;
+  else process.env.CARGO_HOME = originalCargoHome;
+  if (fixtureDirectory !== undefined && dirname(realpathSync(fixtureDirectory)) === fixtureParent) {
+    rmSync(fixtureDirectory, { recursive: true, force: true });
+  }
+});
+
+function testPin() {
+  if (fixturePin !== undefined) return fixturePin;
+  fixtureDirectory = mkdtempSync(join(fixtureParent, 'flclash-z11-cargo-'));
+  process.env.CARGO_HOME = join(fixtureDirectory, 'cargo');
+  const fork = join(fixtureDirectory, 'fork');
+  mkdirSync(fork);
+  git(fork, ['init', '--quiet']);
+  indexBlob(fork, 'Cargo.toml', `[workspace]\nresolver = "3"\nmembers = ${JSON.stringify(rustPackages)}\n`);
+  for (const name of rustPackages) {
+    indexBlob(fork, `${name}/Cargo.toml`, `[package]\nname = "${name}"\nversion = "0.28.0"\nedition = "2024"\n`);
+    indexBlob(fork, `${name}/src/lib.rs`, '');
+  }
+  const revision = git(fork, ['-c', 'user.name=Fixture Author', '-c', 'user.email=fixture@example.invalid',
+    'commit-tree', '--no-gpg-sign', git(fork, ['write-tree']), '-m', 'Synthetic fork']);
+  git(fork, ['update-ref', 'HEAD', revision]);
+  const url = pathToFileURL(fork).href;
+  const pin = `{ git = "${url}", rev = "${revision}" }`;
+  const dependencies = rustPackages.map((name) => `${name} = ${pin}`).join('\n');
+  const coreManifest = `[package]\nname = "flclash-core"\nversion = "0.1.0"\nedition = "2024"\n\n[dependencies]\n${dependencies}\n`;
+  const workspaceManifest = '[workspace]\nresolver = "3"\nmembers = ["src-tauri"]\n';
+  const appManifest = '[package]\nname = "candidate-app"\nversion = "0.1.0"\nedition = "2024"\n\n' +
+    '[dependencies]\nflclash-core = { path = "../../core/rust" }\n';
+  writeFiles(fixtureDirectory, {
+    'core/rust/Cargo.toml': coreManifest,
+    'core/rust/src/lib.rs': '',
+    'rewrite/Cargo.toml': workspaceManifest,
+    'rewrite/src-tauri/Cargo.toml': appManifest,
+    'rewrite/src-tauri/src/lib.rs': '',
+  });
+  const core = join(fixtureDirectory, 'core/rust');
+  const rewrite = join(fixtureDirectory, 'rewrite');
+  cargo(['generate-lockfile'], core);
+  cargo(['generate-lockfile', '--offline'], rewrite);
+  const workspaceLock = readFileSync(join(rewrite, 'Cargo.lock'), 'utf8');
+  const sidecarManifest = appManifest.split('[dependencies]')[0];
+  writeFiles(fixtureDirectory, { 'rewrite/src-tauri/Cargo.toml': sidecarManifest });
+  cargo(['generate-lockfile', '--offline'], rewrite);
+  fixturePin = {
+    revision, coreManifest, workspaceManifest, appManifest,
+    coreLock: readFileSync(join(core, 'Cargo.lock'), 'utf8'),
+    workspaceLock, sidecarManifest, sidecarLock: readFileSync(join(rewrite, 'Cargo.lock'), 'utf8'),
+  };
+  return fixturePin;
+}
+
 function sampleRepository(t, {
-  pin = true, mixedPin = false, stagedPin = false, manifestPin = true, workspace = false,
+  pin = true, mixedPin = false, stagedPin = false, manifestPin = true, workspace = false, sidecar = false,
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'flclash-z11-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   git(root, ['clone', '--quiet', '--shared', '--no-checkout', projectRoot, '.']);
-  git(root, ['read-tree', legacyCommit]);
+  git(root, ['read-tree', '--empty']);
   const acceptance = sampleAcceptance();
   const { legacyFixtures, compatibility: [row], platforms: [platform] } = acceptance;
   legacyFixtures.fixtures = [sourceFixture, lockFixture];
@@ -286,28 +355,21 @@ function sampleRepository(t, {
   const install = platform.verification.evidence[0];
   let lockOnlyCommit;
   if (pin) {
-    const forkUrl = 'https://example.invalid/meow-rs';
-    const dependencyLock = rustPackages.map((name, index) => {
-      const revision = mixedPin && index === 0 ? 'e'.repeat(40) : install.forkCommit;
-      return `[[package]]\nname = "${name}"\nversion = "0.28.0"\nsource = "git+${forkUrl}?rev=${revision}#${revision}"\n`;
-    }).join('\n');
-    indexBlob(root, 'core/rust/Cargo.lock', dependencyLock);
+    const sources = testPin();
+    install.forkCommit = sources.revision;
+    const coreLock = mixedPin
+      ? sources.coreLock.replace(/\?rev=[0-9a-f]{40}#[0-9a-f]{40}/, `?rev=${'e'.repeat(40)}#${'e'.repeat(40)}`)
+      : sources.coreLock;
+    indexBlob(root, 'core/rust/Cargo.lock', coreLock);
     lockOnlyCommit = commitIndex(root);
     if (manifestPin) {
-      const patches = rustPackages.map(
-        (name) => `${name} = { git = "${forkUrl}", rev = "${install.forkCommit}" }`,
-      ).join('\n');
+      indexBlob(root, 'core/rust/Cargo.toml', sources.coreManifest);
+      indexBlob(root, 'core/rust/src/lib.rs', '');
       if (workspace) {
-        indexBlob(root, 'rewrite/Cargo.toml', `[workspace]\nmembers = ["src-tauri"]\n\n[patch.crates-io]\n${patches}\n`);
-        indexBlob(root, 'rewrite/src-tauri/Cargo.toml', [
-          '[package]', 'name = "candidate-app"', 'version = "0.1.0"',
-          '[dependencies]', 'flclash-core = { path = "../../core/rust" }',
-        ].join('\n'));
-        indexBlob(root, 'rewrite/Cargo.lock', dependencyLock);
-      } else {
-        const baseline = git(root, ['cat-file', 'blob', `${legacyCommit}:core/rust/Cargo.toml`]);
-        const manifest = baseline.replace(/\[patch\.crates-io\][\s\S]*?(?=\n\[profile\.release\])/, `[patch.crates-io]\n${patches}\n`);
-        indexBlob(root, 'core/rust/Cargo.toml', manifest);
+        indexBlob(root, 'rewrite/Cargo.toml', sources.workspaceManifest);
+        indexBlob(root, 'rewrite/src-tauri/Cargo.toml', sidecar ? sources.sidecarManifest : sources.appManifest);
+        indexBlob(root, 'rewrite/src-tauri/src/lib.rs', '');
+        indexBlob(root, 'rewrite/Cargo.lock', sidecar ? sources.sidecarLock : sources.workspaceLock);
       }
     }
     if (!stagedPin) {
@@ -477,26 +539,51 @@ test('a lock-only pin cannot certify either app tree', (t) => {
   );
 });
 
-test('a rewrite workspace can own the effective patch and lock', (t) => {
+test('a rewrite workspace must resolve the locked dependency graph', (t) => {
   const { root, acceptance, install, setInstallReceipt } = sampleRepository(t, { workspace: true });
   assert.doesNotThrow(() => verifyEvidence(acceptance, { repoRoot: root }));
-  const workspaceManifest = git(root, ['cat-file', 'blob', 'HEAD:rewrite/Cargo.toml']);
-  indexBlob(root, 'rewrite/Cargo.toml', workspaceManifest.replace(/^meow-trie = .*$/m, ''));
+  const coreManifest = git(root, ['cat-file', 'blob', 'HEAD:core/rust/Cargo.toml']);
+  indexBlob(root, 'core/rust/Cargo.toml', coreManifest.replace(/^meow-trie = .*$/m, ''));
   git(root, ['update-ref', 'HEAD', commitIndex(root)]);
   install.appCommit = git(root, ['rev-parse', 'HEAD']);
   setInstallReceipt();
   assert.throws(() => verifyEvidence(acceptance, { repoRoot: root }), /tracked_rewrite_fork_required/);
 });
 
+test('the standalone Rust sidecar can supply the rewrite workspace core', (t) => {
+  const { root, acceptance } = sampleRepository(t, { workspace: true, sidecar: true });
+  assert.doesNotThrow(() => verifyEvidence(acceptance, { repoRoot: root }));
+});
+
 test('a direct vendor dependency cannot bypass an otherwise matching workspace pin', (t) => {
   const { root, acceptance, install, setInstallReceipt } = sampleRepository(t, { workspace: true });
   const coreManifest = git(root, ['cat-file', 'blob', 'HEAD:core/rust/Cargo.toml']);
   indexBlob(root, 'core/rust/Cargo.toml', coreManifest.replace(
-    /^meow-common = "=0\.28\.0"$/m,
+    /^meow-common = .*$/m,
     'meow-common = { path = "vendor/meow-common" }',
   ));
   git(root, ['update-ref', 'HEAD', commitIndex(root)]);
   install.appCommit = git(root, ['rev-parse', 'HEAD']);
+  setInstallReceipt();
+  assert.throws(() => verifyEvidence(acceptance, { repoRoot: root }), /tracked_rewrite_fork_required/);
+});
+
+test('a workspace member cannot reuse a meow dependency name for a local crate', (t) => {
+  const { root, acceptance, install, setInstallReceipt } = sampleRepository(t, { workspace: true });
+  const path = 'rewrite/src-tauri/Cargo.toml';
+  const manifest = git(root, ['cat-file', 'blob', `HEAD:${path}`]);
+  indexBlob(root, path, `${manifest}\nmeow-common = { package = "alternate-core", path = "../alternate" }\n`);
+  indexBlob(root, 'rewrite/alternate/Cargo.toml', '[package]\nname = "alternate-core"\nversion = "0.1.0"\n');
+  indexBlob(root, 'rewrite/alternate/src/lib.rs', '');
+  git(root, ['checkout-index', '--all', '--force']);
+  const workspace = join(root, 'rewrite');
+  cargo(['generate-lockfile', '--offline'], workspace);
+  indexBlob(root, 'rewrite/Cargo.lock', readFileSync(join(workspace, 'Cargo.lock')));
+  const graph = JSON.parse(cargo(['metadata', '--format-version=1', '--locked', '--offline'], workspace));
+  assert.equal(graph.packages.filter(({ name }) => rustPackages.includes(name)).length, rustPackages.length);
+  assert.ok(graph.packages.some(({ name, source }) => name === 'alternate-core' && source === null));
+  install.appCommit = commitIndex(root);
+  git(root, ['update-ref', 'HEAD', install.appCommit]);
   setInstallReceipt();
   assert.throws(() => verifyEvidence(acceptance, { repoRoot: root }), /tracked_rewrite_fork_required/);
 });

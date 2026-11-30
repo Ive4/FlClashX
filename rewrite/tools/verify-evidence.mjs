@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -62,7 +63,7 @@ function fileHash(bytes) {
 
 function readGitObject(repoRoot, type, object) {
   try {
-    return execFileSync('git', ['cat-file', type, object], {
+    return execFileSync('git', ['--no-replace-objects', 'cat-file', type, object], {
       cwd: repoRoot,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -188,86 +189,82 @@ function verifyCompatibility(row, fixtures, repoRoot, usedReceipts) {
   }), 'baseline_receipt_mismatch', id);
 }
 
-function manifestTables(manifest) {
-  if (!manifest || /"""|'''/.test(manifest)) return [];
-  const sections = manifest.split(/^\s*\[([^\n]+)\][^\S\n]*(?:#[^\n]*)?$/m);
-  const tables = [];
-  for (let i = 1; i < sections.length; i += 2) {
-    const lines = sections[i + 1].split('\n')
-      .map((line) => line.trim()).filter((line) => line.length > 0 && !line.startsWith('#'));
-    tables.push({ header: sections[i].trim(), lines });
-  }
-  return tables;
-}
-
-function manifestForkSource(tables) {
-  // The patch declaration must identify an exact Git revision for each crate.
-  const entries = new Map();
-  let patchedCratesIo = false;
-  for (const { header, lines } of tables) {
-    if (header === 'replace' || header.startsWith('replace.')) return undefined;
-    if (!header.startsWith('patch.')) continue;
-    if (header !== 'patch.crates-io') {
-      if (header.includes('meow-') || lines.some((line) => line.includes('meow-'))) return undefined;
-      continue;
-    }
-    if (patchedCratesIo) return undefined;
-    patchedCratesIo = true;
-    for (const line of lines) {
-      if (!line.includes('meow-')) continue;
-      const rule = line.match(/^(meow-[\w-]+)\s*=\s*\{\s*git\s*=\s*"([^"?#\s]+)"\s*,\s*rev\s*=\s*"([0-9a-f]{40})"\s*\}\s*(?:#.*)?$/);
-      if (!rule) return undefined;
-      const [, name, url, rev] = rule;
-      if (!rustPackages.has(name) || entries.has(name)) return undefined;
-      entries.set(name, `git+${url}?rev=${rev}#${rev}`);
-    }
-  }
-  const sources = new Set(entries.values());
-  if (entries.size !== rustPackages.size || sources.size !== 1) return undefined;
-  return sources.values().next().value;
-}
-
-function usesCratesIoForMeow(tables) {
-  for (const { header, lines } of tables) {
-    if (!/(?:^|\.)(?:dev-|build-)?dependencies(?:\.|$)/.test(header)) continue;
-    if (header.includes('meow-')) return false;
-    for (const line of lines) {
-      if (!line.includes('meow-')) continue;
-      const declaration = line.match(/^(meow-[\w-]+)\s*=\s*("[^"]+"|\{[^{}]+\})\s*(?:#.*)?$/);
-      if (!declaration) return false;
-      const [, name, spec] = declaration;
-      if (!rustPackages.has(name) || /\b(?:path|git|registry|package|workspace)\b["']?\s*=/.test(spec)) return false;
-    }
-  }
-  return true;
-}
-
-function lockMatchesFork(lock, expectedSource) {
-  if (!lock) return false;
-  const packages = new Set();
-  for (const section of lock.split(/^\[\[package\]\]\r?$/m).slice(1)) {
+function lockedForkSource(lock) {
+  const packages = new Map();
+  for (const section of (lock ?? '').split(/^\[\[package\]\]\r?$/m).slice(1)) {
     const name = section.match(/^name = "([^"]+)"\r?$/m)?.[1];
     if (!name?.startsWith('meow-')) continue;
     const source = section.match(/^source = "([^"]+)"\r?$/m)?.[1];
-    if (source !== expectedSource || packages.has(name)) return false;
-    packages.add(name);
+    if (!rustPackages.has(name) || packages.has(name) ||
+      !matches(source, /^git\+[^?#]+\?rev=([0-9a-f]{40})#\1$/)) return undefined;
+    packages.set(name, source);
   }
-  return [...rustPackages].every((name) => packages.has(name));
+  const sources = new Set(packages.values());
+  if (packages.size === rustPackages.size && sources.size === 1) return sources.values().next().value;
+}
+
+function cargoGraphsAtCommit(repoRoot, revision, directories) {
+  const temporaryRoot = realpathSync(tmpdir());
+  const scratch = mkdtempSync(join(temporaryRoot, 'flclash-cargo-evidence-'));
+  try {
+    const tree = join(scratch, 'tree');
+    const archive = join(scratch, 'tree.tar');
+    mkdirSync(tree);
+    execFileSync('git', ['--no-replace-objects', 'archive', '--format=tar', `--output=${archive}`, revision], {
+      cwd: repoRoot, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    execFileSync('tar', ['-xf', archive, '-C', tree], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const archivedRoot = realpathSync(tree);
+    return directories.map((directory) => {
+      const metadata = execFileSync('cargo', ['+1.100.0', 'metadata', '--format-version=1', '--locked', '--offline', '--all-features'], {
+        cwd: join(tree, directory), encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 30_000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const graph = JSON.parse(metadata);
+      for (const pkg of graph.packages) {
+        if (pkg.source !== null) continue;
+        const localPath = relative(archivedRoot, realpathSync(pkg.manifest_path));
+        if (isAbsolute(localPath) || localPath === '..' || localPath.startsWith(`..${sep}`)) return undefined;
+      }
+      return graph;
+    });
+  } catch (error) {
+    if (Number.isInteger(error.status)) return undefined;
+    throw error;
+  } finally {
+    if (dirname(realpathSync(scratch)) === temporaryRoot) rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 function trackedRustFork(repoRoot, revision) {
-  const read = (path) => readGitObject(repoRoot, 'blob', `${revision}:${path}`)?.toString('utf8');
-  const coreTables = manifestTables(read('core/rust/Cargo.toml'));
-  if (coreTables.length === 0 || !usesCratesIoForMeow(coreTables)) return undefined;
-  const workspace = read('rewrite/Cargo.toml');
-  const tables = workspace === undefined ? coreTables : manifestTables(workspace);
-  if (workspace !== undefined && !tables.some(({ header }) => header === 'workspace')) {
-    return undefined;
+  const read = (path) => readGitObject(repoRoot, 'blob', `${revision}:${path}`);
+  const directories = ['core/rust', 'rewrite'].filter((dir) => read(`${dir}/Cargo.toml`) !== undefined);
+  const sources = new Set(directories.map((dir) => lockedForkSource(read(`${dir}/Cargo.lock`)?.toString('utf8'))));
+  sources.delete(undefined);
+  if (sources.size !== 1) return undefined;
+  const [source] = sources;
+  const graphs = cargoGraphsAtCommit(repoRoot, revision, directories);
+  if (graphs === undefined) return undefined;
+
+  const forkCrates = new Set();
+  for (const graph of graphs) {
+    if (graph?.resolve == null) return undefined;
+    const namesById = new Map(graph.packages.map(({ id, name }) => [id, name]));
+    const selected = new Set();
+    for (const pkg of graph.packages) {
+      if (!pkg.name.startsWith('meow-')) continue;
+      if (!rustPackages.has(pkg.name) || selected.has(pkg.name) || pkg.source !== source) return undefined;
+      selected.add(pkg.name);
+      forkCrates.add(pkg.name);
+    }
+    for (const { deps } of graph.resolve.nodes) {
+      for (const { name, pkg } of deps) {
+        const alias = name.replaceAll('_', '-');
+        if (rustPackages.has(alias) && namesById.get(pkg) !== alias) return undefined;
+      }
+    }
   }
-  if (workspace !== undefined && !usesCratesIoForMeow(tables)) return undefined;
-  const source = manifestForkSource(tables);
-  const lockPath = workspace === undefined ? rustLockPath : 'rewrite/Cargo.lock';
-  return source && lockMatchesFork(read(lockPath), source) ? source : undefined;
+  return forkCrates.size === rustPackages.size ? source : undefined;
 }
 
 function verifyStylesheet(webview, stylesheet, id) {
@@ -319,7 +316,7 @@ function verifyOriginalObservation(evidence, proof, identity, repoRoot, usedRece
   }), 'webview_original_receipt_mismatch', id);
 }
 
-function verifyPlatform(row, id, repoRoot, usedReceipts) {
+function verifyPlatform(row, id, repoRoot, usedReceipts, forkSource) {
   const { platform, arch, version, webview, packageKind, verification } = row;
   requireEvidence(verification != null, 'invalid_platform_row', id);
   const { status, reason, evidence } = verification;
@@ -382,12 +379,12 @@ function verifyPlatform(row, id, repoRoot, usedReceipts) {
     checks,
   }), 'signed_receipt_mismatch', id);
   if (needsOriginal) verifyOriginalObservation(evidence, proof, identity, repoRoot, usedReceipts, id);
-  const trackedSource = trackedRustFork(repoRoot, 'HEAD');
+  const trackedSource = forkSource('HEAD');
   requireEvidence(trackedSource !== undefined, 'tracked_rewrite_fork_required', id);
   requireEvidence(trackedSource.endsWith(`#${forkCommit}`), 'rewrite_fork_mismatch', id);
   const appObjectType = readGitObject(repoRoot, '-t', appCommit)?.toString('utf8').trim();
   requireEvidence(appObjectType === 'commit', 'candidate_commit_required', id);
-  requireEvidence(trackedRustFork(repoRoot, appCommit) === trackedSource, 'candidate_rewrite_fork_mismatch', id);
+  requireEvidence(forkSource(appCommit) === trackedSource, 'candidate_rewrite_fork_mismatch', id);
 }
 
 function verifyRows(rows, key, verify, name) {
@@ -426,6 +423,15 @@ export function verifyEvidence({ legacyFixtures, compatibility, platforms }, { r
     'legacy-fixtures',
   );
   const usedReceipts = new Set();
+  const forkSources = new Map();
+  let headRevision;
+  function forkSource(ref) {
+    const revision = ref === 'HEAD'
+      ? (headRevision ??= execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim())
+      : ref;
+    if (!forkSources.has(revision)) forkSources.set(revision, trackedRustFork(repoRoot, revision));
+    return forkSources.get(revision);
+  }
   verifyRows(
     compatibility,
     (row) => row.id,
@@ -435,7 +441,7 @@ export function verifyEvidence({ legacyFixtures, compatibility, platforms }, { r
   verifyRows(
     platforms,
     (row) => `${row.platform}/${row.arch}/${row.packageKind}/${row.version ?? 'pending'}`,
-    (row, id) => verifyPlatform(row, id, repoRoot, usedReceipts),
+    (row, id) => verifyPlatform(row, id, repoRoot, usedReceipts, forkSource),
     'platforms',
   );
 }
