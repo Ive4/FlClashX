@@ -10,6 +10,7 @@ use std::{
 const DIRECTORY: &str = "providers/rewrite";
 const INDEX: &str = "provider-cache-index.json";
 const MAX_INDEX_BYTES: usize = 4 * 1024 * 1024;
+const RECLAIM_PER_START: usize = 64;
 
 pub(crate) type PathsByProvider = BTreeMap<String, BTreeSet<String>>;
 
@@ -63,11 +64,19 @@ impl ProviderCache {
                     .flatten()
                     .cloned()
                     .collect();
+                let mut remaining = RECLAIM_PER_START;
                 for (provider, paths) in tracked.iter_mut() {
+                    if remaining == 0 {
+                        break;
+                    }
                     if used.contains_key(provider) {
                         let before = paths.len();
                         paths.retain(|name| {
-                            protected.contains(name) || !remove_regular(&directory.join(name))
+                            if remaining == 0 || protected.contains(name) {
+                                return true;
+                            }
+                            remaining -= 1;
+                            !remove_regular(&directory.join(name))
                         });
                         changed |= paths.len() != before;
                     }
@@ -155,5 +164,36 @@ fn remove_regular(path: &Path) -> bool {
         Ok(metadata) if metadata.is_file() => fs::remove_file(path).is_ok(),
         Err(error) => error.kind() == io::ErrorKind::NotFound,
         Ok(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_cold_activation_bounds_the_number_of_file_removals() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join(DIRECTORY);
+        fs::create_dir_all(&directory).unwrap();
+        let provider = provider_id("proxy-providers", "flclash-1-cache");
+        let names: BTreeSet<_> = (0..67).map(|id| format!("{id:064x}.yaml")).collect();
+        let selected = names.last().unwrap().clone();
+        for name in &names {
+            fs::write(directory.join(name), b"cache").unwrap();
+        }
+        let index = BTreeMap::from([(provider.clone(), names)]);
+        fs::write(home.path().join(INDEX), serde_json::to_vec(&index).unwrap()).unwrap();
+        let active = BTreeMap::from([(provider, BTreeSet::from([selected.clone()]))]);
+        let mut cache = ProviderCache::acquire(home.path()).unwrap();
+        cache.settle(&active, BTreeMap::new());
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 3);
+        assert!(directory.join(&selected).is_file());
+
+        drop(cache);
+        let mut next = ProviderCache::acquire(home.path()).unwrap();
+        next.settle(&active, BTreeMap::new());
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        assert!(directory.join(selected).is_file());
     }
 }

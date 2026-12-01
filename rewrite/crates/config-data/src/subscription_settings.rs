@@ -46,7 +46,7 @@ fn user_agent(custom: Option<String>) -> SubscriptionUserAgent {
 }
 
 pub(crate) fn valid_user_agent(value: &str) -> bool {
-    value.len() <= 256
+    value.len() <= 512
         && !value.trim().is_empty()
         && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
 }

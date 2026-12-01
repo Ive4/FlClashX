@@ -77,7 +77,7 @@ function SubscriptionDownloadSettings({
   const [draft, setDraft] = useState<string>();
   const current = saved?.kind === 'custom' ? saved.value : 'FlClashX';
   const value = draft ?? current;
-  const valid = value.trim().length > 0 && /^[ -~]{1,256}$/.test(value);
+  const valid = value.trim().length > 0 && /^[ -~]{1,512}$/.test(value);
   const disabled = !enabled || view.pending;
 
   async function save(agent: SubscriptionUserAgent) {
@@ -92,12 +92,12 @@ function SubscriptionDownloadSettings({
             <span className="font-medium">订阅 User-Agent</span>
             <input
               className="ios-field w-full"
-              value={value} maxLength={256} disabled={disabled}
+              value={value} maxLength={512} disabled={disabled}
               autoCapitalize="none" spellCheck={false} aria-invalid={!valid}
               onChange={(event) => setDraft(event.target.value)}
             />
           </label>
-          {!valid && <p role="alert" className="ios-detail text-error">请输入 1 到 256 个可打印的 ASCII 字符。</p>}
+          {!valid && <p role="alert" className="ios-detail text-error">请输入 1 到 512 个可打印的 ASCII 字符。</p>}
           <label className="block space-y-2">
             <span className="font-medium">User-Agent 预设</span>
             <select

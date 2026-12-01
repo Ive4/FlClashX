@@ -124,7 +124,7 @@ fn subscription_user_agent_replays_saves_and_reaches_each_download_after_reopen(
         "version_conflict"
     );
     let revision = get(&window)["revision"].clone();
-    for (index, value) in ["", "bad\r\nX-Injected: true", &"A".repeat(257)]
+    for (index, value) in ["", "bad\r\nX-Injected: true", &"A".repeat(513)]
         .into_iter()
         .enumerate()
     {

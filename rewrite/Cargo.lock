@@ -3143,7 +3143,7 @@ dependencies = [
 [[package]]
 name = "meow-common"
 version = "0.28.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=aa12b01b86a6c5b955ac7b354587df5e40a6725b#aa12b01b86a6c5b955ac7b354587df5e40a6725b"
+source = "git+https://github.com/Ive4/meow-rs.git?rev=53fdb6bc95ee0faa218cf77f93779067ca555ba1#53fdb6bc95ee0faa218cf77f93779067ca555ba1"
 dependencies = [
  "async-trait",
  "bytes",

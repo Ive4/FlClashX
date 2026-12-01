@@ -368,17 +368,25 @@ fn settings_only_archive_restores_the_legacy_single_preset_without_selecting_it(
         json!(["SinglePreset/1.0"])
     );
 
+    let long_preset = "A".repeat(512);
     write_archive(
-        br#"{"version":1,"appSettingProps":{"userAgents":["NextPreset/2.0","SinglePreset/1.0"]}}"#,
+        &serde_json::to_vec(&json!({"version":1,"appSettingProps":{
+            "userAgents":["NextPreset/2.0","SinglePreset/1.0",long_preset],
+        }})).unwrap(),
     );
     write(&window, 1395, "backup", restore_action(&prepare(1393))).unwrap();
     let merged = settings();
     assert_eq!(merged["revision"], "14");
     assert_eq!(
         merged["network"]["subscriptionUserAgentPresets"],
-        json!(["SinglePreset/1.0", "NextPreset/2.0"])
+        json!(["SinglePreset/1.0", "NextPreset/2.0", long_preset])
     );
     write(&window, 1398, "backup", restore_action(&prepare(1396))).unwrap();
     assert_eq!(settings(), merged);
+    write(&window, 1399, "settings", json!({"kind":"save",
+        "expected":merged["revision"],
+        "patch":{"network":{"subscriptionUserAgent":{"kind":"custom","value":long_preset}}},
+    })).unwrap();
+    assert_eq!(settings()["network"]["subscriptionUserAgent"]["value"], long_preset);
     block_on(service.shutdown()).unwrap();
 }
