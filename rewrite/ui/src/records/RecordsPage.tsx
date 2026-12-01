@@ -72,10 +72,19 @@ function useRecordWrite(client: AppClient, enabled: boolean, onDone?: () => void
   return { pending, notice, run };
 }
 
+function localDateTime(timestamp: number) {
+  const offset = new Date(timestamp).getTimezoneOffset() * 60_000;
+  return new Date(timestamp - offset).toISOString().slice(0, 16);
+}
+
 function ExportSheet({
   operation, onClose,
 }: { operation: ReturnType<typeof useRecordWrite>; onClose: () => void }) {
   const [invalid, setInvalid] = useState(false);
+  const [defaults] = useState(() => {
+    const until = (Math.floor(Date.now() / 60_000) + 1) * 60_000;
+    return { from: localDateTime(until - 86_400_000), until: localDateTime(until) };
+  });
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
@@ -95,10 +104,10 @@ function ExportSheet({
     <IosSheet title="导出日志" onClose={onClose}>
       <form className="space-y-3" onSubmit={(event) => void submit(event)}>
         <label className="block space-y-1"><span className="ios-detail">起始时间</span>
-          <input className="ios-field" name="from" type="datetime-local" required />
+          <input className="ios-field" name="from" type="datetime-local" defaultValue={defaults.from} required />
         </label>
         <label className="block space-y-1"><span className="ios-detail">结束时间</span>
-          <input className="ios-field" name="until" type="datetime-local" required />
+          <input className="ios-field" name="until" type="datetime-local" defaultValue={defaults.until} required />
         </label>
         {invalid && <p className="text-error" role="alert">结束时间必须晚于起始时间</p>}
         {operation.notice?.error && <p className="text-error" role="alert">{operation.notice.message}</p>}
