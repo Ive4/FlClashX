@@ -3,7 +3,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 
@@ -11,7 +11,8 @@ use async_trait::async_trait;
 use flclash_config_data::{ImportOptions, ProfileCodec, ProfileStore, RefreshOutcome};
 use flclash_contracts::{
     config::{
-        ApplicationRoute, ApplicationRules, ConfigFormat, ConfigSource, ImportItem, ProfileInputs,
+        ApplicationRoute, ApplicationRules, ConfigFormat, ConfigSource, ConnectionShortcutStatus,
+        ImportItem, ProfileInputs,
     },
     model::{AppError, CredentialRef, ErrorCode, ProfileId, ProfileRevision, RequestId},
     ports::TakeoverRequirements,
@@ -49,6 +50,18 @@ const REPLAY_LIMIT: usize = 512;
 #[derive(Clone)]
 pub struct DesktopService(Arc<Service>);
 
+pub type CompleteConnectionShortcut = Box<dyn FnOnce(bool) + Send>;
+
+pub trait ConnectionShortcut: Send + Sync + 'static {
+    fn prepare(
+        &self,
+        viewer: Option<AttachmentCredential>,
+        accelerator: Option<&str>,
+    ) -> Result<CompleteConnectionShortcut, AppError>;
+
+    fn status(&self) -> ConnectionShortcutStatus;
+}
+
 struct Service {
     host: DesktopHost,
     core: Arc<Sidecar>,
@@ -60,6 +73,8 @@ struct Service {
     profile_io: Arc<NativeProfileIo>,
     dialogs: Arc<dyn ProfileDialogs>,
     profile_writes: Arc<tokio::sync::Mutex<()>>,
+    connection_shortcut: OnceLock<Weak<dyn ConnectionShortcut>>,
+    settings_write: Arc<tokio::sync::Mutex<()>>,
     restores: Arc<LegacyRestores>,
     _home_lock: File,
 }
@@ -247,6 +262,8 @@ impl DesktopService {
             profile_io,
             dialogs,
             profile_writes: Arc::default(),
+            connection_shortcut: OnceLock::new(),
+            settings_write: Arc::default(),
             restores: Arc::default(),
             _home_lock: home_lock,
         })))
@@ -356,6 +373,22 @@ impl DesktopService {
             Ok(WriteReply::Profiles { reply })
         })
         .await
+    }
+
+    pub fn saved_connection_shortcut(&self) -> Result<Option<String>, AppError> {
+        Ok(self
+            .profiles()?
+            .settings()?
+            .desktop
+            .toggle_connection_shortcut)
+    }
+
+    pub fn install_connection_shortcut(&self, controller: Weak<dyn ConnectionShortcut>) {
+        assert!(self.0.connection_shortcut.set(controller).is_ok());
+    }
+
+    pub fn is_safe_mode(&self) -> bool {
+        self.0.host.is_safe_mode()
     }
 
     pub fn background(&self) -> BackgroundHost {
@@ -504,11 +537,17 @@ impl AppCommandService for DesktopService {
             ReadRequest::Settings { .. } => {
                 let store = self.profiles()?;
                 let service = self.0.clone();
+                let permit = service.settings_write.clone().lock_owned().await;
                 blocking(move || {
+                    let _permit = permit;
                     service.require_regular_host()?;
-                    Ok(ReadReply::Settings {
-                        settings: store.subscription_settings()?,
-                    })
+                    let mut settings = store.settings()?;
+                    settings.connection_shortcut_status = service
+                        .connection_shortcut
+                        .get()
+                        .and_then(Weak::upgrade)
+                        .map(|controller| controller.status());
+                    Ok(ReadReply::Settings { settings })
                 })
                 .await
             }
@@ -564,18 +603,36 @@ impl DesktopService {
             let id = request.request_id;
             let admission = self.admit_profile_write(&id)?;
             let service = self.0.clone();
+            let settings = service.settings_write.clone().lock_owned().await;
             return blocking(move || {
-                let _admission = admission;
+                let _guards = (admission, settings);
                 check_viewer(&service.host, viewer)?;
                 service.require_regular_host()?;
-                let receipt = store.save_subscription_settings(
+                let controller = service.connection_shortcut.get().and_then(Weak::upgrade);
+                let mut prepared = None;
+                let receipt = store.save_settings(
                     id,
                     &expected,
                     &patch,
                     service.host.snapshot().state.config,
-                )?;
+                    |accelerator| {
+                        let controller = controller
+                            .as_ref()
+                            .ok_or_else(|| AppError::new(ErrorCode::UnsupportedConfig))?;
+                        prepared = Some(controller.prepare(viewer, accelerator)?);
+                        check_viewer(&service.host, viewer)?;
+                        service.require_regular_host()?;
+                        if !service.host.allows_background_refresh() {
+                            return Err(AppError::new(ErrorCode::StaleSession));
+                        }
+                        Ok(())
+                    },
+                );
+                if let Some(complete) = prepared {
+                    complete(receipt.is_ok());
+                }
                 Ok(WriteReply::Settings {
-                    reply: SettingsWriteReply::Save { receipt },
+                    reply: SettingsWriteReply::Save { receipt: receipt? },
                 })
             })
             .await;

@@ -77,6 +77,7 @@ function initialSnapshot(): AppSnapshot {
     case 'editorLarge':
     case 'diagnostics':
     case 'uiErrors':
+    case 'windowsShortcut':
     case 'stopAfterSuspend':
     case 'connected': return {
       ...connected,
@@ -319,7 +320,21 @@ async function read(request: ReadRequest): Promise<ReadReply> {
       }).slice(0, limit);
       return { kind: 'records', reply: { kind: 'page', page: { completeness: 'complete', cursor: null, rows } } };
     }
-    case 'settings': return { kind: 'settings', settings };
+    case 'settings': {
+      if (fixtureName !== 'windowsShortcut') return { kind: 'settings', settings };
+      const savedShortcut = sessionStorage.getItem('fixture.connectionShortcut');
+      return {
+        kind: 'settings',
+        settings: {
+          ...settings,
+          desktop: { ...settings.desktop, toggleConnectionShortcut: savedShortcut ?? 'Ctrl+Shift+F8' },
+          connectionShortcutStatus: savedShortcut === null ? {
+            kind: 'unavailable',
+            error: { ...contractError('permission_denied'), field: 'toggleConnectionShortcut' },
+          } : savedShortcut ? { kind: 'registered' } : { kind: 'disabled' },
+        },
+      };
+    }
   }
 }
 
@@ -590,6 +605,10 @@ async function writeSettings(action: SettingsAction): Promise<SettingsWriteReply
   }
   if (reportsUiErrors || action.expected !== settings.revision) throw contractError('version_conflict', true);
   const { patch } = action;
+  const shortcut = patch.desktop?.toggleConnectionShortcut;
+  if (fixtureName === 'windowsShortcut' && typeof shortcut === 'string') {
+    sessionStorage.setItem('fixture.connectionShortcut', shortcut);
+  }
   const writesNetwork = typeof patch.network?.tun === 'boolean' || typeof patch.network?.systemProxy === 'boolean';
   const revision = nextRevision();
   settings = {

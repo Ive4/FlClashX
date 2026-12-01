@@ -167,6 +167,17 @@ export type EditorReadReply = {
 export type EditorDocumentId = Brand<'EditorDocumentId'>;
 export type HomeSection = 'network' | 'profile' | 'traffic' | 'records';
 export type Theme = 'system' | 'light' | 'dark';
+export type ConnectionShortcutStatus =
+  | {
+      kind: 'disabled';
+    }
+  | {
+      kind: 'registered';
+    }
+  | {
+      error: AppError;
+      kind: 'unavailable';
+    };
 export type SubscriptionUserAgent =
   | {
       kind: 'default';
@@ -842,6 +853,7 @@ export interface ProfilePreview {
 export interface SettingsState {
   appearance: AppearanceSettings;
   applicationRules: ApplicationRules;
+  connectionShortcutStatus?: ConnectionShortcutStatus | null;
   desktop: DesktopSettings;
   network: NetworkSettings;
   resources: ResourceSettings;

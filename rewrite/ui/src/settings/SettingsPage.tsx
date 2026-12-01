@@ -3,11 +3,13 @@ import { memo, useEffect, useState } from 'react';
 
 import type { AppClient } from '../api/bridge';
 import type { AppSnapshot, ApplyReceipt, Mode, SessionId, SubscriptionUserAgent, Theme } from '../api/generated';
+import { isAppError } from '../api/generated.validators';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { IosGroupedSection, IosGroupLink, IosGroupTile } from '../components/ui/ios-grouped';
 import { modeLabels } from '../home/connection-state';
 import { PageTitle } from '../shell/AppShell';
+import { errorMessage } from '../shell/errors';
 import { ModeTile, ReconnectSheet, TunTile, useSettingsView } from './SettingsControls';
 
 const appearanceOptions: ReadonlyArray<{ value: Theme; label: string }> = [
@@ -121,6 +123,62 @@ function SubscriptionDownloadSettings({
   );
 }
 
+function ConnectionShortcutSettings({
+  client, session, enabled,
+}: { client: AppClient; session: SessionId | null; enabled: boolean }) {
+  const view = useSettingsView(client, session, enabled);
+  const [draft, setDraft] = useState<string>();
+  const status = view.settings?.connectionShortcutStatus;
+  const readError = view.read.kind === 'error' ? view.read.error : null;
+  const diagnostic = isAppError(readError) && readError.field === 'diagnosticMode';
+  const hostWindow: Window & { __FLCLASH_VIEWER__?: string } = window;
+  if (!status && !hostWindow.__FLCLASH_VIEWER__) return null;
+
+  const error = view.error ?? (
+    status?.kind === 'unavailable' ? errorMessage(status.error)
+      : diagnostic ? '诊断模式下无法使用全局快捷键。'
+        : readError ? '暂无法读取快捷键设置。' : null
+  );
+  const saved = view.settings?.desktop.toggleConnectionShortcut ?? '';
+  const value = draft ?? saved;
+  const accelerator = value.trim();
+  const disabled = !enabled || !status || view.pending;
+
+  async function save(shortcut: string) {
+    if (await view.save({ desktop: { toggleConnectionShortcut: shortcut } })) setDraft(undefined);
+  }
+
+  return (
+    <IosGroupedSection title="快捷键" className="mt-4">
+      <div className="space-y-3 p-4">
+        <label className="block space-y-2">
+          <span className="font-medium">启动或停止连接</span>
+          <input
+            className="ios-field w-full" value={value} maxLength={128}
+            placeholder="Ctrl+Shift+M" aria-describedby="connection-shortcut-detail"
+            autoCapitalize="none" spellCheck={false} disabled={disabled}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+        </label>
+        <p id="connection-shortcut-detail" className="ios-detail">
+          {status?.kind === 'disabled' ? '未启用。' : ''}
+          组合键在应用于后台运行时也有效。
+        </p>
+        <div className="flex gap-2">
+          <Button disabled={disabled || !accelerator || (accelerator === saved && status?.kind !== 'unavailable')}
+            onClick={() => void save(accelerator)}>保存</Button>
+          <Button variant="outline" disabled={disabled || !saved}
+            onClick={() => void save('')}>停用</Button>
+        </div>
+        {error && <p role="alert" className="text-error">{error}</p>}
+        {!diagnostic && view.read.kind === 'error' && (
+          <Button variant="outline" disabled={!enabled} onClick={view.reload}>重新读取</Button>
+        )}
+      </div>
+    </IosGroupedSection>
+  );
+}
+
 export function ConnectionSettings({
   client, session, enabled, mode, ready, tun, supportsTun, reconnect, onTunReconnect,
 }: {
@@ -139,6 +197,7 @@ export function ConnectionSettings({
         />}
         {!session && <p className="ios-tile text-muted">暂无法读取连接设置</p>}
       </IosGroupedSection>
+      <ConnectionShortcutSettings client={client} session={session} enabled={enabled} />
       <SubscriptionDownloadSettings key={session} client={client} session={session} enabled={enabled} />
     </>
   );

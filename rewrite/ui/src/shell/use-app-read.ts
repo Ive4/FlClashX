@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import type { AppClient } from '../api/bridge';
 import type { ReadReply, ReadRequest } from '../api/generated';
 
-type Result = { kind: 'idle' | 'loading' | 'error' } | { kind: 'success'; reply: ReadReply };
+type Result = { kind: 'idle' | 'loading' } | { kind: 'error'; error: unknown } | { kind: 'success'; reply: ReadReply };
 
 export function useAppRead(
   client: AppClient,
@@ -23,8 +23,8 @@ export function useAppRead(
       try {
         const reply = await client.read(request);
         if (!cancelled) setResponse({ scope: readScope, result: { kind: 'success', reply } });
-      } catch {
-        if (!cancelled) setResponse({ scope: readScope, result: { kind: 'error' } });
+      } catch (error) {
+        if (!cancelled) setResponse({ scope: readScope, result: { kind: 'error', error } });
       } finally {
         if (!cancelled && interval) timer = setTimeout(read, interval);
       }

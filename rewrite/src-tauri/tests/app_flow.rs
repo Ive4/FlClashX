@@ -15,6 +15,7 @@ use std::{
 
 use flclash_config_data::{ImportIdentity, SourceAccessError};
 use flclash_contracts::{
+    config::ConnectionShortcutStatus,
     model::{AppError, CredentialRef, ErrorCode, RequestId},
     runtime::{AppEvent, AppSnapshot, RUNTIME_EVENT},
     wire::{
@@ -23,12 +24,12 @@ use flclash_contracts::{
     },
 };
 use flclash_desktop_host::{
-    AttachRequest, DetachDisposition, HostIntent, TrayAction,
+    AttachRequest, AttachmentCredential, DetachDisposition, HostIntent, TrayAction,
     ipc::{BackgroundReply, BackgroundRequest, IpcServer},
 };
 use flclash_tauri::{
-    AppCommandService, DesktopService, ViewerReadiness, forward_runtime_events,
-    register_app_commands,
+    AppCommandService, CompleteConnectionShortcut, ConnectionShortcut, DesktopService,
+    ViewerReadiness, forward_runtime_events, register_app_commands,
 };
 use serde_json::{Value, json};
 use tauri::{
@@ -171,6 +172,182 @@ fn subscription_user_agent_replays_saves_and_reaches_each_download_after_reopen(
     assert_eq!(observed.recv_timeout(WAIT).unwrap(), "FlClashX");
     server.join().unwrap();
     block_on(service.shutdown()).unwrap();
+}
+
+#[derive(Default)]
+struct TestShortcut {
+    active: Arc<Mutex<Option<String>>>,
+    issue: Arc<Mutex<Option<AppError>>>,
+}
+
+impl ConnectionShortcut for TestShortcut {
+    fn prepare(
+        &self,
+        _: Option<AttachmentCredential>,
+        accelerator: Option<&str>,
+    ) -> Result<CompleteConnectionShortcut, AppError> {
+        if accelerator == Some("Ctrl+Shift+L") {
+            return Err(AppError::new(ErrorCode::PermissionDenied));
+        }
+        let active = self.active.clone();
+        let issue = self.issue.clone();
+        let staged = accelerator.map(str::to_owned);
+        Ok(Box::new(move |saved| {
+            if saved {
+                *active.lock().unwrap() = staged;
+                *issue.lock().unwrap() = None;
+            }
+        }))
+    }
+
+    fn status(&self) -> ConnectionShortcutStatus {
+        if let Some(error) = self.issue.lock().unwrap().clone() {
+            return ConnectionShortcutStatus::Unavailable { error };
+        }
+        if self.active.lock().unwrap().is_some() {
+            ConnectionShortcutStatus::Registered {}
+        } else {
+            ConnectionShortcutStatus::Disabled {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn connection_shortcut_save_preserves_active_binding_on_conflict_and_store_failure() {
+    let home = tempfile::tempdir().unwrap();
+    let database = home.path().join("profiles.sqlite3");
+    {
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE subscription_settings (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                revision INTEGER NOT NULL,
+                user_agent TEXT
+            );
+            INSERT INTO subscription_settings VALUES (1, 3, 'Existing/1');",
+            )
+            .unwrap();
+    }
+    let open = |safe_mode| {
+        DesktopService::open(
+            home.path().join("unused-core"),
+            home.path().into(),
+            safe_mode,
+        )
+        .unwrap()
+    };
+    let service = open(false);
+    let shortcut = Arc::new(TestShortcut::default());
+    let controller: Arc<dyn ConnectionShortcut> = shortcut.clone();
+    service.install_connection_shortcut(Arc::downgrade(&controller));
+    let saved = |service: &DesktopService| service.saved_connection_shortcut().unwrap();
+    let change = |expected: &str, value: &str| {
+        serde_json::from_value::<WriteRequest>(json!({
+            "requestId": Uuid::new_v4(),
+            "action": { "kind": "settings", "action": {
+                "kind": "save", "expected": expected, "patch": {
+                    "desktop": { "toggleConnectionShortcut": value }
+                }
+            }}
+        }))
+        .unwrap()
+    };
+    assert_eq!(saved(&service), None);
+    let query =
+        || serde_json::from_value(json!({"kind":"settings","query":{"kind":"get"}})).unwrap();
+    *shortcut.issue.lock().unwrap() = Some(AppError::new(ErrorCode::PermissionDenied));
+    let settings = serde_json::to_value(service.read(query()).await.unwrap()).unwrap();
+    assert_eq!(
+        settings["settings"]["connectionShortcutStatus"]["kind"],
+        "unavailable"
+    );
+    let first = change("3", "Ctrl+Shift+M");
+    let receipt = service.write(first.clone()).await.unwrap();
+    assert_eq!(saved(&service).as_deref(), Some("Ctrl+Shift+M"));
+    let settings = serde_json::to_value(service.read(query()).await.unwrap()).unwrap();
+    assert_eq!(
+        settings["settings"]["connectionShortcutStatus"]["kind"],
+        "registered"
+    );
+
+    let conflict = service
+        .write(change("4", "Ctrl+Shift+L"))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(conflict.code, ErrorCode::PermissionDenied);
+    let stale = service
+        .write(change("3", "Ctrl+Shift+O"))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(stale.code, ErrorCode::VersionConflict);
+    {
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TRIGGER abort_shortcut_test
+             BEFORE UPDATE OF toggle_connection_shortcut ON subscription_settings
+             WHEN NEW.toggle_connection_shortcut = 'Ctrl+Shift+U'
+             BEGIN SELECT RAISE(ABORT, 'test settings write failure'); END;",
+            )
+            .unwrap();
+    }
+    assert!(service.write(change("4", "Ctrl+Shift+U")).await.is_err());
+    assert_eq!(saved(&service).as_deref(), Some("Ctrl+Shift+M"));
+    assert_eq!(
+        shortcut.active.lock().unwrap().as_deref(),
+        Some("Ctrl+Shift+M")
+    );
+    service.shutdown().await.unwrap();
+    drop(service);
+
+    let safe = open(true);
+    assert_eq!(
+        safe.saved_connection_shortcut()
+            .unwrap_err()
+            .field
+            .as_deref(),
+        Some("diagnosticMode")
+    );
+    assert_eq!(
+        safe.write(change("4", ""))
+            .await
+            .err()
+            .unwrap()
+            .field
+            .as_deref(),
+        Some("diagnosticMode")
+    );
+    safe.shutdown().await.unwrap();
+    drop(safe);
+
+    let service = open(false);
+    service.install_connection_shortcut(Arc::downgrade(&controller));
+    assert_eq!(saved(&service).as_deref(), Some("Ctrl+Shift+M"));
+    let disabled = service.write(change("4", "")).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(disabled).unwrap()["reply"]["receipt"]["savedRevision"],
+        "5"
+    );
+    assert_eq!(saved(&service), None);
+    assert_eq!(*shortcut.active.lock().unwrap(), None);
+    assert_eq!(
+        serde_json::to_value(service.write(first).await.unwrap()).unwrap(),
+        serde_json::to_value(receipt).unwrap(),
+    );
+    let settings = serde_json::to_value(service.read(query()).await.unwrap()).unwrap();
+    assert_eq!(
+        settings["settings"]["connectionShortcutStatus"]["kind"],
+        "disabled"
+    );
+    assert_eq!(settings["settings"]["revision"], "5");
+    assert_eq!(
+        settings["settings"]["network"]["subscriptionUserAgent"]["value"],
+        "Existing/1"
+    );
+    service.shutdown().await.unwrap();
 }
 
 #[test]

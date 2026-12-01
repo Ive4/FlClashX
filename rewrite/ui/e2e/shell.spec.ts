@@ -52,6 +52,29 @@ test.describe('after first launch', () => {
     });
   }
 
+  test('replaces and disables the Windows connection shortcut', async ({ page }) => {
+    await page.goto('/settings/connection?fixture=windowsShortcut');
+    const section = page.getByRole('region', { name: '快捷键' });
+    const shortcut = section.getByRole('textbox', { name: '启动或停止连接' });
+    await expect(section.getByRole('alert')).toHaveText('此组合键已被 Windows 或其他应用占用。');
+    await expect(shortcut).toBeEnabled();
+    await shortcut.fill('Ctrl+Shift+F9');
+    await section.getByRole('button', { name: '保存' }).click();
+    await expect(section.getByRole('alert')).toHaveCount(0);
+    await expect(shortcut).toHaveValue('Ctrl+Shift+F9');
+    await expect(section.getByRole('button', { name: '保存' })).toBeDisabled();
+
+    await page.reload();
+    await expect(shortcut).toHaveValue('Ctrl+Shift+F9');
+    await expect(section.getByRole('alert')).toHaveCount(0);
+    await section.getByRole('button', { name: '停用' }).click();
+    await expect(shortcut).toHaveValue('');
+    await expect(section).toContainText('未启用。');
+    await page.reload();
+    await expect(section).toContainText('未启用。');
+    await expect(section.getByRole('alert')).toHaveCount(0);
+  });
+
   test('connection_uses_confirmed_takeover', async ({ page }) => {
     await openHome(page, 'start');
     const toggle = page.getByRole('switch', { name: '连接' });

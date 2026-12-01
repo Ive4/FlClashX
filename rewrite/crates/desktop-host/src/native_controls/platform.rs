@@ -312,6 +312,26 @@ impl NativeShortcuts {
         failures
     }
 
+    #[cfg(windows)]
+    pub fn canonical_accelerator(text: &str) -> Result<String, ShortcutFailureReason> {
+        Ok(PlatformRegistrar::parse(text)?.into_string())
+    }
+
+    #[cfg(windows)]
+    pub fn registered_id(&self, id: u32) -> Option<u32> {
+        self.registry.registered_id(id)
+    }
+
+    #[cfg(windows)]
+    pub fn retain_registered(&mut self, selected: Option<u32>) -> Vec<ShortcutFailure> {
+        self.registry.retain_registered(selected)
+    }
+
+    #[cfg(windows)]
+    pub fn reset(&mut self) {
+        self.registry = Shortcuts::new(PlatformRegistrar::default());
+    }
+
     pub fn shortcut_event(&self, event: NativeShortcutEvent) -> Option<NativeInvocation> {
         event.resolve(&self.registry)
     }
@@ -373,6 +393,10 @@ impl ShortcutRegistrar for PlatformRegistrar {
             .register(HotKey { id, ..*chord })
             .map_err(|error| match error {
                 global_hotkey::Error::AlreadyRegistered(_) => ShortcutFailureReason::Conflict,
+                #[cfg(windows)]
+                global_hotkey::Error::FailedToRegister(reason) => {
+                    ShortcutFailureReason::InvalidAccelerator(reason)
+                }
                 error => ShortcutFailureReason::RegisterFailed(error.to_string()),
             })?;
         Ok(id)

@@ -24,6 +24,14 @@ export function errorMessage(error: unknown) {
   if (error.code === 'validation_failed' && error.field === 'draftConfirmation') {
     return '请打开订阅编辑页，确认并重新保存草稿后再应用';
   }
+  if (error.field === 'toggleConnectionShortcut') {
+    switch (error.code) {
+      case 'validation_failed': return '请输入有效的组合键，例如 Ctrl+Shift+M。';
+      case 'permission_denied': return '此组合键已被 Windows 或其他应用占用。';
+      case 'network_unavailable': return 'Windows 暂时无法注册此快捷键，请重试。';
+      case 'unsupported_config': return '诊断模式下无法使用全局快捷键。';
+    }
+  }
   return errorLabels[error.code];
 }
 

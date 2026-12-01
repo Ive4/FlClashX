@@ -274,6 +274,16 @@ pub struct SettingsState {
     pub application_rules: ApplicationRules,
     pub resources: ResourceSettings,
     pub desktop: DesktopSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_shortcut_status: Option<ConnectionShortcutStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ConnectionShortcutStatus {
+    Disabled {},
+    Registered {},
+    Unavailable { error: AppError },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

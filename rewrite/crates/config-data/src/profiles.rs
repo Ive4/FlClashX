@@ -70,7 +70,8 @@ CREATE VIEW IF NOT EXISTS current_profile_cache AS
 CREATE TABLE IF NOT EXISTS subscription_settings (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     revision INTEGER NOT NULL,
-    user_agent TEXT
+    user_agent TEXT,
+    toggle_connection_shortcut TEXT
 );
 INSERT OR IGNORE INTO subscription_settings (singleton, revision) VALUES (1, 1);
 CREATE TABLE IF NOT EXISTS profile_requests (
@@ -267,6 +268,7 @@ impl ProfileStore {
         db(connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;"))?;
         let tx = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
         db(tx.execute_batch(SCHEMA))?;
+        add_text_column(&tx, "subscription_settings", "toggle_connection_shortcut")?;
         add_text_column(&tx, "profiles", "refresh_owner")?;
         add_text_column(&tx, "profile_requests", "refresh_owner")?;
         add_text_column(&tx, "profiles", "basic_credential")?;

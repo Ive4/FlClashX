@@ -16,7 +16,9 @@ pub use commands::{
     AppCommandService, ViewerReadiness, app_command_handlers, register_app_commands,
     with_editor_pages,
 };
-pub use composition::{DesktopService, HomeAdmission, LockedHome};
+pub use composition::{
+    CompleteConnectionShortcut, ConnectionShortcut, DesktopService, HomeAdmission, LockedHome,
+};
 pub use editor::EditorNavigation;
 pub use profile_io::ProfileDialogs;
 pub use runtime_events::{consume_runtime_events, forward_runtime_events};

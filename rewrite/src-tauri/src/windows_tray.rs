@@ -1,13 +1,32 @@
-use std::{cell::RefCell, error::Error, io, sync::atomic::Ordering};
+use std::{
+    cell::RefCell,
+    error::Error,
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+
+use flclash_contracts::{
+    config::ConnectionShortcutStatus,
+    model::{AppError, ErrorCode},
+};
 
 use flclash_contracts::runtime::{AppEvent, IntentDisposition, RUNTIME_EVENT, RuntimeDelta};
 use flclash_desktop_host::{
-    AttachRequest, AttachedSession, BackgroundHost, DetachDisposition, HostIntent,
+    AttachRequest, AttachedSession, AttachmentCredential, BackgroundHost, DetachDisposition,
+    HostIntent,
     native_controls::{
-        Icon, NativeCommand, NativeInvocation, NativeTray, NativeTrayOptions, TrayLabels,
+        GlobalHotKeyEvent, Icon, NativeCommand, NativeInvocation, NativeShortcuts, NativeTray,
+        NativeTrayOptions, ShortcutAction, ShortcutBinding, ShortcutFailureReason, TrayLabels,
     },
 };
-use flclash_tauri::{ViewerReadiness, with_editor_pages};
+use flclash_tauri::{
+    CompleteConnectionShortcut, ConnectionShortcut, ViewerReadiness, with_editor_pages,
+};
 use tauri::{
     AppHandle, Emitter, EventTarget, Manager, RunEvent, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
@@ -33,6 +52,7 @@ struct Shell {
     background: BackgroundHost,
     readiness: ViewerReadiness,
     tray: Option<NativeTray>,
+    shortcuts: WindowsShortcuts,
     viewer: Viewer,
     fallback_exit: Option<String>,
     activation: Option<tokio::sync::oneshot::Sender<bool>>,
@@ -86,6 +106,18 @@ fn create_tray(app: &AppHandle, background: BackgroundHost) -> Result<NativeTray
 
 pub(super) fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     let background = app.state::<BackgroundHost>().inner().clone();
+    let host = app.state::<RuntimeHost>();
+    let controller = Arc::new(ShortcutController(app.clone()));
+    let mut shortcuts = WindowsShortcuts::new(background.clone(), controller.clone());
+    if host.service.is_safe_mode() {
+        shortcuts.clear();
+    } else if let Err(error) = host.service.saved_connection_shortcut().and_then(|saved| {
+        let prepared = shortcuts.stage(saved.as_deref())?;
+        shortcuts.finish(prepared, true);
+        Ok(())
+    }) {
+        shortcuts.issue = Some(error);
+    }
     let session = attach(&background)?;
     let readiness = ViewerReadiness::default();
     readiness.opening(session.credential);
@@ -103,6 +135,7 @@ pub(super) fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
         background,
         readiness: readiness.clone(),
         tray,
+        shortcuts,
         viewer: Viewer::Open(session),
         fallback_exit: None,
         activation: None,
@@ -118,8 +151,231 @@ pub(super) fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
         return Err(error.into());
     }
     SHELL.with_borrow_mut(|current| *current = Some(shell));
+    let controller: Arc<dyn ConnectionShortcut> = controller;
+    host.service
+        .install_connection_shortcut(Arc::downgrade(&controller));
     readiness.opened(credential);
     Ok(())
+}
+
+struct ShortcutController(AppHandle);
+
+impl ShortcutController {
+    fn on_main<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut WindowsShortcuts, &AppHandle) -> Result<T, AppError>
+        + Send
+        + 'static,
+    ) -> Result<T, AppError> {
+        let (reply, result) = mpsc::sync_channel(1);
+        let pending = Arc::new(AtomicBool::new(true));
+        let queued = pending.clone();
+        let app = self.0.clone();
+        self.0
+            .run_on_main_thread(move || {
+                if queued.swap(false, Ordering::AcqRel) {
+                    SHELL.with_borrow_mut(|shell| {
+                        if let Some(shell) = shell {
+                            let outcome = operation(&mut shell.shortcuts, &app);
+                            let _ = reply.send(outcome);
+                        }
+                    });
+                }
+            })
+            .map_err(|_| shortcut_error(ErrorCode::NetworkUnavailable))?;
+        match result.recv_timeout(Duration::from_secs(2)) {
+            Ok(value) => value,
+            Err(mpsc::RecvTimeoutError::Timeout) if !pending.swap(false, Ordering::AcqRel) => {
+                result
+                    .recv()
+                    .map_err(|_| shortcut_error(ErrorCode::NetworkUnavailable))?
+            }
+            Err(_) => Err(shortcut_error(ErrorCode::NetworkUnavailable)),
+        }
+    }
+}
+
+impl ConnectionShortcut for ShortcutController {
+    fn prepare(
+        &self,
+        viewer: Option<AttachmentCredential>,
+        accelerator: Option<&str>,
+    ) -> Result<CompleteConnectionShortcut, AppError> {
+        let accelerator = accelerator.map(str::to_owned);
+        let prepared = self.on_main(move |shortcuts, app| {
+            let background = app.state::<BackgroundHost>();
+            if exiting(app)
+                || viewer.is_some_and(|credential| !background.authorizes_viewer(credential))
+            {
+                return Err(AppError::new(ErrorCode::StaleSession));
+            }
+            if app.state::<RuntimeHost>().service.is_safe_mode() {
+                return Err(shortcut_error(ErrorCode::UnsupportedConfig));
+            }
+            shortcuts.stage(accelerator.as_deref())
+        })?;
+        let app = self.0.clone();
+        // Post before releasing the settings permit so subsequent reads follow this decision.
+        Ok(Box::new(move |saved| {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                SHELL.with_borrow_mut(|shell| {
+                    if let Some(shell) = shell {
+                        if handle.state::<RuntimeHost>().service.is_safe_mode() {
+                            shell.shortcuts.clear();
+                        } else {
+                            shell.shortcuts.finish(prepared, saved);
+                        }
+                    }
+                });
+            });
+        }))
+    }
+
+    fn status(&self) -> ConnectionShortcutStatus {
+        self.on_main(|shortcuts, _| Ok(shortcuts.status()))
+            .unwrap_or_else(|error| ConnectionShortcutStatus::Unavailable { error })
+    }
+}
+
+struct RegisteredShortcut {
+    binding: ShortcutBinding,
+    native_id: u32,
+}
+
+struct WindowsShortcuts {
+    native: NativeShortcuts,
+    active_id: Arc<AtomicU32>,
+    active: Option<RegisteredShortcut>,
+    next_id: u32,
+    issue: Option<AppError>,
+    _controller: Arc<ShortcutController>,
+}
+
+impl WindowsShortcuts {
+    fn new(background: BackgroundHost, controller: Arc<ShortcutController>) -> Self {
+        let native = NativeShortcuts::new(background);
+        let source = native.event_source();
+        let active_id = Arc::new(AtomicU32::new(0));
+        let registered = active_id.clone();
+        let dispatcher = Arc::downgrade(&controller);
+        GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+            let id = event.id();
+            if id != registered.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(event) = source.capture(event, None)
+                && let Some(dispatcher) = dispatcher.upgrade()
+            {
+                let app = dispatcher.0.clone();
+                let _ = dispatcher.0.run_on_main_thread(move || {
+                    SHELL.with_borrow_mut(|shell| {
+                        if let Some(shell) = shell
+                            && id == shell.shortcuts.active_id.load(Ordering::Acquire)
+                            && let Some(action) = shell.shortcuts.native.shortcut_event(event)
+                        {
+                            shell.invoke(&app, action);
+                        }
+                    });
+                });
+            }
+        }));
+        Self {
+            native,
+            active_id,
+            active: None,
+            next_id: 1,
+            issue: None,
+            _controller: controller,
+        }
+    }
+
+    fn stage(&mut self, accelerator: Option<&str>) -> Result<Option<RegisteredShortcut>, AppError> {
+        let Some(accelerator) = accelerator else {
+            return Ok(None);
+        };
+        let accelerator =
+            NativeShortcuts::canonical_accelerator(accelerator).map_err(shortcut_failure)?;
+        let active = self.active.as_ref();
+        if let Some(active) = active
+            && active.binding.accelerator == accelerator
+        {
+            return Ok(Some(RegisteredShortcut {
+                binding: active.binding.clone(),
+                native_id: active.native_id,
+            }));
+        }
+
+        let id = self.next_id;
+        self.next_id += 1;
+        let binding = ShortcutBinding {
+            id,
+            accelerator,
+            action: ShortcutAction::ToggleConnection,
+        };
+        let mut bindings: Vec<_> = active.iter().map(|active| active.binding.clone()).collect();
+        bindings.push(binding.clone());
+        let failures = self.native.configure(&bindings);
+        let native_id = self.native.registered_id(id).ok_or_else(|| {
+            failures
+                .into_iter()
+                .find(|failure| failure.id == id)
+                .map_or_else(
+                    || shortcut_error(ErrorCode::NetworkUnavailable),
+                    |failure| shortcut_failure(failure.reason),
+                )
+        })?;
+        Ok(Some(RegisteredShortcut { binding, native_id }))
+    }
+
+    fn finish(&mut self, prepared: Option<RegisteredShortcut>, saved: bool) {
+        if saved {
+            self.active = prepared;
+            self.issue = None;
+        }
+        let active = self.active.as_ref();
+        let failures = self
+            .native
+            .retain_registered(active.map(|active| active.binding.id));
+        if !failures.is_empty() {
+            eprintln!("Cannot release a previous connection shortcut; will retry");
+        }
+        let id = active.map_or(0, |active| active.native_id);
+        self.active_id.store(id, Ordering::Release);
+    }
+
+    fn status(&self) -> ConnectionShortcutStatus {
+        match &self.issue {
+            Some(error) => ConnectionShortcutStatus::Unavailable {
+                error: error.clone(),
+            },
+            None if self.active.is_some() => ConnectionShortcutStatus::Registered {},
+            None => ConnectionShortcutStatus::Disabled {},
+        }
+    }
+
+    fn clear(&mut self) {
+        self.active_id.store(0, Ordering::Release);
+        self.issue = Some(shortcut_error(ErrorCode::UnsupportedConfig));
+        self.active = None;
+        self.native.reset();
+    }
+}
+
+fn shortcut_error(code: ErrorCode) -> AppError {
+    AppError {
+        retryable: code == ErrorCode::NetworkUnavailable,
+        field: Some("toggleConnectionShortcut".into()),
+        ..AppError::new(code)
+    }
+}
+
+fn shortcut_failure(reason: ShortcutFailureReason) -> AppError {
+    shortcut_error(match reason {
+        ShortcutFailureReason::InvalidAccelerator(_) => ErrorCode::ValidationFailed,
+        ShortcutFailureReason::Conflict => ErrorCode::PermissionDenied,
+        _ => ErrorCode::NetworkUnavailable,
+    })
 }
 
 impl Shell {
@@ -151,7 +407,7 @@ impl Shell {
             NativeCommand::Host(_) => {
                 tauri::async_runtime::spawn(async move {
                     if let Err(error) = background.native_action(&action).await {
-                        eprintln!("Tray command failed: {:?}", error.code);
+                        eprintln!("Desktop command failed: {:?}", error.code);
                     }
                 });
             }
@@ -359,6 +615,9 @@ pub(super) async fn publish(
                     return;
                 };
                 if lagged || matches!(event.delta, RuntimeDelta::Phase { .. }) {
+                    if handle.state::<RuntimeHost>().service.is_safe_mode() {
+                        shell.shortcuts.clear();
+                    }
                     shell.refresh();
                 }
                 if let Viewer::Open(session) = &shell.viewer

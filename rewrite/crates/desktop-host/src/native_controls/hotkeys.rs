@@ -91,7 +91,11 @@ impl<R: ShortcutRegistrar> Shortcuts<R> {
                 });
             }
         }
-        failures.extend(self.remove_unwanted(&requested));
+        failures.extend(self.remove_unwanted(|id, binding| {
+            requested
+                .get(&id)
+                .is_some_and(|(chord, action)| chord == &binding.chord && action == &binding.action)
+        }));
 
         for (id, (chord, action)) in requested {
             if self.bindings.contains_key(&id) {
@@ -122,21 +126,30 @@ impl<R: ShortcutRegistrar> Shortcuts<R> {
         failures
     }
 
+    #[cfg(all(feature = "native-controls", windows))]
+    pub(super) fn registered_id(&self, id: u32) -> Option<u32> {
+        self.bindings
+            .get(&id)
+            .filter(|binding| binding.route.is_some())
+            .map(|binding| binding.native_id)
+    }
+
+    #[cfg(any(test, all(feature = "native-controls", windows)))]
+    pub(super) fn retain_registered(&mut self, selected: Option<u32>) -> Vec<ShortcutFailure> {
+        self.remove_unwanted(|id, _| Some(id) == selected)
+    }
+
     pub(super) fn clear(&mut self) -> Vec<ShortcutFailure> {
-        self.remove_unwanted(&BTreeMap::new())
+        self.remove_unwanted(|_, _| false)
     }
 
     fn remove_unwanted(
         &mut self,
-        requested: &BTreeMap<u32, (R::Chord, ShortcutAction)>,
+        keep: impl Fn(u32, &Registered<R::Chord>) -> bool,
     ) -> Vec<ShortcutFailure> {
         let mut failures = Vec::new();
         self.bindings.retain(|&id, binding| {
-            if binding.route.is_some()
-                && requested.get(&id).is_some_and(|(chord, action)| {
-                    chord == &binding.chord && action == &binding.action
-                })
-            {
+            if binding.route.is_some() && keep(id, binding) {
                 return true;
             }
             binding.route = None;

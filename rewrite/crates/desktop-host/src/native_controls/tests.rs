@@ -210,6 +210,43 @@ fn shortcut_failure_leaves_unchanged_bindings_registered_and_remaps_retire_old_c
 }
 
 #[test]
+fn retiring_a_previous_shortcut_keeps_the_candidate_registered() {
+    let context = context();
+    let mut shortcuts = Shortcuts::new(FakeRegistrar::default());
+    let bindings = [
+        binding(10, "Ctrl+A", ShortcutAction::ToggleConnection),
+        binding(20, "Ctrl+B", ShortcutAction::ToggleConnection),
+    ];
+    assert!(shortcuts.configure(&context, &bindings).is_empty());
+    let old = shortcuts.capture(1, &context).unwrap();
+    let new = shortcuts.capture(2, &context).unwrap();
+    shortcuts.registrar.failed_unregister = Some(1);
+    let failures = shortcuts.retain_registered(Some(20));
+    assert_eq!(failures.len(), 1);
+    assert!(matches!(
+        failures[0].reason,
+        ShortcutFailureReason::UnregisterFailed(_)
+    ));
+    assert!(!old.matches(&context));
+    assert!(shortcuts.capture(1, &context).is_none());
+    assert!(new.matches(&context));
+
+    shortcuts.registrar.failed_unregister = None;
+    assert!(shortcuts.retain_registered(Some(20)).is_empty());
+    assert_eq!(
+        shortcuts
+            .registrar
+            .active
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(shortcuts.registrar.calls, 2);
+    assert!(new.matches(&context));
+}
+
+#[test]
 fn shortcut_uses_the_window_at_press_time_and_releases_owned_bindings_in_safe_mode() {
     let mut context = context();
     let mut shortcuts = Shortcuts::new(FakeRegistrar::default());
