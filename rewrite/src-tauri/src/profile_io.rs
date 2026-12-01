@@ -25,6 +25,8 @@ use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::subscription_proxy::SubscriptionProxy;
+
 pub trait ProfileDialogs: Send + Sync {
     fn select_profile_file(&self) -> Option<PathBuf>;
     fn select_script_file(&self, _save: bool) -> Option<PathBuf> {
@@ -112,6 +114,7 @@ fn pick_age_identity(title: impl Into<String>) -> Result<Zeroizing<String>, Sour
 #[derive(Default)]
 pub(crate) struct NativeProfileIo {
     settings: OnceLock<Weak<flclash_config_data::ProfileStore>>,
+    subscription_proxy: OnceLock<Weak<SubscriptionProxy>>,
     grants: Mutex<VecDeque<Grant>>,
 }
 
@@ -181,6 +184,10 @@ impl NativeProfileIo {
         self.settings
             .set(Arc::downgrade(store))
             .expect("profile store attached once");
+    }
+
+    pub(crate) fn attach_subscription_proxy(&self, proxy: &Arc<SubscriptionProxy>) {
+        assert!(self.subscription_proxy.set(Arc::downgrade(proxy)).is_ok());
     }
 
     pub fn grant(&self, path: PathBuf) -> Result<FileGrant, SourceAccessError> {
@@ -455,10 +462,18 @@ impl ProfileIo for NativeProfileIo {
         {
             return Err(SourceAccessError::Invalid);
         }
+        let proxy = self
+            .subscription_proxy
+            .get()
+            .map(|proxy| proxy.upgrade().ok_or(SourceAccessError::Unavailable))
+            .transpose()?;
         tauri::async_runtime::block_on(async {
-            tokio::time::timeout(request.timeout, download_direct(request))
-                .await
-                .map_err(|_| SourceAccessError::Unavailable)?
+            tokio::time::timeout(
+                request.timeout,
+                download_subscription(request, proxy.as_deref()),
+            )
+            .await
+            .map_err(|_| SourceAccessError::Unavailable)?
         })
     }
 
@@ -538,17 +553,26 @@ impl ProfileIo for NativeProfileIo {
     }
 }
 
-async fn download_direct(request: DownloadRequest<'_>) -> Result<Download, SourceAccessError> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .danger_accept_invalid_certs(!request.settings.check_certificate)
-        .user_agent(&request.settings.user_agent)
-        .build()
-        .map_err(|_| SourceAccessError::Unavailable)?;
+async fn download_subscription(
+    request: DownloadRequest<'_>,
+    proxy: Option<&SubscriptionProxy>,
+) -> Result<Download, SourceAccessError> {
     let mut url = request.url.clone();
     let mut authorization = request.authorization;
     for _ in 0..=10 {
+        let relay = match proxy {
+            Some(proxy) => proxy.relay(&url).await?,
+            None => None,
+        };
+        let mut client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .danger_accept_invalid_certs(!request.settings.check_certificate)
+            .user_agent(&request.settings.user_agent);
+        if let Some(relay) = &relay {
+            client = client.proxy(relay.proxy());
+        }
+        let client = client.build().map_err(|_| SourceAccessError::Unavailable)?;
         let mut get = client.get(url.clone());
         if let Some(value) = authorization {
             get = get.header(AUTHORIZATION, value);

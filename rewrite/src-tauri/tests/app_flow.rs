@@ -12,6 +12,8 @@ mod legacy_archive;
 mod live_apply;
 #[path = "app_flow/script.rs"]
 mod script;
+#[path = "app_flow/subscription_proxy.rs"]
+mod subscription_proxy;
 #[path = "app_flow/subscription_scheduler.rs"]
 mod subscription_scheduler;
 #[path = "app_flow/subscription_tls.rs"]

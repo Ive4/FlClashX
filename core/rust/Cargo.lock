@@ -1173,6 +1173,7 @@ dependencies = [
  "h2",
  "hex",
  "hickory-proto",
+ "hmac 0.12.1",
  "http-body-util",
  "hyper",
  "hyper-util",

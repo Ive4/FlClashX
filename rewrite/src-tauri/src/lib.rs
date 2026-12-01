@@ -8,6 +8,7 @@ mod legacy_restore;
 mod profile_io;
 mod runtime_events;
 mod sidecar;
+mod subscription_proxy;
 mod subscription_scheduler;
 #[cfg(windows)]
 #[allow(unsafe_code)]

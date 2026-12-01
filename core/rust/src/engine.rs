@@ -9,6 +9,7 @@ use axum::{
 };
 use base64::Engine as _;
 use dashmap::DashMap;
+use hmac::{Hmac, Mac};
 use meow_api::{
     log_stream::LogMessage,
     routes::{AppState, DnsServerHandle},
@@ -23,29 +24,107 @@ use parking_lot::RwLock;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
 };
 use subtle::ConstantTimeEq;
 use tokio::{
-    net::TcpListener,
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
     sync::{Mutex, broadcast},
     task::JoinHandle,
 };
 use tower::ServiceExt;
+use zeroize::Zeroizing;
+
+const SUBSCRIPTION_PROXY_HELLO: &[u8] = b"\0FCLASH-SUB\x01";
 
 pub struct Engine {
     pub state: Arc<AppState>,
     pub router: Router,
     home: PathBuf,
     tasks: Mutex<Tasks>,
+    ephemeral_rewrite: bool,
     interface_binding: RwLock<Option<meow_common::OutboundIfaceGuard>>,
     socket_policy: RwLock<Option<crate::socket_policy::PolicyGuard>>,
     dns_http3: RwLock<Option<crate::dns_http3::PolicyGuard>>,
 }
 
 #[derive(Default)]
-struct Tasks(Vec<JoinHandle<()>>, ListenerTasks);
+struct Tasks(
+    Vec<JoinHandle<()>>,
+    ListenerTasks,
+    Option<Arc<BoundSubscriptionProxy>>,
+);
+
+struct BoundSubscriptionProxy {
+    address: SocketAddr,
+    mixed: bool,
+    key: Zeroizing<[u8; 32]>,
+    authentication: Option<ProxyCredentials>,
+}
+
+struct ProxyCredentials {
+    user: String,
+    password: Zeroizing<String>,
+}
+
+impl BoundSubscriptionProxy {
+    fn bound(
+        address: SocketAddr,
+        mixed: bool,
+        auth: &meow_common::AuthConfig,
+        raw: &meow_config::raw::RawConfig,
+    ) -> Option<Arc<Self>> {
+        if !(address.ip() == Ipv4Addr::LOCALHOST || address.ip() == Ipv6Addr::LOCALHOST) {
+            return None;
+        }
+        let authentication = if auth.credentials.is_empty() || auth.should_skip(&address.ip()) {
+            None
+        } else {
+            let (user, password) = raw
+                .authentication
+                .as_deref()?
+                .iter()
+                .filter_map(|entry| entry.split_once(':'))
+                .find(|(user, password)| auth.credentials.verify(user, password))?;
+            Some(ProxyCredentials {
+                user: user.to_owned(),
+                password: Zeroizing::new(password.to_owned()),
+            })
+        };
+        Some(Arc::new(Self {
+            address,
+            mixed,
+            key: Zeroizing::new(rand::random()),
+            authentication,
+        }))
+    }
+
+    async fn prove(&self, stream: &mut TcpStream) -> bool {
+        tokio::time::timeout(meow_listener::DEFAULT_HANDSHAKE_TIMEOUT, async {
+            let mut hello = [0; SUBSCRIPTION_PROXY_HELLO.len()];
+            let mut nonce = [0; 16];
+            if stream.read_exact(&mut hello).await.is_err() || hello != SUBSCRIPTION_PROXY_HELLO {
+                return false;
+            }
+            if stream.read_exact(&mut nonce).await.is_err() {
+                return false;
+            }
+            let mut proof = Hmac::<sha2::Sha256>::new_from_slice(self.key.as_ref())
+                .expect("HMAC accepts any key length");
+            proof.update(SUBSCRIPTION_PROXY_HELLO);
+            proof.update(&nonce);
+            stream
+                .write_all(&proof.finalize().into_bytes())
+                .await
+                .is_ok()
+        })
+        .await
+        .unwrap_or(false)
+    }
+}
 
 impl Tasks {
     async fn stop(mut self) {
@@ -170,6 +249,7 @@ impl Engine {
             state,
             home: home.to_owned(),
             tasks: Mutex::new(Tasks::default()),
+            ephemeral_rewrite,
             interface_binding: RwLock::new(interface_binding),
             socket_policy: RwLock::new(Some(socket_policy)),
             dns_http3: RwLock::new(Some(dns_http3)),
@@ -275,8 +355,9 @@ impl Engine {
                     listener,
                     Arc::clone(&sniffer),
                     Arc::clone(&auth),
-                    raw.routing_mark,
-                    staged.1.clone(),
+                    &raw,
+                    &mut staged,
+                    self.ephemeral_rewrite && document.get(crate::core::REWRITE_REVISION).is_some(),
                 )
                 .await
                 {
@@ -370,15 +451,29 @@ impl Engine {
         Ok(())
     }
 
+    pub(crate) async fn subscription_proxy(&self) -> Value {
+        self.tasks.lock().await.2.as_ref().map_or(
+            Value::Null,
+            |proxy| {
+                let authentication = proxy.authentication.as_ref().map(|entry| {
+                    json!({"user": entry.user, "password": entry.password.as_str()})
+                });
+                json!({"address": proxy.address, "key": proxy.key.as_ref(), "authentication": authentication})
+            },
+        )
+    }
+
     async fn bind_listener(
         tunnel: &Tunnel,
         listener: NamedListener,
         sniffer: Arc<SnifferRuntime>,
         auth: Arc<meow_common::AuthConfig>,
-        mark: Option<u32>,
-        scope: ListenerTasks,
+        raw: &meow_config::raw::RawConfig,
+        staged: &mut Tasks,
+        revisioned: bool,
     ) -> Result<JoinHandle<()>> {
-        let address = std::net::SocketAddr::new(listener.listen.parse()?, listener.port);
+        let address = SocketAddr::new(listener.listen.parse()?, listener.port);
+        let scope = staged.1.clone();
         if let ListenerSpec::TProxy {
             sni,
             firewall,
@@ -390,7 +485,7 @@ impl Engine {
                 tunnel.clone(),
                 address,
                 sni,
-                mark,
+                raw.routing_mark,
                 listener.name,
             )
             .with_sniffer(sniffer)
@@ -438,6 +533,22 @@ impl Engine {
                 }))
             }
             ListenerSpec::Mixed | ListenerSpec::Http | ListenerSpec::Socks5 => {
+                let address = socket.local_addr()?;
+                let mixed = matches!(listener.spec, ListenerSpec::Mixed);
+                let subscription =
+                    if revisioned && (mixed || matches!(listener.spec, ListenerSpec::Http)) {
+                        BoundSubscriptionProxy::bound(address, mixed, &auth, raw)
+                    } else {
+                        None
+                    };
+                if let Some(proxy) = subscription.as_ref().filter(|proxy| {
+                    staged
+                        .2
+                        .as_ref()
+                        .is_none_or(|current| proxy.mixed && !current.mixed)
+                }) {
+                    staged.2 = Some(proxy.clone());
+                }
                 let clients = scope.clone();
                 Ok(scope.spawn(async move {
                     let slots = Arc::new(tokio::sync::Semaphore::new(
@@ -471,9 +582,11 @@ impl Engine {
                         let sniffer = Arc::clone(&sniffer);
                         let auth = Arc::clone(&auth);
                         let listener = listener.clone();
+                        let subscription = subscription.clone();
                         clients.spawn(async move {
                             let _permit = permit;
-                            let socks = if matches!(listener.spec, ListenerSpec::Mixed) {
+                            let mut stream = stream;
+                            let socks = if mixed || subscription.is_some() {
                                 let mut peek = [0; 1];
                                 match tokio::time::timeout(
                                     meow_listener::DEFAULT_HANDSHAKE_TIMEOUT,
@@ -481,7 +594,21 @@ impl Engine {
                                 )
                                 .await
                                 {
-                                    Ok(Ok(size)) if size > 0 => peek[0] == 5,
+                                    Ok(Ok(1))
+                                        if peek[0] == SUBSCRIPTION_PROXY_HELLO[0]
+                                            && subscription.is_some() =>
+                                    {
+                                        if !source.ip().is_loopback()
+                                            || !subscription
+                                                .expect("eligible listener")
+                                                .prove(&mut stream)
+                                                .await
+                                        {
+                                            return;
+                                        }
+                                        false
+                                    }
+                                    Ok(Ok(1)) => mixed && peek[0] == 5,
                                     _ => return,
                                 }
                             } else {

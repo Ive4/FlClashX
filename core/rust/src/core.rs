@@ -1274,6 +1274,17 @@ impl Core {
                 Ok(json!(""))
             }
             "getConfigSnapshot" => Ok(self.rewrite_snapshot().await),
+            "getSubscriptionProxy" if self.mode == RunMode::Ephemeral => {
+                let revision = rewrite_revision(&a["revision"])?;
+                let state = self.state.lock().await;
+                if !state.listening || state.document[REWRITE_REVISION] != revision {
+                    return Err(MethodError::new(
+                        "version_conflict",
+                        "Listener revision changed",
+                    ));
+                }
+                Ok(self.active()?.subscription_proxy().await)
+            }
             "startListener" | "stopListener" => {
                 let mut state = self.state.lock().await;
                 if !state.initialized {

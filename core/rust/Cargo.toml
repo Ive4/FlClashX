@@ -50,6 +50,7 @@ regex = "1"
 fancy-regex = "0.16"
 time = { version = "0.3", features = ["formatting"] }
 sha2 = "0.10"
+hmac = "0.12"
 hex = "0.4"
 rand = "0.8"
 aes-gcm = "0.10"

@@ -44,6 +44,7 @@ use crate::{
     legacy_restore::LegacyRestores,
     profile_io::{NativeProfileIo, ProfileDialogs, SystemProfileDialogs},
     sidecar::{LeaseRpc, Sidecar, require_authored_sources},
+    subscription_proxy::SubscriptionProxy,
     subscription_scheduler::SubscriptionScheduler,
 };
 
@@ -78,6 +79,7 @@ struct Service {
     profiles: Option<Arc<ProfileStore>>,
     scheduler: Option<SubscriptionScheduler>,
     profile_io: Arc<NativeProfileIo>,
+    _subscription_proxy: Option<Arc<SubscriptionProxy>>,
     dialogs: Arc<dyn ProfileDialogs>,
     profile_writes: Arc<tokio::sync::Mutex<()>>,
     connection_shortcut: OnceLock<Weak<dyn ConnectionShortcut>>,
@@ -260,6 +262,14 @@ impl DesktopService {
         if let Some((saved, applied)) = profile_state {
             host.restore_profile_state(saved, applied);
         }
+        let subscription_proxy = profiles.as_ref().map(|_| {
+            let proxy = Arc::new(SubscriptionProxy {
+                host: host.clone(),
+                core: core.clone(),
+            });
+            profile_io.attach_subscription_proxy(&proxy);
+            proxy
+        });
         let diagnostics = Diagnostics::default();
         diagnostics.record(Diagnostic::HostOpened { safe_mode });
         let subscription = host.subscribe();
@@ -279,6 +289,7 @@ impl DesktopService {
             profiles,
             scheduler,
             profile_io,
+            _subscription_proxy: subscription_proxy,
             dialogs,
             profile_writes: Arc::default(),
             connection_shortcut: OnceLock::new(),
