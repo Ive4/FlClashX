@@ -17,6 +17,7 @@ import { App } from '../src/shell/App';
 import '../src/shell/theme.css';
 
 const fixtureName = new URLSearchParams(window.location.search).get('fixture');
+const legacyAppearance = fixtureName === 'legacyAppearance';
 const receiptFirst = fixtureName === 'receiptFirst' || fixtureName === 'startOverlapsStop'
   || fixtureName === 'failedWithTakeover' || fixtureName === 'queuedStartAtStopReceipt'
   || fixtureName === 'stopAfterSuspend';
@@ -83,6 +84,7 @@ function initialSnapshot(): AppSnapshot {
     case 'uiErrors':
     case 'windowsShortcut':
     case 'stopAfterSuspend':
+    case 'legacyAppearance':
     case 'connected': return {
       ...connected,
       state: {
@@ -213,7 +215,7 @@ function matchingBracket(text: string, offset: number): number | null {
 }
 
 let settings: SettingsState = {
-  appearance: { theme: 'system' },
+  appearance: legacyAppearance ? {} : { theme: 'system' },
   applicationRules: { defaultRoute: { kind: 'profile' }, rules: [] },
   desktop: { runInBackground: true },
   network: {
@@ -750,27 +752,36 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       const profileIssue = { ...contractError('permission_denied'), field: 'ageCredential', profile_id: tokyo.group.sourceId };
       const presetIssue = { ...contractError('unsupported_config'), field: 'legacyUserAgentPresetsInvalid' };
       const tlsConsent = { ...contractError('permission_denied'), field: 'legacyCertificateConsent' };
+      const themeIssue = (field: string) => ({ ...contractError('unsupported_config'), field });
       if (action.action.kind === 'preview' && action.action.source.kind === 'localFile') {
         const { scope, policy } = action.action;
+        const settingsIssues = legacyAppearance
+          ? [themeIssue(settings.appearance.theme ? 'legacyThemeExisting' : 'legacyThemeAvailable')]
+          : [presetIssue, tlsConsent];
         return { kind: 'backup', reply: { kind: 'preview', preview: {
           previewId, scope, policy, compatibleProfileIds: scope.profiles ? ids : [],
           availableRuleSyncModes: ['localOnly'], retainedDestinationRules: 0,
-          issues: [...(scope.profiles ? [profileIssue] : []), ...(scope.settings ? [presetIssue, tlsConsent] : [])],
+          issues: [...(scope.profiles ? [profileIssue] : []), ...(scope.settings ? settingsIssues : [])],
         } } };
       }
       if (action.action.kind === 'restore' && action.action.request.previewId === previewId) {
         const { scope } = action.action.request;
+        const restoreTheme = legacyAppearance && !settings.appearance.theme;
+        const settingsIssues = legacyAppearance
+          ? [themeIssue(restoreTheme ? 'legacyThemeRestored' : 'legacyThemeExisting')]
+          : [presetIssue, { ...presetIssue, field: action.action.request.allowUnverifiedSubscriptionTls ? 'legacyCertificateDisabled' : 'legacyCertificateUnchanged' }];
         if (scope.settings) {
           settings = {
             ...settings,
             revision: nextRevision(),
+            ...(restoreTheme ? { appearance: { theme: 'dark' } } : {}),
             network: { ...settings.network, subscriptionUserAgentPresets: ['LegacyPreset/2.0'],
               ...(action.action.request.allowUnverifiedSubscriptionTls ? { subscriptionCheckCertificate: false } : {}) },
           };
         }
         return { kind: 'backup', reply: { kind: 'restore', receipt: {
           previewId, savedRevision: initialRevision(), restoredProfileIds: scope.profiles ? ids : [],
-          issues: [...(scope.profiles ? [profileIssue] : []), ...(scope.settings ? [presetIssue, { ...presetIssue, field: action.action.request.allowUnverifiedSubscriptionTls ? 'legacyCertificateDisabled' : 'legacyCertificateUnchanged' }] : [])],
+          issues: [...(scope.profiles ? [profileIssue] : []), ...(scope.settings ? settingsIssues : [])],
         } } };
       }
       throw contractError('unsupported_config');
@@ -782,7 +793,7 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
         scriptGrants.set(grant, action.action.saveFor ?? null);
         return { kind: 'native', reply: { kind: 'file', grant } };
       }
-      if (action.action.kind === 'selectFile' && (fixtureName === 'filePending' || fixtureName === 'connected')) {
+      if (action.action.kind === 'selectFile' && (legacyAppearance || fixtureName === 'filePending' || fixtureName === 'connected')) {
         const grant = '3a13cc57-91c5-4fc3-b56c-74ebb6c7910b';
         if (!isFileGrant(grant)) throw new Error('Invalid file grant fixture');
         document.documentElement.dataset.filePicker = 'open';

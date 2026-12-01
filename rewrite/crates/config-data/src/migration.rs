@@ -9,11 +9,11 @@ use crate::{
     },
     requests::RequestBatch,
     sources::{MAX_PROFILE_BYTES, ProfileCounts, ValidatedSource, bounded_read, invalid, is_age},
-    subscription_settings::{restore_legacy_subscription_settings, valid_user_agent},
+    subscription_settings::{restore_legacy_settings, theme_from_name, valid_user_agent},
 };
 use flclash_contracts::{
     backup::{RestoreReceipt, RestoreRequest},
-    config::ConfigFormat,
+    config::{ConfigFormat, Theme},
     model::{AppError, ErrorCode, ProfileId, ProfileRevision, RequestId},
 };
 use rusqlite::{Connection, Transaction, limits::Limit, params};
@@ -54,6 +54,8 @@ struct ArchivePreferences {
     invalid_presets: bool,
     check_certificate: Option<bool>,
     invalid_certificate: bool,
+    theme: Option<Theme>,
+    invalid_theme: bool,
 }
 
 impl ArchivePreferences {
@@ -90,9 +92,14 @@ impl ArchivePreferences {
             }
         }
         let certificate = config.app_setting_props.get("checkCertificate");
+        let mode = config.theme_props.get("themeMode");
+        let theme = mode.and_then(Value::as_str).and_then(theme_from_name);
         Self {
             check_certificate: certificate.and_then(Value::as_bool),
             invalid_certificate: certificate.is_some_and(|value| !value.is_boolean()),
+            theme,
+            invalid_theme: (mode.is_some_and(|mode| !mode.is_null()) && theme.is_none())
+                || (!config.theme_props.is_null() && !config.theme_props.is_object()),
             omissions,
             user_agent,
             invalid_user_agent,
@@ -110,6 +117,8 @@ struct BackupConfig {
     patch_clash_config: serde_json::Value,
     #[serde(default)]
     app_setting_props: serde_json::Value,
+    #[serde(default)]
+    theme_props: serde_json::Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -447,6 +456,15 @@ impl LegacyAgeMigration {
             .is_some_and(|a| a.check_certificate == Some(false))
     }
 
+    pub fn archive_theme_preview(&self, current_theme: Option<Theme>) -> Option<AppError> {
+        self.archive.as_ref()?.theme?;
+        Some(unsupported_legacy(if current_theme.is_some() {
+            "legacyThemeExisting"
+        } else {
+            "legacyThemeAvailable"
+        }))
+    }
+
     pub fn archive_issues(&self, restore_settings: bool) -> Vec<AppError> {
         let Some(archive) = &self.archive else {
             return Vec::new();
@@ -473,6 +491,10 @@ impl LegacyAgeMigration {
             (
                 "legacyUserAgentPresetsInvalid",
                 restore_settings && archive.invalid_presets,
+            ),
+            (
+                "legacyThemeInvalid",
+                restore_settings && archive.invalid_theme,
             ),
         ]
         .into_iter()
@@ -621,18 +643,22 @@ impl ProfileStore {
             |tx, receipt| {
                 let mut issues = legacy.archive_issues(request.scope.settings);
                 if let Some((expected, archive)) = settings {
-                    let restored = restore_legacy_subscription_settings(
+                    let restored = restore_legacy_settings(
                         tx,
                         expected,
                         archive.user_agent.as_deref(),
                         &archive.presets,
                         archive.check_certificate,
                         request.allow_unverified_subscription_tls,
+                        archive.theme,
                     )?;
                     if restored.kept_user_agent {
                         issues.push(unsupported_legacy("legacyUserAgentExisting"));
                     }
                     if let Some(field) = restored.certificate_notice {
+                        issues.push(unsupported_legacy(field));
+                    }
+                    if let Some(field) = restored.theme_notice {
                         issues.push(unsupported_legacy(field));
                     }
                 }

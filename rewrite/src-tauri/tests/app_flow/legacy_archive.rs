@@ -406,6 +406,93 @@ fn selecting_settings_alone_requires_an_archive() {
 }
 
 #[test]
+fn legacy_archive_restores_appearance_without_overwriting_explicit_theme() {
+    let home = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let archive = source.path().join("appearance.zip");
+    let backup = |theme| {
+        let config = serde_json::to_vec(&json!({
+            "version":1, "themeProps":{"themeMode":theme}
+        }))
+        .unwrap();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        zip.start_file("config.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&config).unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        std::fs::write(&archive, &bytes).unwrap();
+        bytes
+    };
+    let dialogs = Arc::new(TestDialogs {
+        path: archive.clone(),
+        selections: Default::default(),
+    });
+    let (_app, window, service) = profile_window(home.path(), dialogs.clone());
+    let prepare = |id| {
+        let grant = write(&window, id, "native", json!({"kind":"selectFile"})).unwrap();
+        let mut action = preview_action(&grant["reply"]["grant"]);
+        action["scope"] = json!({"profiles":false,"settings":true,"applicationRules":false});
+        write(&window, id + 1, "backup", action).unwrap()["reply"]["preview"].clone()
+    };
+    let settings = || read(&window, "settings", json!({"kind":"get"})).unwrap()["settings"].clone();
+    let has_issue = |result: &Value, field: &str| {
+        result["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["field"] == field)
+    };
+    assert!(settings()["appearance"]["theme"].is_null());
+    backup("sepia");
+    let invalid = prepare(4750);
+    assert!(has_issue(&invalid, "legacyThemeInvalid"));
+    write(&window, 4752, "backup", restore_action(&invalid)).unwrap();
+    assert!(settings()["appearance"]["theme"].is_null());
+
+    let dark = backup("dark");
+    let preview = prepare(4753);
+    assert!(has_issue(&preview, "legacyThemeAvailable"));
+    assert!(settings()["appearance"]["theme"].is_null());
+    let payload = restore_action(&preview);
+    let restored = write(&window, 4755, "backup", payload.clone()).unwrap();
+    assert!(has_issue(
+        &restored["reply"]["receipt"],
+        "legacyThemeRestored"
+    ));
+    assert_eq!(write(&window, 4755, "backup", payload).unwrap(), restored);
+    assert_eq!(settings()["appearance"]["theme"], "dark");
+    assert_eq!(std::fs::read(&archive).unwrap(), dark);
+
+    backup("light");
+    let stale = prepare(4756);
+    write(&window, 4758, "settings", json!({
+        "kind":"save","expected":settings()["revision"],"patch":{"appearance":{"theme":"system"}}
+    }))
+    .unwrap();
+    assert_eq!(
+        write(&window, 4759, "backup", restore_action(&stale)).unwrap_err()["field"],
+        "previewId"
+    );
+    let before = settings();
+    let preview = prepare(4760);
+    assert!(has_issue(&preview, "legacyThemeExisting"));
+    let kept = write(&window, 4762, "backup", restore_action(&preview)).unwrap();
+    assert!(has_issue(&kept["reply"]["receipt"], "legacyThemeExisting"));
+    assert_eq!(settings(), before);
+    assert_eq!(settings()["appearance"]["theme"], "system");
+    block_on(service.shutdown()).unwrap();
+    drop(window);
+    drop(_app);
+    drop(service);
+    let (_app, reopened, service) = profile_window(home.path(), dialogs);
+    assert_eq!(
+        read(&reopened, "settings", json!({"kind":"get"})).unwrap()["settings"]["appearance"]["theme"],
+        "system"
+    );
+    block_on(service.shutdown()).unwrap();
+}
+
+#[test]
 fn settings_only_archive_restores_the_legacy_single_preset_without_selecting_it() {
     let home = tempfile::tempdir().unwrap();
     rusqlite::Connection::open(home.path().join("profiles.sqlite3"))

@@ -72,9 +72,12 @@ impl LegacyRestores {
         };
         self.0.lock().unwrap().take();
         let migration = io.stage_legacy(&grant, profile_codec(), scope.profiles)?;
+        let mut issues = migration.archive_issues(scope.settings);
         let settings_revision = if scope.settings {
             migration.validate_archive_settings()?;
-            Some(store.settings()?.revision)
+            let settings = store.settings()?;
+            issues.extend(migration.archive_theme_preview(settings.appearance.theme));
+            Some(settings.revision)
         } else {
             None
         };
@@ -88,7 +91,6 @@ impl LegacyRestores {
             .transpose()?;
         let preview_id = RestorePreviewId(Uuid::new_v4());
         let mut compatible_profile_ids = Vec::new();
-        let mut issues = migration.archive_issues(scope.settings);
         if scope.settings && migration.archive_disables_subscription_tls_check() {
             issues.push(AppError {
                 field: Some("legacyCertificateConsent".into()),

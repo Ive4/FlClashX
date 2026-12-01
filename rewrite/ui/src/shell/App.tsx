@@ -28,6 +28,7 @@ function RecordRoute(props: { client: AppClient; session: SessionId | null; enab
 function MainRoutes({ client, invalidEvents }: AppProps) {
   const { feed, retry, getLiveSnapshot } = useRuntimeFeed(client, invalidEvents);
   const [appearanceRevision, setAppearanceRevision] = useState(0);
+  const onThemeSaved = useCallback(() => setAppearanceRevision((value) => value + 1), []);
   const [tunChange, setTunChange] = useState<{ session: SessionId; receipt: ApplyReceipt }>();
   const connection = useConnection(client, {
     snapshot: feed.kind === 'live' ? feed.snapshot : null,
@@ -81,9 +82,11 @@ function MainRoutes({ client, invalidEvents }: AppProps) {
           supported={!!(capabilities?.desktopAppRoutes || capabilities?.androidPackageLists || capabilities?.managedPerAppVpn)}
         />} />
         <Route path="/settings/appearance" element={<AppearanceSettings
-          key={session} {...view} onThemeSaved={() => setAppearanceRevision((value) => value + 1)}
+          key={session} {...view} onThemeSaved={onThemeSaved}
         />} />
-        <Route path="/settings/legacy-restore" element={<LegacyRestorePage key={enabled ? session : null} client={client} enabled={enabled} />} />
+        <Route path="/settings/legacy-restore" element={<LegacyRestorePage
+          key={enabled ? session : null} client={client} enabled={enabled} onThemeSaved={onThemeSaved}
+        />} />
         <Route path="/settings/update" element={<UpdatePage key={session} client={client} enabled={enabled} />} />
         <Route path="/settings/about" element={<Disclaimer client={client} />} />
         <Route path="*" element={<RouteStatus title="页面不可用" message="无法打开此页面。" destination="/home" action="返回首页" />} />

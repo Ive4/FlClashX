@@ -1008,6 +1008,50 @@ fn archive_tls_requires_consent_and_preserves_existing_choices_in_both_formats()
 }
 
 #[test]
+fn tar_xz_archives_restore_the_explicit_system_theme() {
+    use flclash_contracts::config::Theme;
+
+    let config = br#"{"version":1,"themeProps":{"themeMode":"system","primaryColor":1}}"#;
+    let mut tar = tar::Builder::new(xz2::write::XzEncoder::new(Vec::new(), 1));
+    let mut header = tar::Header::new_ustar();
+    header.set_size(config.len() as u64);
+    header.set_mode(0o600);
+    tar.append_data(&mut header, "config.json", config.as_slice())
+        .unwrap();
+    let bytes = tar.into_inner().unwrap().finish().unwrap();
+    let archive = LegacyArchive::read_selected(bytes.as_slice(), false).unwrap();
+    let legacy = LegacyAgeMigration::stage_archive_settings(&archive).unwrap();
+    let destination = tempdir().unwrap();
+    let io = Arc::new(FixtureIo::default());
+    let db = store(&destination.path().join("profiles.sqlite3"), &io);
+    let initial = db.settings().unwrap();
+    let restore = RestoreRequest {
+        allow_unverified_subscription_tls: false,
+        scope: RestoreScope {
+            profiles: false,
+            settings: true,
+            application_rules: false,
+        },
+        policy: ConflictPolicy::KeepExisting,
+        application_rule_sync_mode: ApplicationRuleSyncMode::LocalOnly,
+        preview_id: RestorePreviewId(request(81).0),
+    };
+    assert!(initial.appearance.theme.is_none());
+    db.restore_legacy_age_profiles(
+        request(82),
+        &restore,
+        &legacy,
+        None,
+        Some(&initial.revision),
+    )
+    .unwrap();
+    let restored = db.settings().unwrap();
+    assert_eq!(restored.appearance.theme, Some(Theme::System));
+    assert_ne!(restored.revision, initial.revision);
+    assert_eq!(restored.network, initial.network);
+}
+
+#[test]
 fn restores_whole_standalone_custom_rule_profiles_in_their_drift_order() {
     let (legacy, db) = Legacy::new();
     db.execute_batch(

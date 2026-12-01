@@ -31,7 +31,7 @@ export const HostAppearance = memo(function HostAppearance({
   client, session, enabled, refresh,
 }: { client: AppClient; session: SessionId | null; enabled: boolean; refresh: number }) {
   const { settings } = useSettingsView(client, session, enabled, refresh);
-  const theme = settings?.appearance.theme;
+  const theme = settings ? settings.appearance.theme ?? 'system' : undefined;
   useEffect(() => {
     if (theme) setAppearance(theme);
   }, [theme]);
@@ -290,6 +290,8 @@ export function AppearanceSettings({
 }: { client: AppClient; session: SessionId | null; enabled: boolean; onThemeSaved: () => void }) {
   const view = useSettingsView(client, session, enabled);
   const [reconnect, setReconnect] = useState<ApplyReceipt>();
+  const savedTheme = view.settings?.appearance.theme;
+  const currentTheme = savedTheme ?? 'system';
 
   return (
     <>
@@ -300,16 +302,16 @@ export function AppearanceSettings({
             key={value}
             type="button"
             className="ios-tile ios-interactive"
-            aria-pressed={view.settings?.appearance.theme === value}
-            disabled={!enabled || !view.settings?.appearance.theme || view.pending}
+            aria-pressed={!!view.settings && currentTheme === value}
+            disabled={!enabled || !view.settings || view.pending}
             onClick={async () => {
-              if (!view.settings?.appearance.theme || view.settings.appearance.theme === value) return;
-              const receipt = await view.save({ appearance: { ...view.settings.appearance, theme: value } });
+              if (!view.settings || savedTheme === value) return;
+              const receipt = await view.save({ appearance: { theme: value } });
               if (receipt?.effect === 'reconnectRequired') setReconnect(receipt);
               if (receipt) onThemeSaved();
             }}
           ><span className="ios-tile-label">{label}</span>
-            {view.settings?.appearance.theme === value && <span className="text-accent" aria-hidden="true">✓</span>}
+            {view.settings && currentTheme === value && <span className="text-accent" aria-hidden="true">✓</span>}
           </button>
         ))}
         <IosGroupTile label="宿主语言" trailing={view.settings?.appearance.locale ?? '—'} />

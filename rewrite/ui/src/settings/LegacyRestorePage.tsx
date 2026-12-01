@@ -24,7 +24,7 @@ function restoreError(reason: unknown) {
       case 'legacyArchive': return '备份格式无效或内容损坏。请选择旧版 FlClash 导出的 tar.xz 或 ZIP 备份。';
       case 'legacyArchiveSize': return '备份超过可恢复的大小上限。';
       case 'legacyBackupVersion': return '此备份的数据版本暂不支持恢复。';
-      case 'legacySettingsArchive': return '请用 ZIP 或 tar.xz 备份恢复 User-Agent。';
+      case 'legacySettingsArchive': return '请用 ZIP 或 tar.xz 备份恢复设置。';
       case 'legacySnapshot': return '请完全退出旧版 FlClash，再重新选择数据库';
       case 'previewId': return '预览已失效，请重新选择源文件';
       case 'legacyProfiles': return `配置 ${reason.profile_id ?? ''} 的 ID 或名称已存在，本次恢复已取消`;
@@ -49,10 +49,18 @@ function issueMessage(issue: AppError) {
   if (issue.field === 'legacyUserAgentPresets') return '自建的 User-Agent 预设仍保存在原备份中。';
   if (issue.field === 'legacyUserAgentPresetsInvalid') return '备份中格式不支持的 User-Agent 预设已跳过。';
   if (issue.field === 'legacyUserAgentExisting') return '已保留当前自定义的 User-Agent。';
+  if (issue.field === 'legacyThemeAvailable') return '确认后将恢复备份中的主题。';
+  if (issue.field === 'legacyThemeRestored') return '已恢复备份中的主题。';
+  if (issue.field === 'legacyThemeExisting') return '保留本机已选择的主题。';
+  if (issue.field === 'legacyThemeInvalid') return '备份中的主题无效，保留本机设置。';
   return restoreError(issue);
 }
 
-export function LegacyRestorePage({ client, enabled }: { client: AppClient; enabled: boolean }) {
+export function LegacyRestorePage({ client, enabled, onThemeSaved }: {
+  client: AppClient;
+  enabled: boolean;
+  onThemeSaved: () => void;
+}) {
   const [stage, setStage] = useState<Stage>({ kind: 'checking' });
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
@@ -119,7 +127,9 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
         ...(stage.allowUnverified ? { allowUnverifiedSubscriptionTls: true } : {}) },
     } } });
     if (mounted.current && result.kind === 'backup' && result.reply.kind === 'restore') {
-      setStage({ kind: 'done', receipt: result.reply.receipt, scope });
+      const { receipt } = result.reply;
+      if (receipt.issues.some((issue) => issue.field === 'legacyThemeRestored')) onThemeSaved();
+      setStage({ kind: 'done', receipt, scope });
     }
   }
 
@@ -148,7 +158,7 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
         />
       </div>
       <div className="flex items-center justify-between gap-3">
-        <label htmlFor="restore-download-settings">订阅下载设置（User-Agent、预设和 TLS 证书校验）</label>
+        <label htmlFor="restore-download-settings">外观主题与订阅下载设置</label>
         <Switch
           id="restore-download-settings"
           checked={scope.settings}
@@ -156,7 +166,7 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
           onCheckedChange={(value) => chooseScope('settings', value)}
         />
       </div>
-      {scope.settings && <p className="ios-detail">将备份中的自建预设添加到当前列表。使用默认 User-Agent 时，也会恢复备份中选中的值。备份中的 TLS 证书校验偏好会在预览时检查。</p>}
+      {scope.settings && <p className="ios-detail">将备份中的自建预设添加到当前列表。使用默认 User-Agent 时，也会恢复备份中选中的值。保留本机已选择的主题。备份中的 TLS 证书校验偏好会在预览时检查。</p>}
       <Button variant="outline" disabled={!canChoose || (!scope.profiles && !scope.settings)} onClick={() => void run(select)}>选择旧版数据库或备份</Button>
       {stage.kind === 'readFailed' && <Button variant="plain" onClick={() => setCheck((value) => value + 1)}>重新读取</Button>}
       {stage.kind === 'preview' && <>
@@ -179,6 +189,8 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
           <Button asChild variant="outline"><Link to="/profiles">查看配置</Link></Button>
         </>}
         {stage.scope.settings && <Button asChild variant="outline"><Link to="/settings/connection">查看订阅下载设置</Link></Button>}
+        {stage.receipt.issues.some((issue) => issue.field === 'legacyThemeRestored' || issue.field === 'legacyThemeExisting') &&
+          <Button asChild variant="outline"><Link to="/settings/appearance">查看外观设置</Link></Button>}
       </>}
       {issues.filter((issue) => issue.field !== 'legacyCertificateConsent').map((issue) => <p key={`${issue.field}:${issue.profile_id}`} role="status">{issueMessage(issue)}</p>)}
       {error && <p role="alert" className="text-error">{error}</p>}

@@ -6,8 +6,9 @@ use crate::{
 };
 use flclash_contracts::{
     config::{
-        ApplicationRoute, ApplicationRules, ApplyEffect, ApplyReceipt, DesktopSettings,
-        NetworkSettings, SettingsPatch, SettingsState, SubscriptionUserAgent,
+        AppearanceSettings, ApplicationRoute, ApplicationRules, ApplyEffect, ApplyReceipt,
+        DesktopSettings, NetworkSettings, SettingsPatch, SettingsState, SubscriptionUserAgent,
+        Theme,
     },
     model::{AppError, ErrorCode, ProfileRevision, RequestId},
     runtime::ActiveConfig,
@@ -22,6 +23,7 @@ struct SavedSettings {
     presets: Vec<String>,
     shortcut: Option<String>,
     check_certificate: bool,
+    theme: Option<Theme>,
 }
 
 pub(crate) fn install_schema(tx: &Transaction<'_>) -> Result<(), AppError> {
@@ -31,15 +33,21 @@ pub(crate) fn install_schema(tx: &Transaction<'_>) -> Result<(), AppError> {
              CHECK (check_certificate IN (0, 1));",
         ))?;
     }
+    if !column_exists(tx, "subscription_settings", "theme")? {
+        db(tx.execute_batch(
+            "ALTER TABLE subscription_settings ADD COLUMN theme TEXT
+             CHECK (theme IN ('system', 'light', 'dark'));",
+        ))?;
+    }
     Ok(())
 }
 
 fn current(connection: &Connection) -> Result<SavedSettings, AppError> {
-    let (revision, agent, shortcut, presets, check_certificate): (_, _, _, Option<String>, _) = db(connection.query_row(
-        "SELECT revision, user_agent, toggle_connection_shortcut, user_agent_presets, check_certificate
+    let (revision, agent, shortcut, presets, check_certificate, theme): (_, _, _, Option<String>, _, Option<String>) = db(connection.query_row(
+        "SELECT revision, user_agent, toggle_connection_shortcut, user_agent_presets, check_certificate, theme
          FROM subscription_settings WHERE singleton = 1",
         [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
     ))?;
     Ok(SavedSettings {
         revision,
@@ -50,7 +58,27 @@ fn current(connection: &Connection) -> Result<SavedSettings, AppError> {
             .unwrap_or_default(),
         shortcut,
         check_certificate,
+        theme: theme
+            .map(|value| theme_from_name(&value).ok_or_else(storage_error))
+            .transpose()?,
     })
+}
+
+pub(crate) fn theme_from_name(value: &str) -> Option<Theme> {
+    match value {
+        "system" => Some(Theme::System),
+        "light" => Some(Theme::Light),
+        "dark" => Some(Theme::Dark),
+        _ => None,
+    }
+}
+
+fn theme_name(value: Theme) -> &'static str {
+    match value {
+        Theme::System => "system",
+        Theme::Light => "light",
+        Theme::Dark => "dark",
+    }
 }
 
 fn user_agent(custom: Option<String>) -> SubscriptionUserAgent {
@@ -65,19 +93,21 @@ pub(crate) fn valid_user_agent(value: &str) -> bool {
         && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
 }
 
-pub(crate) struct RestoredSubscriptionSettings {
+pub(crate) struct RestoredSettings {
     pub kept_user_agent: bool,
     pub certificate_notice: Option<&'static str>,
+    pub theme_notice: Option<&'static str>,
 }
 
-pub(crate) fn restore_legacy_subscription_settings(
+pub(crate) fn restore_legacy_settings(
     connection: &Connection,
     expected: &ProfileRevision,
     source: Option<&str>,
     source_presets: &[String],
     source_certificate: Option<bool>,
     allow_unverified: bool,
-) -> Result<RestoredSubscriptionSettings, AppError> {
+    source_theme: Option<Theme>,
+) -> Result<RestoredSettings, AppError> {
     let mut settings = current(connection)?;
     if settings.revision.to_string() != expected.0 {
         return Err(conflict("previewId"));
@@ -103,21 +133,31 @@ pub(crate) fn restore_legacy_subscription_settings(
         Some(true) if !settings.check_certificate => Some("legacyCertificateKeptDisabled"),
         _ => None,
     };
+    let theme = settings.theme.or(source_theme);
     if selected != saved
         || settings.presets.len() != initial_count
         || check_certificate != settings.check_certificate
+        || theme != settings.theme
     {
         let presets = (!settings.presets.is_empty())
             .then(|| json_encode(&settings.presets))
             .transpose()?;
         db(connection.execute(
-            "UPDATE subscription_settings SET revision = revision + 1, user_agent = ?1, user_agent_presets = ?2, check_certificate = ?3 WHERE singleton = 1",
-            params![selected, presets, check_certificate],
+            "UPDATE subscription_settings SET revision = revision + 1, user_agent = ?1,
+             user_agent_presets = ?2, check_certificate = ?3, theme = ?4 WHERE singleton = 1",
+            params![selected, presets, check_certificate, theme.map(theme_name)],
         ))?;
     }
-    Ok(RestoredSubscriptionSettings {
+    Ok(RestoredSettings {
         kept_user_agent: matches!((saved, source), (Some(saved), Some(source)) if saved != source),
         certificate_notice,
+        theme_notice: source_theme.map(|_| {
+            if settings.theme.is_some() {
+                "legacyThemeExisting"
+            } else {
+                "legacyThemeRestored"
+            }
+        }),
     })
 }
 
@@ -129,13 +169,24 @@ fn update(
     let SettingsPatch {
         network,
         desktop,
-        appearance: None,
+        appearance,
         application_rules: None,
         resources: None,
     } = patch
     else {
         return Err(AppError::new(ErrorCode::UnsupportedConfig));
     };
+    if let Some(appearance) = appearance {
+        let AppearanceSettings {
+            theme,
+            locale: None,
+            home_sections: None,
+        } = appearance
+        else {
+            return Err(AppError::new(ErrorCode::UnsupportedConfig));
+        };
+        current.theme = theme.or(current.theme);
+    }
     if let Some(network) = network {
         let NetworkSettings {
             subscription_user_agent,
@@ -214,7 +265,10 @@ impl ProfileStore {
         let current = self.read(current)?;
         Ok(SettingsState {
             revision: ProfileRevision(current.revision.to_string()),
-            appearance: Default::default(),
+            appearance: AppearanceSettings {
+                theme: current.theme,
+                ..Default::default()
+            },
             application_rules: ApplicationRules {
                 default_route: ApplicationRoute::Profile {},
                 rules: vec![],
@@ -269,6 +323,7 @@ impl ProfileStore {
                 if next.agent != current.agent
                     || next.shortcut != current.shortcut
                     || next.check_certificate != current.check_certificate
+                    || next.theme != current.theme
                 {
                     let custom = match next.agent {
                         SubscriptionUserAgent::Default => None,
@@ -277,9 +332,16 @@ impl ProfileStore {
                     revision += 1;
                     db(tx.execute(
                         "UPDATE subscription_settings
-                         SET revision = ?1, user_agent = ?2, toggle_connection_shortcut = ?3, check_certificate = ?4
+                         SET revision = ?1, user_agent = ?2, toggle_connection_shortcut = ?3,
+                             check_certificate = ?4, theme = ?5
                          WHERE singleton = 1",
-                        params![revision, custom, next.shortcut, next.check_certificate],
+                        params![
+                            revision,
+                            custom,
+                            next.shortcut,
+                            next.check_certificate,
+                            next.theme.map(theme_name)
+                        ],
                     ))?;
                 }
                 let result = Ok(ApplyReceipt {
