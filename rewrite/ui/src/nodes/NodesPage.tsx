@@ -1,4 +1,4 @@
-import { Activity, Cable, Check, Ellipsis, LoaderCircle } from 'lucide-react';
+import { Activity, Cable, Check, Ellipsis, LoaderCircle, Search } from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 
@@ -50,9 +50,10 @@ function SpeedIcon({ busy }: { busy: boolean }) {
 }
 
 function NodeList({
-  entry, enabled, busy, measuring, error, send,
+  entry, query, enabled, busy, measuring, error, send,
 }: {
   entry: NodeGroup;
+  query: string;
   enabled: boolean;
   busy: boolean;
   measuring: boolean;
@@ -62,14 +63,16 @@ function NodeList({
   const [shortcut, setShortcut] = useState<NodeRef | null>(null);
   const contextPress = useContextPress(setShortcut);
   const samples = entry.nodes.filter(({ node }) => sameGroup(node.group, entry.group));
+  const term = query.trim().toLocaleLowerCase();
+  const visible = term ? samples.filter(({ node }) => node.name.toLocaleLowerCase().includes(term)) : samples;
   const shortcutSample = shortcut && samples.find(({ node }) => node.name === shortcut.name);
   const selectedName = entry.selected && sameGroup(entry.selected.group, entry.group) ? entry.selected.name : null;
 
   return (
     <IosGroupedSection title="节点">
-      {samples.length ? (
+      {visible.length ? (
         <ul className="ios-list">
-          {samples.map(({ node, delayMs }) => {
+          {visible.map(({ node, delayMs }) => {
             const selected = selectedName === node.name;
             return (
               <li className="node-row" key={node.name}>
@@ -100,7 +103,7 @@ function NodeList({
             );
           })}
         </ul>
-      ) : <p className="ios-tile text-muted">此策略组没有节点。</p>}
+      ) : <p className="ios-tile text-muted" role="status">{samples.length ? '没有匹配的节点。' : '此策略组没有节点。'}</p>}
       {shortcutSample && (
         <IosSheet title={shortcutSample.node.name} onClose={() => setShortcut(null)}>
           {error && <p role="alert" className="mb-2 text-error">{error}</p>}
@@ -129,6 +132,7 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
   const [params, setParams] = useSearchParams();
   const [read, setRead] = useState<GroupRead>({ kind: 'loading', groups: [] });
   const [retryIndex, setRetryIndex] = useState(0);
+  const [query, setQuery] = useState<string | null>(null);
   const [operation, setOperation] = useState<NodeAction | null>(null);
   const [error, setError] = useState<{ group: string; message: string }>();
   const pending = useRef(false);
@@ -246,17 +250,34 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
   return (
     <>
       <PageTitle actions={(
-        <Button
-          variant="outline"
-          aria-label="一键测速"
-          aria-busy={measuring}
-          disabled={!active?.nodes.length || !canWrite || pending.current}
-          onClick={() => active && void send({ kind: 'testDelay', target: { kind: 'group', group: active.group } })}
-        >
-          <SpeedIcon busy={measuring} />{measuring ? '测速中' : '一键测速'}
-        </Button>
+        <>
+          {active && <Button
+            variant="icon"
+            aria-label={query === null ? '搜索节点' : '关闭节点搜索'}
+            aria-expanded={query !== null}
+            onClick={() => setQuery(query === null ? '' : null)}
+          ><Search className="size-5" aria-hidden="true" /></Button>}
+          <Button
+            variant="outline"
+            aria-label="一键测速"
+            aria-busy={measuring}
+            disabled={!active?.nodes.length || !canWrite || pending.current}
+            onClick={() => active && void send({ kind: 'testDelay', target: { kind: 'group', group: active.group } })}
+          >
+            <SpeedIcon busy={measuring} />{measuring ? '测速中' : '一键测速'}
+          </Button>
+        </>
       )}>代理</PageTitle>
       <div className="ios-stack">
+        {active && query !== null && <input
+          className="ios-field w-full"
+          type="search"
+          aria-label="搜索节点"
+          placeholder="搜索节点"
+          autoFocus
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />}
         {read.groups.length > 0 && (
           <div className="node-groups" role="group" aria-label="策略组">
             {read.groups.map(({ group }) => {
@@ -292,6 +313,7 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
           <NodeList
             key={activeKey}
             entry={active}
+            query={query ?? ''}
             enabled={canWrite}
             busy={operation !== null}
             measuring={measuring}

@@ -78,6 +78,16 @@ test('tests and selects nodes within the chosen source even when group names mat
   await expect(page.getByText('32 ms', { exact: true })).toHaveCSS('font-variant-numeric', 'tabular-nums');
   await capture(page, 'ios-proxies-440x956.png');
 
+  await page.getByRole('button', { name: '搜索节点' }).click();
+  const search = page.getByRole('searchbox', { name: '搜索节点' });
+  await search.fill(' 04 ');
+  await expect(unknownDelay).toBeVisible();
+  await expect(hongKong).toHaveCount(0);
+  await search.fill('no such node');
+  await expect(page.getByText('没有匹配的节点。')).toBeVisible();
+  await page.getByRole('button', { name: '关闭节点搜索' }).click();
+  await expect(hongKong).toHaveAttribute('aria-pressed', 'true');
+
   const testGroup = page.getByRole('button', { name: '一键测速' });
   const root = page.locator('html');
   await testGroup.click();
