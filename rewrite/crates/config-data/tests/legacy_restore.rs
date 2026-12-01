@@ -726,3 +726,38 @@ fn rejects_a_view_in_place_of_the_legacy_profiles_table() {
         .unwrap();
     assert_eq!(error.field.as_deref(), Some("legacySchema"));
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn ordinary_caches_fit_a_low_descriptor_limit() {
+    const CHILD: &str = "FLCLASH_LEGACY_DESCRIPTOR_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let result = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"ulimit -n 64 && exec "$@""#, "legacy-restore-test"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "ordinary_caches_fit_a_low_descriptor_limit"])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    }
+
+    let (legacy, db) = Legacy::new();
+    for n in 1..=192 {
+        legacy.put(
+            &db,
+            n,
+            "Plain",
+            "https://plain.example.invalid",
+            None,
+            Some(b"mode: rule"),
+            n,
+        );
+    }
+    legacy.classic(&db);
+    drop(db);
+    let preview = legacy.stage().preview();
+    assert_eq!(preview.profiles.len(), 1);
+    assert_eq!(preview.profiles[0].id, id(CLASSIC_ID));
+}

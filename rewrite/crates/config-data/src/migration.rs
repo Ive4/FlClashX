@@ -459,6 +459,9 @@ fn file_handle(file: &File) -> Result<Handle, AppError> {
 
 type FileStamp = (u64, SystemTime);
 
+#[cfg(unix)]
+type ObservedFile = ((u64, u64), FileStamp);
+#[cfg(not(unix))]
 type ObservedFile = (Handle, FileStamp);
 
 struct LegacyFiles<'a> {
@@ -491,7 +494,25 @@ impl LegacyFiles<'_> {
 }
 
 fn observed_file(file: &File) -> Result<ObservedFile, AppError> {
-    Ok((file_handle(file)?, file_stamp(file)?))
+    #[cfg(unix)]
+    {
+        unix_observed_file(file).map_err(|_| storage_error())
+    }
+    #[cfg(not(unix))]
+    {
+        Ok((file_handle(file)?, file_stamp(file)?))
+    }
+}
+
+#[cfg(unix)]
+fn unix_observed_file(file: &File) -> std::io::Result<ObservedFile> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = file.metadata()?;
+    Ok((
+        (metadata.dev(), metadata.ino()),
+        (metadata.len(), metadata.modified()?),
+    ))
 }
 
 fn file_stamp(file: &File) -> Result<FileStamp, AppError> {
