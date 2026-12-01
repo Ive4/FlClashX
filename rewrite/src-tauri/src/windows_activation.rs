@@ -2,7 +2,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
     os::windows::{
-        fs::OpenOptionsExt,
+        fs::{MetadataExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::Path,
@@ -28,8 +28,9 @@ use windows_sys::Win32::{
         GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
     Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
-        FILE_SHARE_READ, GetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_TYPE_DISK,
+        GetFileInformationByHandle, GetFileType,
     },
     System::{
         Pipes::{
@@ -228,11 +229,8 @@ async fn request_show(home: &Path) -> io::Result<()> {
     let session = session_id()?;
     let identity = home_identity(home)?;
     let (mut pipe, pid) = loop {
-        let mut record = [0; 24];
-        let found =
-            File::open(home.join(ENDPOINT)).and_then(|mut file| file.read_exact(&mut record));
-        match found {
-            Ok(()) => {
+        match read_registration(home) {
+            Ok(record) => {
                 let peer_session = u32::from_le_bytes(record[4..8].try_into().unwrap());
                 if peer_session != session {
                     return Err(io::ErrorKind::PermissionDenied.into());
@@ -270,11 +268,58 @@ async fn request_show(home: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn read_registration(home: &Path) -> io::Result<[u8; 24]> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(home.join(ENDPOINT))?;
+    if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let metadata = file.metadata()?;
+    let mut record = [0; 24];
+    if !metadata.is_file()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || metadata.len() > record.len() as u64
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    file.read_exact(&mut record)?;
+    Ok(record)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use flclash_tauri::{DesktopService, HomeAdmission, LockedHome};
     use tokio::sync::mpsc;
+
+    #[test]
+    fn a_registration_must_be_a_regular_file_and_never_follows_a_link() {
+        let home = tempfile::tempdir().unwrap();
+        let marker = home.path().join(ENDPOINT);
+        std::fs::create_dir(&marker).unwrap();
+        assert_eq!(
+            read_registration(home.path()).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        std::fs::remove_dir(&marker).unwrap();
+        let target = home.path().join("unrelated");
+        std::fs::write(&target, [0xAB; 24]).unwrap();
+        match std::os::windows::fs::symlink_file(&target, &marker) {
+            Ok(()) => {
+                assert_eq!(
+                    read_registration(home.path()).unwrap_err().kind(),
+                    io::ErrorKind::InvalidData
+                );
+                assert_eq!(std::fs::read(target).unwrap(), [0xAB; 24]);
+            }
+            Err(error) if error.raw_os_error() == Some(1314) => eprintln!(
+                "Creating a symlink requires Windows Developer Mode or SeCreateSymbolicLinkPrivilege"
+            ),
+            Err(error) => panic!("cannot create marker link: {error}"),
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn an_existing_marker_preserves_its_contents_and_never_shows_another_home() {
