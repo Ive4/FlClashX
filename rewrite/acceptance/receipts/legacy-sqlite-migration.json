@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "caseId": "legacy-sqlite-migration",
+  "platform": "portable",
+  "scope": "portable",
+  "fixture": {
+    "id": "sqlite-migration",
+    "kind": "baseline-source",
+    "path": "test/database/migration_v1_to_v2_test.dart",
+    "sha256": "b6680316d223eae081eb7304504de8dbd8563df1942bfe3d9b1245b5b1374cab"
+  },
+  "assertions": {
+    "fromSchema": 1,
+    "upgradesToCurrentSchema": true,
+    "oldRuleValuesParsed": true,
+    "orphanedRuleRowsRemoved": true
+  },
+  "level": "executed-baseline",
+  "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+  "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+  "fixtureSha256": "b6680316d223eae081eb7304504de8dbd8563df1942bfe3d9b1245b5b1374cab",
+  "host": {
+    "platform": "windows",
+    "arch": "x64",
+    "version": "10.0.26300.0"
+  },
+  "command": "flutter test --no-pub --concurrency 1 --reporter expanded test/providers/profiles_action_test.dart test/common/application_proxy_test.dart test/common/migration_test.dart test/database/migration_v1_to_v2_test.dart test/common/backup_task_test.dart test/common/backup_xz_test.dart",
+  "exitCode": 0
+}

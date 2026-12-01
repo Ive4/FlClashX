@@ -419,3 +419,9 @@ test('previews legacy age subscriptions and confirms restoration explicitly', as
   await expect(page.getByText('已恢复 2 个订阅')).toBeVisible();
   await expect(page.getByRole('button', { name: '确认恢复' })).toHaveCount(0);
 });
+
+test('disables legacy restore when the profile store is unavailable in diagnostic mode', async ({ page }) => {
+  await page.goto('/settings/legacy-restore?fixture=diagnosticSafe');
+  await expect(page.getByRole('alert')).toHaveText('诊断模式下无法恢复订阅。请以常规模式重新打开应用。');
+  await expect(page.getByRole('button', { name: '选择旧版数据库' })).toBeDisabled();
+});

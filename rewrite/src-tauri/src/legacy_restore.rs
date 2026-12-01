@@ -1,6 +1,6 @@
 use std::{
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use flclash_config_data::{LegacyAgeMigration, ProfileStore};
@@ -11,6 +11,7 @@ use flclash_contracts::{
     },
     model::{AppError, ErrorCode, ProfileRevision, RequestId},
 };
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::{composition::profile_codec, profile_io::NativeProfileIo};
@@ -23,7 +24,7 @@ pub(crate) struct LegacyRestores(Mutex<Option<Pending>>);
 struct Pending {
     id: RestorePreviewId,
     expires: Instant,
-    migration: LegacyAgeMigration,
+    migration: Arc<LegacyAgeMigration>,
     revision: ProfileRevision,
     timer: tokio::task::JoinHandle<()>,
 }
@@ -87,7 +88,7 @@ impl LegacyRestores {
         let expires = Instant::now() + PREVIEW_TTL;
         let slot = Arc::downgrade(self);
         let timer = tokio::spawn(async move {
-            tokio::time::sleep_until(expires.into()).await;
+            tokio::time::sleep_until(expires).await;
             if let Some(slot) = slot.upgrade() {
                 let mut pending = slot.0.lock().unwrap();
                 if pending.as_ref().is_some_and(|current| current.id == id) {
@@ -98,7 +99,7 @@ impl LegacyRestores {
         *self.0.lock().unwrap() = Some(Pending {
             id: preview_id.clone(),
             expires,
-            migration,
+            migration: Arc::new(migration),
             revision,
             timer,
         });
@@ -113,6 +114,20 @@ impl LegacyRestores {
         })
     }
 
+    pub fn ensure_current(&self, id: &RestorePreviewId) -> Result<(), AppError> {
+        self.current(&self.0.lock().unwrap(), id).map(|_| ())
+    }
+
+    fn current<'a>(
+        &self,
+        slot: &'a Option<Pending>,
+        id: &RestorePreviewId,
+    ) -> Result<&'a Pending, AppError> {
+        slot.as_ref()
+            .filter(|p| &p.id == id && p.expires > Instant::now())
+            .ok_or_else(stale_preview)
+    }
+
     pub fn restore(
         &self,
         store: &ProfileStore,
@@ -123,21 +138,13 @@ impl LegacyRestores {
         if request.application_rule_sync_mode != ApplicationRuleSyncMode::LocalOnly {
             return Err(AppError::new(ErrorCode::UnsupportedConfig));
         }
-        if let Some(receipt) = store.legacy_restore_receipt(&id, request)? {
-            return Ok(receipt);
-        }
-        let mut slot = self.0.lock().unwrap();
-        let pending = slot
-            .as_ref()
-            .filter(|p| p.id == request.preview_id && p.expires > Instant::now())
-            .ok_or_else(stale_preview)?;
-        let receipt = store.restore_legacy_age_profiles(
-            id,
-            request,
-            &pending.migration,
-            &pending.revision,
-        )?;
-        slot.take();
+        let (migration, revision) = {
+            let slot = self.0.lock().unwrap();
+            let pending = self.current(&slot, &request.preview_id)?;
+            (pending.migration.clone(), pending.revision.clone())
+        };
+        let receipt = store.restore_legacy_age_profiles(id, request, &migration, &revision)?;
+        self.0.lock().unwrap().take();
         Ok(receipt)
     }
 }

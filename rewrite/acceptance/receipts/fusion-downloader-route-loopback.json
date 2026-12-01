@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "caseId": "fusion-downloader-route-loopback",
+  "platform": "portable",
+  "scope": "loopback",
+  "fixture": {
+    "id": "profile-fusion",
+    "kind": "baseline-source",
+    "path": "core/profile_fusion_test.go",
+    "sha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d"
+  },
+  "assertions": {
+    "simulatedTunMatches": true,
+    "simulatedHttpIngressMatches": false,
+    "loopbackPayloads": [
+      "fatcat",
+      "fatcat",
+      "fatcat"
+    ]
+  },
+  "level": "executed-baseline",
+  "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+  "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+  "fixtureSha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d",
+  "host": {
+    "platform": "windows",
+    "arch": "x64",
+    "version": "10.0.26300.0"
+  },
+  "command": "go test -count=1 -v -run '^(TestProfileFusionKeepsReferencesInTheirSources|TestProfileFusionAddsAccessAndApplicationRulesFirst|TestProfileFusionKeepsHealthySourcesAndPreviousConfig|TestLocalHTTPProxiesParticipateInLoadBalance|TestHandleChangeProxyReportsWhetherThePickMoved)$' .",
+  "exitCode": 0
+}

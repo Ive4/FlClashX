@@ -1554,6 +1554,7 @@ dependencies = [
  "percent-encoding",
  "rquickjs",
  "rusqlite",
+ "same-file",
  "serde",
  "serde-saphyr",
  "serde_json",

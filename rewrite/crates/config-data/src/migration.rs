@@ -13,6 +13,7 @@ use flclash_contracts::{
     model::{AppError, ProfileId, ProfileRevision, RequestId},
 };
 use rusqlite::{Connection, Transaction, limits::Limit, params};
+use same_file::Handle;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -124,10 +125,18 @@ impl LegacyAgeMigration {
         db(source_db.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY;"))?;
         let tx = db(source_db.transaction())?;
         let schema: i64 = db(tx.query_row("PRAGMA user_version", [], |row| row.get(0)))?;
-        let regular_table: bool = db(tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema='main' AND name='profiles' AND type='table') AND NOT EXISTS(SELECT 1 FROM pragma_table_xinfo('profiles') WHERE hidden <> 0)", [], |row| row.get(0),
-        ))?;
-        if !matches!(schema, 23..=26) || !regular_table {
+        let tables = all_rows(&tx, "PRAGMA main.table_list('profiles')", [], |row| {
+            Ok(row.get::<_, String>(0)? == "main"
+                && row.get::<_, String>(1)? == "profiles"
+                && row.get::<_, String>(2)? == "table")
+        })?;
+        if !matches!(schema, 23..=26) || tables != [true] {
+            return Err(invalid("legacySchema"));
+        }
+        let hidden = all_rows(&tx, "PRAGMA main.table_xinfo('profiles')", [], |row| {
+            row.get::<_, i64>(6)
+        })?;
+        if hidden.iter().any(|value| *value != 0) {
             return Err(invalid("legacySchema"));
         }
         let profiles = all_rows(
@@ -420,28 +429,48 @@ fn age_issue(id: &ProfileId) -> AppError {
 
 fn legacy_file(root: &Path, name: &str) -> Result<Option<File>, AppError> {
     let path = root.join(name);
-    match fs::canonicalize(&path) {
-        Ok(resolved) if resolved == path && resolved.is_file() => {
-            File::open(resolved).map(Some).map_err(|_| storage_error())
+    let resolved = match fs::canonicalize(&path) {
+        Ok(resolved) if resolved == path && resolved.is_file() => resolved,
+        Ok(_) => return Err(invalid("legacyPath")),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            if fs::symlink_metadata(&path).is_ok() {
+                return Err(invalid("legacyPath"));
+            }
+            return Ok(None);
         }
-        Ok(_) => Err(invalid("legacyPath")),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(storage_error()),
+        Err(_) => return Err(storage_error()),
+    };
+    let before = Handle::from_path(&resolved).map_err(|_| conflict("legacySnapshot"))?;
+    let file = File::open(&resolved).map_err(|_| storage_error())?;
+    if file_handle(&file)? != before
+        || fs::canonicalize(&path).ok().as_ref() != Some(&path)
+        || Handle::from_path(&path).ok().as_ref() != Some(&before)
+    {
+        return Err(conflict("legacySnapshot"));
     }
+    Ok(Some(file))
+}
+
+fn file_handle(file: &File) -> Result<Handle, AppError> {
+    file.try_clone()
+        .and_then(Handle::from_file)
+        .map_err(|_| storage_error())
 }
 
 type FileStamp = (u64, SystemTime);
 
+type ObservedFile = (Handle, FileStamp);
+
 struct LegacyFiles<'a> {
     root: &'a Path,
-    observed: Vec<(String, Option<FileStamp>)>,
+    observed: Vec<(String, Option<ObservedFile>)>,
 }
 
 impl LegacyFiles<'_> {
     fn open(&mut self, name: impl Into<String>) -> Result<Option<File>, AppError> {
         let name = name.into();
         let file = legacy_file(self.root, &name)?;
-        let stamp = file.as_ref().map(file_stamp).transpose()?;
+        let stamp = file.as_ref().map(observed_file).transpose()?;
         self.observed.push((name, stamp));
         Ok(file)
     }
@@ -450,7 +479,7 @@ impl LegacyFiles<'_> {
         for (name, stamp) in self.observed {
             if legacy_file(self.root, &name)?
                 .as_ref()
-                .map(file_stamp)
+                .map(observed_file)
                 .transpose()?
                 != stamp
             {
@@ -459,6 +488,10 @@ impl LegacyFiles<'_> {
         }
         Ok(())
     }
+}
+
+fn observed_file(file: &File) -> Result<ObservedFile, AppError> {
+    Ok((file_handle(file)?, file_stamp(file)?))
 }
 
 fn file_stamp(file: &File) -> Result<FileStamp, AppError> {
@@ -583,4 +616,35 @@ fn legacy_usage(text: &str) -> Option<String> {
         }
         .to_string(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_a_cache_file_invalidates_the_snapshot_even_with_the_same_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("config.json");
+        fs::write(&path, b"{}").unwrap();
+        let mut files = LegacyFiles {
+            root: &root,
+            observed: Vec::new(),
+        };
+        let original = files.open("config.json").unwrap().unwrap();
+        let modified = original.metadata().unwrap().modified().unwrap();
+        fs::rename(&path, root.join("previous.json")).unwrap();
+        fs::write(&path, b"{}").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(
+            files.verify().unwrap_err().field.as_deref(),
+            Some("legacySnapshot")
+        );
+    }
 }

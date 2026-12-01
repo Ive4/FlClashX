@@ -53,6 +53,17 @@ fn diagnostic_host_opens_without_reading_a_damaged_profile() {
             Err(error) => assert_eq!(error.code, ErrorCode::UnsupportedConfig),
             Ok(_) => panic!("diagnostic host started Core"),
         }
+        for (domain, action) in [
+            ("native", json!({"kind":"selectFile"})),
+            ("backup", preview_action(&json!(Uuid::new_v4()))),
+        ] {
+            let request = serde_json::from_value(
+                json!({"requestId":Uuid::new_v4(),"action":{"kind":domain,"action":action}}),
+            )
+            .unwrap();
+            let error = service.write(request).await.err().unwrap();
+            assert_eq!(error.field.as_deref(), Some("diagnosticMode"));
+        }
         service.shutdown().await.unwrap();
     });
 }
@@ -276,7 +287,8 @@ fn selected_legacy_database_previews_confirms_and_replays_after_reopen() {
         write(&window, 881, "backup", action.clone()).unwrap(),
         first
     );
-    let preview = write(&window, 882, "backup", action).unwrap()["reply"]["preview"].clone();
+    let preview =
+        write(&window, 882, "backup", action.clone()).unwrap()["reply"]["preview"].clone();
     assert_eq!(
         preview["compatibleProfileIds"],
         json!(["9007199254740993", "9007199254740997"])
@@ -299,12 +311,20 @@ fn selected_legacy_database_previews_confirms_and_replays_after_reopen() {
         .unwrap_err()["field"],
         "previewId"
     );
+    assert_eq!(
+        write(&window, 881, "backup", action.clone()).unwrap_err()["field"],
+        "previewId"
+    );
     let restore = restore_action(&preview);
     let mut wrong = restore.clone();
     wrong["request"]["policy"] = json!("replaceExisting");
     assert!(write(&window, 884, "backup", wrong).is_err());
     std::fs::remove_file(source.path().join("config.json")).unwrap();
     let receipt = write(&window, 885, "backup", restore.clone()).unwrap();
+    assert_eq!(
+        write(&window, 882, "backup", action).unwrap_err()["field"],
+        "previewId"
+    );
     let _identity = migrated_identity(home.path());
     assert_eq!(
         receipt["reply"]["receipt"]["restoredProfileIds"],
@@ -340,6 +360,15 @@ fn selected_legacy_database_previews_confirms_and_replays_after_reopen() {
     drop((window, app, service));
     let (_app, window, service) = profile_window(home.path(), dialogs);
     assert_eq!(write(&window, 885, "backup", restore).unwrap(), receipt);
+    let db = rusqlite::Connection::open(home.path().join("profiles.sqlite3")).unwrap();
+    let persisted: Vec<u8> = db
+        .query_row(
+            "SELECT original FROM profile_cache WHERE profile_id = 9007199254740993",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(persisted, CLASSIC);
     let sqlite = std::fs::read(home.path().join("profiles.sqlite3")).unwrap();
     for sensitive in [CLASSIC_IDENTITY.trim(), "AGE-SECRET-KEY-"] {
         assert!(
@@ -350,6 +379,143 @@ fn selected_legacy_database_previews_confirms_and_replays_after_reopen() {
         assert!(!receipt.to_string().contains(sensitive));
         assert!(!preview.to_string().contains(sensitive));
     }
+    block_on(service.shutdown()).unwrap();
+}
+
+#[tokio::test]
+async fn expired_legacy_preview_request_does_not_stage_the_source_again() {
+    let home = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: legacy_database(source.path()),
+        selections: Default::default(),
+    });
+    let service = DesktopService::open_with_dialogs(
+        home.path().join("unused-core"),
+        home.path().into(),
+        false,
+        dialogs,
+    )
+    .unwrap();
+    let request = |kind: &str, action: Value| -> WriteRequest {
+        serde_json::from_value(
+            json!({"requestId":Uuid::new_v4(),"action":{"kind":kind,"action":action}}),
+        )
+        .unwrap()
+    };
+    let selected = service
+        .write(request("native", json!({"kind":"selectFile"})))
+        .await
+        .unwrap();
+    let grant = &serde_json::to_value(selected).unwrap()["reply"]["grant"];
+    let preview_request = request("backup", preview_action(grant));
+    let preview = service.write(preview_request.clone()).await.unwrap();
+    std::fs::remove_file(source.path().join("config.json")).unwrap();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(301)).await;
+    let expired = service.write(preview_request).await.err().unwrap();
+    assert_eq!(expired.field.as_deref(), Some("previewId"));
+    let restored = service
+        .write(request(
+            "backup",
+            restore_action(&serde_json::to_value(preview).unwrap()["reply"]["preview"]),
+        ))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(restored.field.as_deref(), Some("previewId"));
+    tokio::time::resume();
+    service.shutdown().await.unwrap();
+}
+
+#[test]
+fn diagnostic_transition_blocks_new_and_previously_authorized_legacy_operations() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("profile.yaml"), "mode: rule").unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: legacy_database(source.path()),
+        selections: Default::default(),
+    });
+    let (_app, window, service) = profile_window(home.path(), dialogs);
+    let pick = json!({"kind":"selectFile"});
+    let picked = write(&window, 940, "native", pick.clone()).unwrap();
+    let preview_action = preview_action(&picked["reply"]["grant"]);
+    let preview = write(&window, 941, "backup", preview_action.clone()).unwrap();
+    assert!(
+        write(
+            &window,
+            942,
+            "runtime",
+            json!({"kind":"setConnection","running":true})
+        )
+        .is_err()
+    );
+    for (id, domain, action) in [
+        (940, "native", pick.clone()),
+        (943, "native", pick),
+        (941, "backup", preview_action.clone()),
+        (944, "backup", preview_action),
+        (945, "backup", restore_action(&preview["reply"]["preview"])),
+    ] {
+        let error = write(&window, id, domain, action).unwrap_err();
+        assert_eq!(error["code"], "unsupported_config");
+        assert_eq!(error["field"], "diagnosticMode");
+    }
+    assert!(
+        read(&window, "profiles", json!({"kind":"list"})).unwrap()["reply"]["list"]["profiles"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    block_on(service.shutdown()).unwrap();
+}
+
+#[test]
+fn legacy_confirmation_checks_the_destination_revision_before_saving_credentials() {
+    let home = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: legacy_database(source.path()),
+        selections: Default::default(),
+    });
+    let (_app, window, service) = profile_window(home.path(), dialogs);
+    let picked = write(&window, 931, "native", json!({"kind":"selectFile"})).unwrap();
+    let preview = write(
+        &window,
+        932,
+        "backup",
+        preview_action(&picked["reply"]["grant"]),
+    )
+    .unwrap();
+    let imported = write(
+        &window,
+        933,
+        "profiles",
+        json!({"kind":"import","items":[{"kind":"text","content":"mode: rule"}]}),
+    )
+    .unwrap();
+    let local = &imported["reply"]["results"][0]["profile"]["id"];
+    let selected = write(
+        &window,
+        934,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[local]}),
+    )
+    .unwrap();
+    let error = write(
+        &window,
+        935,
+        "backup",
+        restore_action(&preview["reply"]["preview"]),
+    )
+    .unwrap_err();
+    assert_eq!(error["field"], "previewId");
+    assert_eq!(error["code"], "version_conflict");
+    assert_eq!(
+        read(&window, "profiles", json!({"kind":"list"})).unwrap()["reply"]["list"],
+        selected["reply"]["list"]
+    );
     block_on(service.shutdown()).unwrap();
 }
 

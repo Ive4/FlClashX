@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "caseId": "node-selection-route-stamp",
+  "platform": "portable",
+  "scope": "portable",
+  "fixture": {
+    "id": "node-selection",
+    "kind": "baseline-source",
+    "path": "core/route_test.go",
+    "sha256": "bd2b635308e191879e9fe88bfe8d22f854354d0aca356bf4a509705f4444aa37"
+  },
+  "assertions": {
+    "initial": "node-a",
+    "selected": "node-b",
+    "routeVersionDelta": 1,
+    "reselectPublishes": false
+  },
+  "level": "executed-baseline",
+  "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+  "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+  "fixtureSha256": "bd2b635308e191879e9fe88bfe8d22f854354d0aca356bf4a509705f4444aa37",
+  "host": {
+    "platform": "windows",
+    "arch": "x64",
+    "version": "10.0.26300.0"
+  },
+  "command": "go test -count=1 -v -run '^(TestProfileFusionKeepsReferencesInTheirSources|TestProfileFusionAddsAccessAndApplicationRulesFirst|TestProfileFusionKeepsHealthySourcesAndPreviousConfig|TestLocalHTTPProxiesParticipateInLoadBalance|TestHandleChangeProxyReportsWhetherThePickMoved)$' .",
+  "exitCode": 0
+}

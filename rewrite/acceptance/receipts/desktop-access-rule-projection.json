@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "caseId": "desktop-access-rule-projection",
+  "platform": "portable",
+  "scope": "portable",
+  "fixture": {
+    "id": "application-rules",
+    "kind": "baseline-source",
+    "path": "test/common/application_proxy_test.dart",
+    "sha256": "17916bdd844653fe09a34b985e0011f0472b0593be04c255fdbb0137ce5d73e0"
+  },
+  "assertions": {
+    "exactWindowsPathEscaped": true,
+    "scope": "TUN",
+    "macosWhitelistIgnoresWindowsEntries": true
+  },
+  "level": "executed-baseline",
+  "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+  "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+  "fixtureSha256": "17916bdd844653fe09a34b985e0011f0472b0593be04c255fdbb0137ce5d73e0",
+  "host": {
+    "platform": "windows",
+    "arch": "x64",
+    "version": "10.0.26300.0"
+  },
+  "command": "flutter test --no-pub --concurrency 1 --reporter expanded test/providers/profiles_action_test.dart test/common/application_proxy_test.dart test/common/migration_test.dart test/database/migration_v1_to_v2_test.dart test/common/backup_task_test.dart test/common/backup_xz_test.dart",
+  "exitCode": 0
+}

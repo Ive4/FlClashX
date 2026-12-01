@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "caseId": "legacy-settings-migration",
+  "platform": "portable",
+  "scope": "fake",
+  "fixture": {
+    "id": "settings-migration",
+    "kind": "baseline-source",
+    "path": "test/common/migration_test.dart",
+    "sha256": "dec550c355a731621edd46476993f81c00646ac216fdc58405f8b6e7a4fbf6f6"
+  },
+  "assertions": {
+    "cleanupFollowsSuccessfulSave": true,
+    "failedSaveKeepsLegacyVersion": 0,
+    "failedSaveKeepsLegacyConfig": true
+  },
+  "level": "executed-baseline",
+  "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+  "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+  "fixtureSha256": "dec550c355a731621edd46476993f81c00646ac216fdc58405f8b6e7a4fbf6f6",
+  "host": {
+    "platform": "windows",
+    "arch": "x64",
+    "version": "10.0.26300.0"
+  },
+  "command": "flutter test --no-pub --concurrency 1 --reporter expanded test/providers/profiles_action_test.dart test/common/application_proxy_test.dart test/common/migration_test.dart test/database/migration_v1_to_v2_test.dart test/common/backup_task_test.dart test/common/backup_xz_test.dart",
+  "exitCode": 0
+}

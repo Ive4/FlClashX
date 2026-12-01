@@ -17,6 +17,7 @@ hex = "0.4"
 rusqlite = { version = "0.40", features = ["bundled", "fallible_uint", "limits", "serialize"] }
 serde.workspace = true
 serde_json.workspace = true
+same-file = "1"
 sha2 = "0.11"
 tempfile = "3"
 url = "2"

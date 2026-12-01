@@ -715,3 +715,14 @@ fn invalid_legacy_identity_does_not_destroy_last_good_ciphertext() {
         HYBRID
     );
 }
+
+#[test]
+fn rejects_a_view_in_place_of_the_legacy_profiles_table() {
+    let (legacy, db) =
+        Legacy::with_schema("PRAGMA user_version=26; CREATE VIEW profiles AS SELECT 1 AS id");
+    drop(db);
+    let error = LegacyAgeMigration::stage(legacy.0.path(), codec())
+        .err()
+        .unwrap();
+    assert_eq!(error.field.as_deref(), Some("legacySchema"));
+}

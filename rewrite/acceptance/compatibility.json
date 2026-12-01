@@ -14,12 +14,31 @@
       "reportedCoreProviderStatus": "connected",
       "configValidationCalls": 0
     },
-    "observed": null,
-    "status": "pending",
+    "observed": {
+      "failedRefreshKeepsCachedProfile": true,
+      "reportedCoreProviderStatus": "connected",
+      "configValidationCalls": 0
+    },
+    "status": "passed",
     "evidence": [
       {
         "level": "source-inspection",
         "assertion": "A loopback download returns 503. The cached subscription and provider status stay unchanged. The mocked Core receives no validation request."
+      },
+      {
+        "level": "executed-baseline",
+        "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+        "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+        "fixtureSha256": "7be1141ac16fe44cb297854a2452ccf2153f55e3d3a35f0c580eb931b87d82dd",
+        "host": {
+          "platform": "windows",
+          "arch": "x64",
+          "version": "10.0.26300.0"
+        },
+        "command": "flutter test --no-pub --concurrency 1 --reporter expanded test/providers/profiles_action_test.dart test/common/application_proxy_test.dart test/common/migration_test.dart test/database/migration_v1_to_v2_test.dart test/common/backup_task_test.dart test/common/backup_xz_test.dart",
+        "exitCode": 0,
+        "record": "rewrite/acceptance/receipts/subscription-refresh-failure.json",
+        "recordSha256": "2b5b9d263e3e54c9242e3c2ea561a4f165dcb0e091bc3f5e4dac63b52df0bab6"
       }
     ]
   },
@@ -46,12 +65,38 @@
         "first.example"
       ]
     },
-    "observed": null,
-    "status": "pending",
+    "observed": {
+      "orderedRules": [
+        "SUB-RULE,(NETWORK,TCP),flclash-17-sub",
+        "DOMAIN,first.example,flclash-17-select",
+        "DOMAIN,second.example,flclash-42-select",
+        "MATCH,flclash-17-select"
+      ],
+      "scopedSubRule": "RULE-SET,flclash-17-site,flclash-17-select",
+      "fakeIpFilter": [
+        "first.example"
+      ]
+    },
+    "status": "passed",
     "evidence": [
       {
         "level": "source-inspection",
         "assertion": "TestProfileFusionKeepsReferencesInTheirSources"
+      },
+      {
+        "level": "executed-baseline",
+        "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+        "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+        "fixtureSha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d",
+        "host": {
+          "platform": "windows",
+          "arch": "x64",
+          "version": "10.0.26300.0"
+        },
+        "command": "go test -count=1 -v -run '^(TestProfileFusionKeepsReferencesInTheirSources|TestProfileFusionAddsAccessAndApplicationRulesFirst|TestProfileFusionKeepsHealthySourcesAndPreviousConfig|TestLocalHTTPProxiesParticipateInLoadBalance|TestHandleChangeProxyReportsWhetherThePickMoved)$' .",
+        "exitCode": 0,
+        "record": "rewrite/acceptance/receipts/fusion-same-name-groups.json",
+        "recordSha256": "81cfb2f0717d95f331323028ec82dbe46f733b6a76cc4368999176830bf1f396"
       }
     ]
   },
@@ -71,12 +116,31 @@
       "badSourceRemoved": true,
       "failedApplyPreservesPublishedBytes": true
     },
-    "observed": null,
-    "status": "pending",
+    "observed": {
+      "healthyNode": "flclash-42-hk",
+      "badSourceRemoved": true,
+      "failedApplyPreservesPublishedBytes": true
+    },
+    "status": "passed",
     "evidence": [
       {
         "level": "source-inspection",
         "assertion": "TestProfileFusionKeepsHealthySourcesAndPreviousConfig"
+      },
+      {
+        "level": "executed-baseline",
+        "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+        "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+        "fixtureSha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d",
+        "host": {
+          "platform": "windows",
+          "arch": "x64",
+          "version": "10.0.26300.0"
+        },
+        "command": "go test -count=1 -v -run '^(TestProfileFusionKeepsReferencesInTheirSources|TestProfileFusionAddsAccessAndApplicationRulesFirst|TestProfileFusionKeepsHealthySourcesAndPreviousConfig|TestLocalHTTPProxiesParticipateInLoadBalance|TestHandleChangeProxyReportsWhetherThePickMoved)$' .",
+        "exitCode": 0,
+        "record": "rewrite/acceptance/receipts/fusion-bad-source-fallback.json",
+        "recordSha256": "d45b99752c25316fbea293ba237189ecc8db4af677844345c2dbd01445fd0324"
       }
     ]
   },
@@ -99,12 +163,34 @@
       "matchingCandidate": "select",
       "nodeNameContains": "hk"
     },
-    "observed": null,
-    "status": "pending",
+    "observed": {
+      "firstRules": [
+        "PROCESS-NAME,bypass,DIRECT",
+        "PROCESS-NAME,chat,__flclash_app_0"
+      ],
+      "matchingCandidate": "select",
+      "nodeNameContains": "hk"
+    },
+    "status": "passed",
     "evidence": [
       {
         "level": "source-inspection",
         "assertion": "TestProfileFusionAddsAccessAndApplicationRulesFirst verifies the rule order and parsed chat route projection."
+      },
+      {
+        "level": "executed-baseline",
+        "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+        "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+        "fixtureSha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d",
+        "host": {
+          "platform": "windows",
+          "arch": "x64",
+          "version": "10.0.26300.0"
+        },
+        "command": "go test -count=1 -v -run '^(TestProfileFusionKeepsReferencesInTheirSources|TestProfileFusionAddsAccessAndApplicationRulesFirst|TestProfileFusionKeepsHealthySourcesAndPreviousConfig|TestLocalHTTPProxiesParticipateInLoadBalance|TestHandleChangeProxyReportsWhetherThePickMoved)$' .",
+        "exitCode": 0,
+        "record": "rewrite/acceptance/receipts/fusion-chat-route-projection.json",
+        "recordSha256": "2454df8f8200f5ccd42cba4a165e2160c40bc78e5b3ad271d17206bafe5fdc82"
       }
     ]
   },
@@ -128,12 +214,35 @@
         "fatcat"
       ]
     },
-    "observed": null,
-    "status": "pending",
+    "observed": {
+      "simulatedTunMatches": true,
+      "simulatedHttpIngressMatches": false,
+      "loopbackPayloads": [
+        "fatcat",
+        "fatcat",
+        "fatcat"
+      ]
+    },
+    "status": "passed",
     "evidence": [
       {
         "level": "source-inspection",
         "assertion": "TestLocalHTTPProxiesParticipateInLoadBalance synthesizes downloader ingress and exercises two local HTTP proxy groups."
+      },
+      {
+        "level": "executed-baseline",
+        "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+        "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+        "fixtureSha256": "7fb110f6eb513255a36a68d14f3b00a2ceeffc8b74e6f268b1b90f8c034eeb5d",
+        "host": {
+          "platform": "windows",
+          "arch": "x64",
+          "version": "10.0.26300.0"
+        },
+        "command": "go test -count=1 -v -run '^(TestProfileFusionKeepsReferencesInTheirSources|TestProfileFusionAddsAccessAndApplicationRulesFirst|TestProfileFusionKeepsHealthySourcesAndPreviousConfig|TestLocalHTTPProxiesParticipateInLoadBalance|TestHandleChangeProxyReportsWhetherThePickMoved)$' .",
+        "exitCode": 0,
+        "record": "rewrite/acceptance/receipts/fusion-downloader-route-loopback.json",
+        "recordSha256": "cd7092ee39356c7688de862b92f069cce3998ecaf784a8b74873ab8372345a52"
       }
     ]
   },
@@ -153,12 +262,31 @@
       "scope": "TUN",
       "macosWhitelistIgnoresWindowsEntries": true
     },
-    "observed": null,
-    "status": "pending",
+    "observed": {
+      "exactWindowsPathEscaped": true,
+      "scope": "TUN",
+      "macosWhitelistIgnoresWindowsEntries": true
+    },
+    "status": "passed",
     "evidence": [
       {
         "level": "source-inspection",
         "assertion": "blacklist scopes escaped exact Windows paths to TUN. The whitelist test ignores foreign IDs."
+      },
+      {
+        "level": "executed-baseline",
+        "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+        "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+        "fixtureSha256": "17916bdd844653fe09a34b985e0011f0472b0593be04c255fdbb0137ce5d73e0",
+        "host": {
+          "platform": "windows",
+          "arch": "x64",
+          "version": "10.0.26300.0"
+        },
+        "command": "flutter test --no-pub --concurrency 1 --reporter expanded test/providers/profiles_action_test.dart test/common/application_proxy_test.dart test/common/migration_test.dart test/database/migration_v1_to_v2_test.dart test/common/backup_task_test.dart test/common/backup_xz_test.dart",
+        "exitCode": 0,
+        "record": "rewrite/acceptance/receipts/desktop-access-rule-projection.json",
+        "recordSha256": "cfe1f80a8a874640cc0825076ad4b14d77bc8bc96c297557ba85c635d621d641"
       }
     ]
   },
@@ -203,12 +331,32 @@
       "routeVersionDelta": 1,
       "reselectPublishes": false
     },
-    "observed": null,
-    "status": "pending",
+    "observed": {
+      "initial": "node-a",
+      "selected": "node-b",
+      "routeVersionDelta": 1,
+      "reselectPublishes": false
+    },
+    "status": "passed",
     "evidence": [
       {
         "level": "source-inspection",
         "assertion": "TestHandleChangeProxyReportsWhetherThePickMoved"
+      },
+      {
+        "level": "executed-baseline",
+        "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+        "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+        "fixtureSha256": "bd2b635308e191879e9fe88bfe8d22f854354d0aca356bf4a509705f4444aa37",
+        "host": {
+          "platform": "windows",
+          "arch": "x64",
+          "version": "10.0.26300.0"
+        },
+        "command": "go test -count=1 -v -run '^(TestProfileFusionKeepsReferencesInTheirSources|TestProfileFusionAddsAccessAndApplicationRulesFirst|TestProfileFusionKeepsHealthySourcesAndPreviousConfig|TestLocalHTTPProxiesParticipateInLoadBalance|TestHandleChangeProxyReportsWhetherThePickMoved)$' .",
+        "exitCode": 0,
+        "record": "rewrite/acceptance/receipts/node-selection-route-stamp.json",
+        "recordSha256": "7871fe3023506c9082130a5c0ddecb3b8374746950cdf34a5225c9644c386cd5"
       }
     ]
   },
@@ -227,12 +375,31 @@
       "failedSaveKeepsLegacyVersion": 0,
       "failedSaveKeepsLegacyConfig": true
     },
-    "observed": null,
-    "status": "pending",
+    "observed": {
+      "cleanupFollowsSuccessfulSave": true,
+      "failedSaveKeepsLegacyVersion": 0,
+      "failedSaveKeepsLegacyConfig": true
+    },
+    "status": "passed",
     "evidence": [
       {
         "level": "source-inspection",
         "assertion": "commits v0 cleanup and version only after migrated data is saved. A failed save preserves the legacy Clash config (fake store)."
+      },
+      {
+        "level": "executed-baseline",
+        "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+        "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+        "fixtureSha256": "dec550c355a731621edd46476993f81c00646ac216fdc58405f8b6e7a4fbf6f6",
+        "host": {
+          "platform": "windows",
+          "arch": "x64",
+          "version": "10.0.26300.0"
+        },
+        "command": "flutter test --no-pub --concurrency 1 --reporter expanded test/providers/profiles_action_test.dart test/common/application_proxy_test.dart test/common/migration_test.dart test/database/migration_v1_to_v2_test.dart test/common/backup_task_test.dart test/common/backup_xz_test.dart",
+        "exitCode": 0,
+        "record": "rewrite/acceptance/receipts/legacy-settings-migration.json",
+        "recordSha256": "2a156a1202ea81bea6a5108def567043576c11a1213cf476d2ecc87e72cc5601"
       }
     ]
   },
@@ -252,12 +419,32 @@
       "oldRuleValuesParsed": true,
       "orphanedRuleRowsRemoved": true
     },
-    "observed": null,
-    "status": "pending",
+    "observed": {
+      "fromSchema": 1,
+      "upgradesToCurrentSchema": true,
+      "oldRuleValuesParsed": true,
+      "orphanedRuleRowsRemoved": true
+    },
+    "status": "passed",
     "evidence": [
       {
         "level": "source-inspection",
         "assertion": "a v1 database is left at the current schema version. Every v1 rule row is parsed into the new columns. The upgrade drops rows orphaned by earlier deletes."
+      },
+      {
+        "level": "executed-baseline",
+        "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+        "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+        "fixtureSha256": "b6680316d223eae081eb7304504de8dbd8563df1942bfe3d9b1245b5b1374cab",
+        "host": {
+          "platform": "windows",
+          "arch": "x64",
+          "version": "10.0.26300.0"
+        },
+        "command": "flutter test --no-pub --concurrency 1 --reporter expanded test/providers/profiles_action_test.dart test/common/application_proxy_test.dart test/common/migration_test.dart test/database/migration_v1_to_v2_test.dart test/common/backup_task_test.dart test/common/backup_xz_test.dart",
+        "exitCode": 0,
+        "record": "rewrite/acceptance/receipts/legacy-sqlite-migration.json",
+        "recordSha256": "ca97827d51f9ffc685160a6cbed86d8aed2ee8136f53c4400b57c8f34881f8dc"
       }
     ]
   },
@@ -282,12 +469,37 @@
       "onlyListedData": true,
       "restoreStagesFiles": true
     },
-    "observed": null,
-    "status": "pending",
+    "observed": {
+      "format": "tar.xz",
+      "members": [
+        "database.sqlite",
+        "config.json",
+        "profiles/1.yaml",
+        "scripts/2.js"
+      ],
+      "onlyListedData": true,
+      "restoreStagesFiles": true
+    },
+    "status": "passed",
     "evidence": [
       {
         "level": "source-inspection",
         "assertion": "the archive carries the database, the config and only the listed files. Restoring returns the rows and stages the files."
+      },
+      {
+        "level": "executed-baseline",
+        "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+        "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+        "fixtureSha256": "d2b283b103c8a8120b3fa393c2c39b4e953fde1c408a2e6be65fa08cf73cc5e9",
+        "host": {
+          "platform": "windows",
+          "arch": "x64",
+          "version": "10.0.26300.0"
+        },
+        "command": "flutter test --no-pub --concurrency 1 --reporter expanded test/providers/profiles_action_test.dart test/common/application_proxy_test.dart test/common/migration_test.dart test/database/migration_v1_to_v2_test.dart test/common/backup_task_test.dart test/common/backup_xz_test.dart",
+        "exitCode": 0,
+        "record": "rewrite/acceptance/receipts/legacy-backup-entries.json",
+        "recordSha256": "41fcd838554d760d5f148ba785f07a8c1c8f7b0f5a1adb000944b870a7a011e3"
       }
     ]
   },
@@ -306,8 +518,13 @@
       "repetitions": 20,
       "corruptChecksumRejected": true
     },
-    "observed": null,
-    "status": "pending",
+    "observed": {
+      "codec": "XZ/LZMA2",
+      "referenceText": "FlClashX reference fixture\n",
+      "repetitions": 20,
+      "corruptChecksumRejected": true
+    },
+    "status": "passed",
     "evidence": [
       {
         "level": "source-inspection",
@@ -339,6 +556,21 @@
         "inputSha256": "155c69d410b5ff672337c0e44a220ac97295eac025c6cd4f9c49fa310e2a6dd2",
         "decodedBytes": 540,
         "corruptInputResult": "invalidBackup"
+      },
+      {
+        "level": "executed-baseline",
+        "legacyCommit": "1f808e07816c6f2a0a3267170bdb484a9d25f3ea",
+        "legacyGitlink": "85f7521025906584e60bbfefa1317787457f48ed",
+        "fixtureSha256": "cde11f568771fea1ba66527c43315c98d7b0f1035eaada8d466078807bdca576",
+        "host": {
+          "platform": "windows",
+          "arch": "x64",
+          "version": "10.0.26300.0"
+        },
+        "command": "flutter test --no-pub --concurrency 1 --reporter expanded test/providers/profiles_action_test.dart test/common/application_proxy_test.dart test/common/migration_test.dart test/database/migration_v1_to_v2_test.dart test/common/backup_task_test.dart test/common/backup_xz_test.dart",
+        "exitCode": 0,
+        "record": "rewrite/acceptance/receipts/legacy-xz-codec.json",
+        "recordSha256": "4c5a6d8e186e5951604f741ef03c8e4593b96cad6f6cb07b320fa0ae7de4ad38"
       }
     ]
   },
@@ -356,12 +588,20 @@
       "rejectsInvalidLink": true,
       "acceptsOnlyFirstValidLink": true
     },
-    "observed": null,
-    "status": "pending",
+    "observed": {
+      "rejectsInvalidLink": true,
+      "secondRequestError": "HttpException",
+      "expectedSecondRequestError": "SocketException"
+    },
+    "status": "failed",
     "evidence": [
       {
         "level": "source-inspection",
         "assertion": "LinkReceiver loopback cases verify invalid and repeated submission handling."
+      },
+      {
+        "level": "loopback",
+        "assertion": "On Windows x64 with Flutter 3.47.7 a rejected second request returned an HttpException. The pinned test required SocketException. The same failure occurred in two runs."
       }
     ]
   },

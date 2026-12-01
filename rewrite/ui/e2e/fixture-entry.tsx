@@ -57,7 +57,8 @@ function withTakeover(takeover: Partial<TakeoverState>): AppSnapshot {
 
 function initialSnapshot(): AppSnapshot {
   switch (fixtureName) {
-    case 'empty': return empty;
+    case 'empty':
+    case 'diagnosticSafe': return empty;
     case 'denied': return parseSnapshot(scenarios.permissionDenied);
     case 'rollback': return parseSnapshot(scenarios.replacementFailed);
     case 'receiptFirst':
@@ -207,6 +208,7 @@ async function read(request: ReadRequest): Promise<ReadReply> {
       };
     }
     case 'profiles': {
+      if (fixtureName === 'diagnosticSafe') throw { ...contractError('unsupported_config'), field: 'diagnosticMode' };
       const { query } = request;
       if (query.kind === 'list') return { kind: 'profiles', reply: { kind: 'list', list: profileList() } };
       const detail = getProfile(query.id);

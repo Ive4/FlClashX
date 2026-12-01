@@ -198,10 +198,7 @@ impl DesktopService {
     }
 
     fn profiles(&self) -> Result<Arc<ProfileStore>, AppError> {
-        self.0
-            .profiles
-            .clone()
-            .ok_or_else(|| AppError::new(ErrorCode::UnsupportedConfig))
+        self.0.profiles.clone().ok_or_else(diagnostic_mode_error)
     }
 
     fn admit_profile_write(&self, id: &RequestId) -> Result<Arc<()>, AppError> {
@@ -440,6 +437,17 @@ impl AppCommandService for DesktopService {
     }
 
     async fn write(&self, request: WriteRequest) -> WriteResult {
+        let needs_regular_host = matches!(
+            request.action,
+            WriteAction::Backup {
+                action: BackupAction::Preview { .. }
+            } | WriteAction::Native {
+                action: NativeAction::SelectFile {}
+            }
+        );
+        if needs_regular_host {
+            self.0.require_regular_host()?;
+        }
         if let WriteAction::Profiles { action } = request.action {
             return self.profile_write(request.request_id, action).await;
         }
@@ -454,10 +462,16 @@ impl AppCommandService for DesktopService {
             let service = self.0.clone();
             return blocking(move || {
                 let _guards = (admission, permit);
-                let receipt = service.restores.restore(&store, id, &restore)?;
-                service
-                    .host
-                    .publish_saved_profile_revision(store.profile_config_revisions()?.0);
+                let receipt = if let Some(receipt) = store.legacy_restore_receipt(&id, &restore)? {
+                    receipt
+                } else {
+                    service.require_regular_host()?;
+                    let receipt = service.restores.restore(&store, id, &restore)?;
+                    service
+                        .host
+                        .publish_saved_profile_revision(store.profile_config_revisions()?.0);
+                    receipt
+                };
                 Ok(WriteReply::Backup {
                     reply: BackupReply::Restore { receipt },
                 })
@@ -548,12 +562,10 @@ impl AppCommandService for DesktopService {
                         ) =>
                         {
                             blocking(move || {
-                                if service.profiles.is_none() {
-                                    return Err(AppError::new(ErrorCode::UnsupportedConfig));
-                                }
-                                let grant = service
-                                    .dialogs
-                                    .select_profile_file()
+                                service.require_regular_host()?;
+                                let selected = service.dialogs.select_profile_file();
+                                service.require_regular_host()?;
+                                let grant = selected
                                     .map(|path| service.profile_io.grant(path))
                                     .transpose()
                                     .map_err(|_| AppError::new(ErrorCode::PermissionDenied))?;
@@ -579,6 +591,7 @@ impl AppCommandService for DesktopService {
                                 let permit = service.profile_writes.clone().lock_owned().await;
                                 blocking(move || {
                                     let _permit = permit;
+                                    service.require_regular_host()?;
                                     let preview = service.restores.preview(
                                         &service.profile_io,
                                         store.profile_config_revisions()?.0,
@@ -605,16 +618,40 @@ impl AppCommandService for DesktopService {
                 receiver
             }
         };
-        reply
+        let reply = reply
             .wait_for(Option::is_some)
             .await
             .map_err(|_| AppError::new(ErrorCode::StaleSession))?
             .clone()
-            .expect("write result")
+            .expect("write result")?;
+        if needs_regular_host {
+            self.0.require_regular_host()?;
+        }
+        if let WriteReply::Backup {
+            reply: BackupReply::Preview { preview },
+        } = &reply
+        {
+            self.0.restores.ensure_current(&preview.preview_id)?;
+        }
+        Ok(reply)
+    }
+}
+
+fn diagnostic_mode_error() -> AppError {
+    AppError {
+        field: Some("diagnosticMode".into()),
+        ..AppError::new(ErrorCode::UnsupportedConfig)
     }
 }
 
 impl Service {
+    fn require_regular_host(&self) -> Result<(), AppError> {
+        if self.host.is_safe_mode() {
+            return Err(diagnostic_mode_error());
+        }
+        Ok(())
+    }
+
     async fn rpc(&self, live: &LiveCore) -> Result<LeaseRpc, AppError> {
         self.host.confirm_core(live, None)?;
         self.core.rpc(Some(live.lease.pid)).await
