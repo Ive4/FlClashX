@@ -50,7 +50,7 @@ export const SettingsPage = memo(function SettingsPage({ mode }: { mode: Mode | 
           <IosGroupLink to="/settings/rules" icon={Route} label="应用与分流" detail={mode ? modeLabels[mode] : undefined} />
         </IosGroupedSection>
         <IosGroupedSection title="数据恢复">
-          <IosGroupLink to="/settings/legacy-restore" icon={ArchiveRestore} label="恢复旧版加密订阅" />
+          <IosGroupLink to="/settings/legacy-restore" icon={ArchiveRestore} label="恢复旧版订阅" />
         </IosGroupedSection>
         <IosGroupedSection title="日志与诊断">
           <IosGroupLink to="/records" icon={FileClock} label="连接记录" />

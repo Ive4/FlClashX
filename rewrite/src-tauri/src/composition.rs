@@ -17,9 +17,7 @@ use flclash_contracts::{
     model::{AppError, CredentialRef, ErrorCode, FileGrant, ProfileId, ProfileRevision, RequestId},
     ports::{CorePort, TakeoverRequirements},
     records::{FeedCompleteness, RecordFeed, RecordsPage},
-    runtime::{
-        AppEvent, AppSnapshot, Capabilities, CoreSnapshot, CoreStatus, RuntimeDetail, RuntimePhase,
-    },
+    runtime::{AppEvent, AppSnapshot, Capabilities, CoreStatus, RuntimeDetail, RuntimePhase},
     wire::{
         BackupAction, BackupReply, NativeAction, NativeReply, ProfileAction, ProfileQuery,
         ProfileReadReply, ProfileWriteReply, ReadReply, ReadRequest, RecordAction, RecordQuery,
@@ -34,7 +32,7 @@ use flclash_core_adapter::{
 };
 use flclash_desktop_host::{
     AppliedProfileSource, AttachmentCredential, BackgroundHost, BootConfig, DesktopHost,
-    HostIntent, HostStateEvent, LeaseIdentity, LiveCore, ProcessTiming,
+    HostIntent, HostStateEvent, LeaseIdentity, LiveCore, ProcessTiming, ProfileApply,
 };
 use tokio::sync::{Semaphore, broadcast, watch};
 
@@ -542,12 +540,10 @@ fn apply_profile(
             ..AppError::new(ErrorCode::ValidationFailed)
         });
     }
-    if let Some(live) = pending.live() {
-        let (receipt, observed) = tokio::runtime::Handle::current().block_on(
-            apply_running_profile(host, store, core, live, id, expected, inputs, &authored),
-        )?;
-        pending.commit(primary, receipt.clone(), Some(observed.observation));
-        return Ok(receipt);
+    if pending.live().is_some() {
+        return tokio::runtime::Handle::current().block_on(apply_running_profile(
+            host, store, core, pending, primary, id, expected, inputs, &authored,
+        ));
     }
     if !authored.is_empty() {
         tokio::runtime::Handle::current()
@@ -562,15 +558,19 @@ async fn apply_running_profile(
     host: &DesktopHost,
     store: &ProfileStore,
     core: &Sidecar,
-    live: &LiveCore,
+    pending: ProfileApply,
+    primary: ProfileId,
     id: RequestId,
     expected: &ProfileRevision,
     inputs: ProfileInputs,
     authored: &[ProfileId],
-) -> Result<(ApplyReceipt, CoreSnapshot), AppError> {
-    core.validate_stopped_profile(inputs.clone(), authored)
-        .await?;
+) -> Result<ApplyReceipt, AppError> {
+    if !authored.is_empty() {
+        core.validate_stopped_profile(inputs.clone(), authored)
+            .await?;
+    }
     let _mutation = core.mutations.lock().await;
+    let live = pending.live().expect("running apply has a live lease");
     host.confirm_core(live, None)?;
     let rpc = core.rpc(Some(live.lease.pid)).await?;
     let client = RustCoreClient::new(rpc.clone());
@@ -606,14 +606,23 @@ async fn apply_running_profile(
         Ok((saved, observed))
     }
     .await;
-    if client
-        .settle_activation(&receipt.saved_revision, result.is_ok())
-        .await
-        .is_err()
-    {
-        fault();
+    match result {
+        Ok((saved, observed)) => {
+            pending.commit(primary, saved.clone(), Some(observed.observation));
+            Ok(saved)
+        }
+        Err(error) => {
+            if client
+                .rollback_activation(&receipt.saved_revision)
+                .await
+                .is_err()
+                || rpc.disconnected()
+            {
+                fault();
+            }
+            Err(error)
+        }
     }
-    result
 }
 
 pub(crate) fn profile_codec() -> ProfileCodec {

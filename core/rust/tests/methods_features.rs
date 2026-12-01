@@ -257,8 +257,8 @@ fn profile_age_validates_hybrid_identity_and_authenticates_binary_payload() {
 }
 
 #[test]
-fn encrypted_provider_key_reports_unsupported_path_without_secret() {
-    let secret = AGE_HYBRID_KEY.trim();
+fn invalid_encrypted_provider_key_reports_path_without_secret() {
+    let secret = "AGE-SECRET-KEY-PQ-1INVALID";
     let error = extras::validate(&json!({
         "proxy-providers": {
             "encrypted": { "type": "file", "path": "nodes.age", "age-secret-key": secret }

@@ -26,6 +26,8 @@ struct Pending {
     expires: Instant,
     migration: Arc<LegacyAgeMigration>,
     revision: ProfileRevision,
+    scope: RestoreScope,
+    policy: ConflictPolicy,
     timer: tokio::task::JoinHandle<()>,
 }
 
@@ -73,7 +75,7 @@ impl LegacyRestores {
         let staged = migration.preview();
         let preview_id = RestorePreviewId(Uuid::new_v4());
         let mut compatible_profile_ids = Vec::new();
-        let mut issues = Vec::new();
+        let mut issues = migration.archive_issues();
         for profile in staged.profiles {
             if profile.needs_age_identity {
                 issues.push(AppError {
@@ -101,6 +103,8 @@ impl LegacyRestores {
             expires,
             migration: Arc::new(migration),
             revision,
+            scope: scope.clone(),
+            policy,
             timer,
         });
         Ok(RestorePreview {
@@ -141,6 +145,9 @@ impl LegacyRestores {
         let (migration, revision) = {
             let slot = self.0.lock().unwrap();
             let pending = self.current(&slot, &request.preview_id)?;
+            if pending.scope != request.scope || pending.policy != request.policy {
+                return Err(stale_preview());
+            }
             (pending.migration.clone(), pending.revision.clone())
         };
         let receipt = store.restore_legacy_age_profiles(id, request, &migration, &revision)?;

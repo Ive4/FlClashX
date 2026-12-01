@@ -19,9 +19,12 @@ function restoreError(reason: unknown) {
     switch (reason.field) {
       case 'diagnosticMode': return '诊断模式下无法恢复订阅。请以常规模式重新打开应用。';
       case 'fileGrant': case 'legacyDatabase': case 'legacySchema':
-        return '请选择旧版 FlClash 的 database.sqlite（支持数据库版本 23 至 26）';
+        return '请选择旧版 FlClash 数据库或本地备份。';
+      case 'legacyArchive': return '备份格式无效或内容损坏。请选择旧版 FlClash 导出的 tar.xz 或 ZIP 备份。';
+      case 'legacyArchiveSize': return '备份超过可恢复的大小上限。';
+      case 'legacyBackupVersion': return '此备份的数据版本暂不支持恢复。';
       case 'legacySnapshot': return '请完全退出旧版 FlClash，再重新选择数据库';
-      case 'previewId': return '预览已失效，请重新选择数据库';
+      case 'previewId': return '预览已失效，请重新选择源文件';
       case 'legacyProfiles': return `配置 ${reason.profile_id ?? ''} 的 ID 或名称已存在，本次恢复已取消`;
     }
   }
@@ -30,6 +33,11 @@ function restoreError(reason: unknown) {
 
 function issueMessage(issue: AppError) {
   if (issue.field === 'ageCredential') return `配置 ${issue.profile_id} 需要重新授权 age 身份`;
+  if (issue.field === 'legacyScripts') return '备份中的脚本仍保存在原文件中。';
+  if (issue.field === 'legacyProviders') return '备份中的 Provider 资源仍保存在原文件中。';
+  if (issue.field === 'legacySecureFiles') return '备份中的证书及其他受保护文件仍保存在原文件中。';
+  if (issue.field === 'legacyOtherFiles') return '备份中的其他资源仍保存在原文件中。';
+  if (issue.field === 'legacyLocalProfiles') return '备份中的本地文件和自定义配置仍保存在原文件中。';
   return restoreError(issue);
 }
 
@@ -104,12 +112,12 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
 
   const issues = stage.kind === 'preview' ? stage.preview.issues : stage.kind === 'done' ? stage.receipt.issues : [];
   return <>
-    <PageTitle back={{ to: '/settings', label: '设置' }}>恢复旧版加密订阅</PageTitle>
+    <PageTitle back={{ to: '/settings', label: '设置' }}>恢复旧版订阅</PageTitle>
     <Card className="space-y-3 p-4">
-      <p>完全退出旧版 FlClash 后，选择其数据目录中的 database.sqlite。保留同目录下的 profiles 文件夹和设置文件。</p>
+      <p>选择旧版 FlClash 导出的 tar.xz 或 ZIP 备份。也可完全退出旧版 FlClash 后选择数据目录中的 database.sqlite。</p>
       {navigator.userAgent.includes('Windows') && <p className="ios-detail">Windows 默认位置为 <code>{'%APPDATA%\\com.follow\\clash\\database.sqlite'}</code>。</p>}
-      <p className="ios-detail">仅恢复 age 加密订阅。遇到相同的配置 ID 或名称时，整批恢复将取消。</p>
-      <Button variant="outline" disabled={!enabled || pending || (stage.kind === 'checking' || stage.kind === 'readFailed' || stage.kind === 'diagnostic')} onClick={() => void run(select)}>选择旧版数据库</Button>
+      <p className="ios-detail">备份支持普通和 age 加密订阅。直接选择数据库时，仅恢复 age 加密订阅。遇到相同的配置 ID 或名称时，整批恢复将取消。</p>
+      <Button variant="outline" disabled={!enabled || pending || (stage.kind === 'checking' || stage.kind === 'readFailed' || stage.kind === 'diagnostic')} onClick={() => void run(select)}>选择旧版数据库或备份</Button>
       {stage.kind === 'readFailed' && <Button variant="plain" onClick={() => setCheck((value) => value + 1)}>重新读取</Button>}
       {stage.kind === 'preview' && <>
         <p role="status">可恢复 {stage.preview.compatibleProfileIds.length} 个订阅</p>
@@ -119,7 +127,7 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
         <p role="status">已恢复 {stage.receipt.restoredProfileIds.length} 个订阅</p>
         <Button asChild variant="outline"><Link to="/profiles">查看配置</Link></Button>
       </>}
-      {issues.map((issue) => <p key={issue.profile_id} role="status">{issueMessage(issue)}</p>)}
+      {issues.map((issue) => <p key={`${issue.field}:${issue.profile_id}`} role="status">{issueMessage(issue)}</p>)}
       {error && <p role="alert" className="text-error">{error}</p>}
     </Card>
   </>;

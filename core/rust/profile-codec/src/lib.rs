@@ -8,13 +8,12 @@ pub mod links;
 
 pub const MAX_PROFILE_BYTES: u64 = 128 * 1024 * 1024;
 
-pub fn decrypt_bytes(bytes: &[u8], secret: &str) -> Result<Vec<u8>> {
-    use std::io::Read;
-    if !bytes.starts_with(b"-----BEGIN AGE ENCRYPTED FILE-----")
-        && !bytes.starts_with(b"age-encryption.org/v1")
-    {
-        return Ok(bytes.to_vec());
-    }
+pub fn is_age_payload(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"-----BEGIN AGE ENCRYPTED FILE-----")
+        || bytes.starts_with(b"age-encryption.org/v1")
+}
+
+fn age_identities(secret: &str) -> Result<Vec<Box<dyn age::Identity>>> {
     let identities = secret
         .lines()
         .map(str::trim)
@@ -24,6 +23,19 @@ pub fn decrypt_bytes(bytes: &[u8], secret: &str) -> Result<Vec<u8>> {
     if identities.is_empty() {
         bail!("An age secret key is required to decrypt this profile");
     }
+    Ok(identities)
+}
+
+pub fn valid_age_identity(secret: &str) -> bool {
+    age_identities(secret).is_ok()
+}
+
+pub fn decrypt_bytes(bytes: &[u8], secret: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+    if !is_age_payload(bytes) {
+        return Ok(bytes.to_vec());
+    }
+    let identities = age_identities(secret)?;
     let input = age::armor::ArmoredReader::new(bytes);
     let decryptor = age::Decryptor::new(input)?;
     let reader = decryptor.decrypt(identities.iter().map(Box::as_ref))?;

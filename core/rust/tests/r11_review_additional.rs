@@ -1,5 +1,5 @@
 use flclash::{core::Core, profile::MAX_PROFILE_BYTES};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
@@ -162,7 +162,9 @@ async fn first_activation_can_fetch_via_a_candidate_group() {
     let (address, peer) = peer(payload, None).await;
     let home = tempfile::tempdir().unwrap();
     let core = initialized(home.path()).await;
-    let yaml = format!("proxy-providers: {{feed: {{type: http, proxy: fetch, url: 'http://{address}/feed'}}}}\nproxy-groups: [{{name: fetch, type: select, proxies: [DIRECT]}}]\nrules: ['MATCH,DIRECT']");
+    let yaml = format!(
+        "proxy-providers: {{feed: {{type: http, proxy: fetch, url: 'http://{address}/feed'}}}}\nproxy-groups: [{{name: fetch, type: select, proxies: [DIRECT]}}]\nrules: ['MATCH,DIRECT']"
+    );
     let compiled = compile(&core, json!([{"id":"1","yaml":yaml}])).await;
     let reply = activate(&core, None, "1", &compiled).await;
     core.shutdown().await;
@@ -177,7 +179,9 @@ async fn failed_candidate_discards_new_provider_cache() {
     let home = tempfile::tempdir().unwrap();
     let core = initialized(home.path()).await;
     original(&core).await;
-    let good = format!("proxy-providers: {{feed: {{type: http, url: 'http://{address}/feed'}}}}\nrules: ['MATCH,DIRECT']");
+    let good = format!(
+        "proxy-providers: {{feed: {{type: http, url: 'http://{address}/feed'}}}}\nrules: ['MATCH,DIRECT']"
+    );
     let missing = "proxy-providers: {missing: {type: file, path: missing.yaml}}";
     let compiled = compile(
         &core,
@@ -265,7 +269,9 @@ async fn remote_provider_payload_is_loaded_when_reload_returns() {
     let home = tempfile::tempdir().unwrap();
     let core = initialized(home.path()).await;
     original(&core).await;
-    let yaml = format!("proxy-providers: {{feed: {{type: http, url: 'http://{address}/feed'}}}}\nproxy-groups: [{{name: exit, type: select, use: [feed]}}]\nrules: ['MATCH,exit']");
+    let yaml = format!(
+        "proxy-providers: {{feed: {{type: http, url: 'http://{address}/feed'}}}}\nproxy-groups: [{{name: exit, type: select, use: [feed]}}]\nrules: ['MATCH,exit']"
+    );
     let compiled = compile(&core, json!([{"id":"1","yaml":yaml}])).await;
     let reply = activate(&core, Some("1"), "2", &compiled).await;
     assert_eq!(reply["result"]["runningRevision"], "2", "{reply}");
@@ -276,6 +282,106 @@ async fn remote_provider_payload_is_loaded_when_reload_returns() {
     );
     core.shutdown().await;
     server.abort();
+}
+
+#[tokio::test]
+async fn age_provider_opens_file_and_http_and_reuses_ciphertext_after_failed_refresh() {
+    use age::secrecy::ExposeSecret;
+    use std::io::Write;
+
+    fn encrypted(identity: &age::x25519::Identity, text: &str) -> Vec<u8> {
+        let recipient = identity.to_public();
+        let engine =
+            age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+                .unwrap();
+        let mut writer = engine.wrap_output(Vec::new()).unwrap();
+        writer.write_all(text.as_bytes()).unwrap();
+        writer.finish().unwrap()
+    }
+
+    let room = tempfile::tempdir().unwrap();
+    let identity = age::x25519::Identity::generate();
+    let secret = identity.to_string();
+    let wrong = age::x25519::Identity::generate();
+    let payload = "proxies: [{name: protected-proxy, type: http, server: 127.0.0.1, port: 1}]";
+    let original = encrypted(&identity, payload);
+    let encrypted_file = "fixture-proxy.age";
+    std::fs::write(room.path().join(encrypted_file), &original).unwrap();
+    let current = Arc::new(std::sync::Mutex::new(original.clone()));
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = server.local_addr().unwrap();
+    let served = Arc::clone(&current);
+    let handler = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = server.accept().await {
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+                match socket.read_u8().await {
+                    Ok(byte) => request.push(byte),
+                    Err(_) => break,
+                }
+            }
+            let body = served.lock().unwrap().clone();
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            if socket.write_all(header.as_bytes()).await.is_ok() {
+                let _ = socket.write_all(&body).await;
+            }
+        }
+    });
+    let profile = json!({
+        "proxy-providers": {
+            "age-file": {"type":"file", "path":encrypted_file, "age-secret-key":secret.expose_secret()},
+            "age-http": {"type":"http", "url":format!("http://{address}/feed"), "interval":3600, "age-secret-key":secret.expose_secret()},
+        },
+        "rules": ["MATCH,DIRECT"],
+    });
+    for round in 0..2 {
+        let core = Core::new_ephemeral_rewrite();
+        assert_eq!(
+            call(&core, "initClash", json!({"home-dir":room.path()})).await["result"]["runtime-storage"],
+            "memory"
+        );
+        let compiled = compile(&core, json!([{"id":"1","yaml":profile.to_string()}])).await;
+        let document = &compiled["result"]["document"];
+        let providers = document["proxy-providers"].as_object().unwrap();
+        let name = providers
+            .keys()
+            .find(|key| key.ends_with("age-http"))
+            .unwrap();
+        let path = room.path().join(providers[name]["path"].as_str().unwrap());
+        assert_eq!(
+            activate(&core, None, "1", &compiled).await["result"]["runningRevision"],
+            "1"
+        );
+        let all = call(&core, "getExternalProviders", Value::Null).await;
+        assert_eq!(all["result"].as_array().unwrap().len(), 2);
+        assert!(
+            all["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["count"] == 1)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(!room.path().join("config.yaml").exists());
+        if round == 0 {
+            *current.lock().unwrap() = encrypted(&wrong, payload);
+            let result = call(&core, "updateExternalProvider", json!(name)).await;
+            assert_eq!(result["error"]["code"], "provider_update_error");
+            assert!(!result.to_string().contains(secret.expose_secret()));
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            let retained = call(&core, "getExternalProvider", json!(name)).await;
+            assert_eq!(retained["result"]["count"], 1);
+            handler.abort();
+        }
+        core.shutdown().await;
+    }
+    assert_eq!(
+        std::fs::read(room.path().join(encrypted_file)).unwrap(),
+        original
+    );
 }
 
 #[tokio::test]
@@ -355,7 +461,9 @@ async fn rejected_http_provider_revision_leaves_no_candidate_cache() {
         .share_mode(3)
         .open(&config)
         .unwrap();
-    let yaml = format!("proxy-providers: {{feed: {{type: http, url: 'http://{address}/feed', interval: 3600}}}}\nrules: ['MATCH,REJECT']");
+    let yaml = format!(
+        "proxy-providers: {{feed: {{type: http, url: 'http://{address}/feed', interval: 3600}}}}\nrules: ['MATCH,REJECT']"
+    );
     let compiled = compile(&core, json!([{"id":"1","yaml":yaml}])).await;
     let rejected = activate(&core, Some("1"), "2", &compiled).await;
     assert!(

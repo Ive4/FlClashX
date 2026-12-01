@@ -11,7 +11,7 @@ use flclash_config_data::{
     Download, DownloadRequest, DownloadSettings, GrantedFile, ImportIdentity, ProfileIo,
     SUBSCRIPTION_USERINFO_HEADER, SourceAccessError, SubscriptionRoute,
 };
-use flclash_config_data::{LegacyAgeMigration, ProfileCodec};
+use flclash_config_data::{LegacyAgeMigration, LegacyArchive, ProfileCodec};
 use flclash_contracts::model::{AppError, CredentialRef, ErrorCode, FileGrant};
 use flclash_desktop_host::AttachmentCredential;
 use reqwest::header::{AUTHORIZATION, CONTENT_DISPOSITION, LOCATION};
@@ -33,7 +33,7 @@ pub struct SystemProfileDialogs;
 impl ProfileDialogs for SystemProfileDialogs {
     fn select_profile_file(&self) -> Option<PathBuf> {
         rfd::FileDialog::new()
-            .set_title("选择配置文件或旧版数据库")
+            .set_title("选择配置文件或旧版数据库和备份")
             .pick_file()
     }
 
@@ -228,15 +228,31 @@ impl NativeProfileIo {
             grants.retain(|grant| grant.issued.elapsed() < Duration::from_secs(600));
             let grant = grants
                 .iter()
-                .find(|grant| &grant.token == token)
+                .find(|grant| &grant.token == token && grant.purpose == GrantPurpose::Profile)
                 .ok_or_else(grant_error)?;
-            (
-                grant.file.try_clone().map_err(|_| grant_error())?,
-                grant.legacy.clone().ok_or_else(grant_error)?,
-            )
+            if grant.name == "database.sqlite" && grant.legacy.is_none() {
+                return Err(grant_error());
+            }
+            (grant.file.clone(), grant.legacy.clone())
+        };
+        let Some(binding) = binding else {
+            let before = file.metadata().map_err(|_| grant_error())?;
+            let archive = LegacyArchive::read(FileReader {
+                file: file.clone(),
+                offset: 0,
+            })?;
+            let after = file.metadata().map_err(|_| grant_error())?;
+            if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
+                return Err(grant_error());
+            }
+            return LegacyAgeMigration::stage_archive(&archive, codec);
         };
         binding.verify()?;
-        let snapshot = LegacyAgeMigration::stage_selected(&binding.root, file, codec)?;
+        let snapshot = LegacyAgeMigration::stage_selected(
+            &binding.root,
+            file.try_clone().map_err(|_| grant_error())?,
+            codec,
+        )?;
         binding.verify()?;
         Ok(snapshot)
     }

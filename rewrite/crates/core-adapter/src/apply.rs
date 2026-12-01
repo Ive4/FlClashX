@@ -50,17 +50,10 @@ impl<R: CoreRpc> RustCoreClient<R> {
             .await
     }
 
-    pub async fn settle_activation(
-        &self,
-        revision: &ProfileRevision,
-        commit: bool,
-    ) -> Result<(), AppError> {
+    pub async fn rollback_activation(&self, revision: &ProfileRevision) -> Result<(), AppError> {
         let response = self
             .rpc
-            .call(
-                "settleRewriteActivation",
-                json!({"revision":revision,"commit":commit}),
-            )
+            .call("rollbackRewriteActivation", json!({"revision":revision}))
             .await?;
         if response != true {
             return Err(RpcError::Protocol.into());

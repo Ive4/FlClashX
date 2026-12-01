@@ -128,6 +128,12 @@ impl Core {
     }
 
     fn with_mode(mode: RunMode) -> Arc<Self> {
+        let _ = meow_config::proxy_provider::set_provider_age_codec(
+            meow_config::proxy_provider::ProviderAgeCodec {
+                validate: flclash_profile_codec::valid_age_identity,
+                decrypt: |bytes, secret| flclash_profile_codec::decrypt_bytes(bytes, secret).ok(),
+            },
+        );
         let (logs, mut receiver) = broadcast::channel(256);
         let _ = tracing_subscriber::registry()
             .with(LogBroadcastLayer { tx: logs.clone() })
@@ -752,8 +758,7 @@ impl Core {
                 "A running desktop rewrite is required for provisional activation",
             ));
         }
-        if state.previous_activation.is_some()
-            || expected != running
+        if expected != running
             || expected.is_some_and(|prior| (prior.len(), prior) >= (revision.len(), revision))
             || (!self.ephemeral_rewrite()
                 && engine.is_none()
@@ -813,17 +818,14 @@ impl Core {
         Ok(json!({"runningRevision":revision,"effect":effect}))
     }
 
-    async fn settle_rewrite_activation(&self, request: &Value) -> protocol::Result<Value> {
+    async fn rollback_rewrite_activation(&self, request: &Value) -> protocol::Result<Value> {
         if self.mode != RunMode::Ephemeral {
             return Err(MethodError::new(
                 "unsupported_config",
-                "Only the desktop rewrite can settle a provisional activation",
+                "Only the desktop rewrite can roll back a provisional activation",
             ));
         }
         let revision = rewrite_revision(&request["revision"])?;
-        let commit = request["commit"]
-            .as_bool()
-            .ok_or_else(|| MethodError::new("invalid_arguments", "Missing commit decision"))?;
         let mut state = self.state.lock().await;
         if state.document[REWRITE_REVISION] != revision || state.previous_activation.is_none() {
             return Err(MethodError::new(
@@ -835,34 +837,32 @@ impl Core {
             .previous_activation
             .take()
             .expect("matched provisional activation");
-        if !commit {
-            let result = async {
-                Box::pin(self.apply(
-                    &mut state,
-                    previous.document,
-                    None,
-                    ConfigPersistence::Recover,
-                ))
-                .await?;
-                let engine = self.active()?;
-                for (group, member) in previous.selections {
-                    let proxy = engine.proxy(&group)?;
-                    let selection = proxy
-                        .selection()
-                        .context("Prior group is no longer selectable")?;
-                    selection.set(&member).await.map_err(anyhow::Error::from)?;
-                }
-                self.refresh_route(&engine, RouteUpdate::Reset);
-                Ok::<_, MethodError>(())
+        let result = async {
+            Box::pin(self.apply(
+                &mut state,
+                previous.document,
+                None,
+                ConfigPersistence::Recover,
+            ))
+            .await?;
+            let engine = self.active()?;
+            for (group, member) in previous.selections {
+                let proxy = engine.proxy(&group)?;
+                let selection = proxy
+                    .selection()
+                    .context("Prior group is no longer selectable")?;
+                selection.set(&member).await.map_err(anyhow::Error::from)?;
             }
-            .await;
-            if let Err(error) = result {
-                self.invalidate_engine(&mut state).await;
-                return Err(MethodError::new(
-                    "config_rollback_failed",
-                    error.to_string(),
-                ));
-            }
+            self.refresh_route(&engine, RouteUpdate::Reset);
+            Ok::<_, MethodError>(())
+        }
+        .await;
+        if let Err(error) = result {
+            self.invalidate_engine(&mut state).await;
+            return Err(MethodError::new(
+                "config_rollback_failed",
+                error.to_string(),
+            ));
         }
         Ok(json!(true))
     }
@@ -1226,7 +1226,7 @@ impl Core {
                 }
                 Ok(json!(""))
             }
-            "settleRewriteActivation" => Box::pin(self.settle_rewrite_activation(a)).await,
+            "rollbackRewriteActivation" => Box::pin(self.rollback_rewrite_activation(a)).await,
             "updateConfig" => {
                 if let Some(rewrite) = a.get("rewrite") {
                     return Box::pin(self.apply_rewrite(rewrite, true)).await;

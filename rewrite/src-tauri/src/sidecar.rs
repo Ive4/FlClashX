@@ -36,6 +36,7 @@ use uuid::Uuid;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(4);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(185);
+const PROFILE_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(60);
 const EPHEMERAL_REWRITE: &str = "--ephemeral-rewrite";
 const VALIDATE_REWRITE: &str = "--validate-rewrite";
 
@@ -180,14 +181,19 @@ impl LeaseRpc {
 #[async_trait]
 impl CoreRpc for LeaseRpc {
     async fn call(&self, method: &'static str, arguments: Value) -> Result<Value, RpcError> {
-        let result = if method == "testGroupMemberDelay" {
-            self.0
-                .rpc
-                .call_with_deadline(method, arguments, PROBE_TIMEOUT)
-                .await
-        } else {
-            self.0.rpc.call(method, arguments).await
+        let deadline = match method {
+            "testGroupMemberDelay" => PROBE_TIMEOUT,
+            "setupConfig" if arguments["rewrite"]["retainPrevious"] == true => {
+                PROFILE_ACTIVATION_TIMEOUT
+            }
+            "rollbackRewriteActivation" => PROFILE_ACTIVATION_TIMEOUT,
+            _ => RPC_TIMEOUT,
         };
+        let result = self
+            .0
+            .rpc
+            .call_with_deadline(method, arguments, deadline)
+            .await;
         if matches!(result, Err(RpcError::Transport)) {
             self.0.disconnected.store(true, Ordering::Relaxed);
         }

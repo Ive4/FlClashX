@@ -272,8 +272,11 @@ pub fn validate(document: &Value) -> protocol::Result<()> {
     }
     if let Some(providers) = document["proxy-providers"].as_object() {
         for (name, provider) in providers {
-            if !provider["age-secret-key"].is_null()
-                && provider["age-secret-key"].as_str() != Some("")
+            let identity = &provider["age-secret-key"];
+            if !identity.is_null()
+                && !identity.as_str().is_some_and(|identity| {
+                    identity.is_empty() || flclash_profile_codec::valid_age_identity(identity)
+                })
             {
                 unsupported_options.record(
                     &format!("proxy-providers.{name}.age-secret-key"),
@@ -596,8 +599,8 @@ pub async fn proxy_definition(core: &Core, name: &str) -> protocol::Result<Value
         let Some(original_name) = name.strip_prefix(prefix) else {
             continue;
         };
-        let payload =
-            profile::read(&provider_path(core, mapping, &provider.name)?.to_string_lossy())?;
+        let bytes = profile::read_bytes(&provider_path(core, mapping, &provider.name)?)?;
+        let payload = parse_proxy_provider(mapping, &bytes)?;
         if let Some(proxy) = payload["proxies"].as_array().and_then(|proxies| {
             proxies
                 .iter()
@@ -844,6 +847,22 @@ pub async fn providers(core: &Core, method: &str, arguments: &Value) -> protocol
     Ok(json!(""))
 }
 
+fn parse_proxy_provider(mapping: &Value, bytes: &[u8]) -> Result<Value> {
+    if !flclash_profile_codec::is_age_payload(bytes) {
+        return profile::parse(std::str::from_utf8(bytes)?);
+    }
+    let identity = mapping["age-secret-key"]
+        .as_str()
+        .context("Proxy provider requires an age identity")?;
+    let decoded = profile::decrypt_bytes(bytes, identity)
+        .map_err(|_| anyhow::anyhow!("Proxy provider age decryption failed"))?;
+    let payload = std::str::from_utf8(&decoded)
+        .ok()
+        .and_then(|text| profile::parse(text).ok())
+        .context("Decrypted proxy provider contains an invalid payload")?;
+    Ok(payload)
+}
+
 pub fn validate_provider_payload(mapping: &Value, bytes: &[u8], rule: bool) -> Result<()> {
     if rule {
         let behavior = match mapping["behavior"].as_str() {
@@ -873,13 +892,16 @@ pub fn validate_provider_payload(mapping: &Value, bytes: &[u8], rule: bool) -> R
                 .map_err(anyhow::Error::msg)?;
         }
     } else {
-        let payload = profile::parse(std::str::from_utf8(bytes)?)?;
+        let payload = parse_proxy_provider(mapping, bytes)?;
         for proxy in payload["proxies"]
             .as_array()
             .context("Provider payload has no proxies list")?
         {
             let error = validate_proxy_message(proxy);
             if !error.is_empty() {
+                if flclash_profile_codec::is_age_payload(bytes) {
+                    bail!("Decrypted proxy provider contains an invalid node");
+                }
                 bail!("{}: {error}", proxy["name"]);
             }
         }
@@ -1720,7 +1742,7 @@ impl Drop for UpdateClaim<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CandidateProvider, ProviderStage, MAX_HTTP_PROVIDER_CACHE_BYTES};
+    use super::{CandidateProvider, MAX_HTTP_PROVIDER_CACHE_BYTES, ProviderStage};
     use crate::profile::MAX_PROFILE_BYTES;
     use serde_json::json;
     use std::fs;

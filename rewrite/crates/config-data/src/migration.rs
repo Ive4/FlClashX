@@ -10,7 +10,7 @@ use crate::{
 };
 use flclash_contracts::{
     backup::{RestoreReceipt, RestoreRequest},
-    model::{AppError, ProfileId, ProfileRevision, RequestId},
+    model::{AppError, ErrorCode, ProfileId, ProfileRevision, RequestId},
 };
 use rusqlite::{Connection, Transaction, limits::Limit, params};
 use same_file::Handle;
@@ -36,6 +36,8 @@ pub struct LegacyAgeMigration {
     schema: i64,
     profiles: Vec<LegacyProfile>,
     enabled_ids: Vec<ProfileId>,
+    archive_omissions: Option<crate::LegacyArchiveOmissions>,
+    omitted_local_profiles: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,8 +96,40 @@ impl LegacyAgeMigration {
 
     pub fn stage_selected(
         directory: &Path,
+        file: File,
+        codec: ProfileCodec,
+    ) -> Result<Self, AppError> {
+        Self::stage_profiles(directory, file, codec, false)
+    }
+
+    pub fn stage_archive(
+        archive: &crate::LegacyArchive,
+        codec: ProfileCodec,
+    ) -> Result<Self, AppError> {
+        let directory =
+            fs::canonicalize(archive.directory()).map_err(|_| invalid("legacyDirectory"))?;
+        let settings =
+            legacy_file(&directory, "config.json")?.ok_or_else(|| invalid("legacyArchive"))?;
+        #[derive(Deserialize)]
+        struct BackupVersion {
+            version: u64,
+        }
+        let config: BackupVersion = serde_json::from_reader(std::io::BufReader::new(settings))
+            .map_err(|_| invalid("legacyArchive"))?;
+        if config.version != 1 {
+            return Err(invalid("legacyBackupVersion"));
+        }
+        let file = legacy_file(&directory, DATABASE)?.ok_or_else(|| invalid("legacyDatabase"))?;
+        let mut staged = Self::stage_profiles(&directory, file, codec, true)?;
+        staged.archive_omissions = Some(archive.omitted());
+        Ok(staged)
+    }
+
+    fn stage_profiles(
+        directory: &Path,
         mut file: File,
         codec: ProfileCodec,
+        include_plain: bool,
     ) -> Result<Self, AppError> {
         let root = fs::canonicalize(directory).map_err(|_| invalid("legacyDirectory"))?;
         require_checkpoint(&root)?;
@@ -130,7 +164,7 @@ impl LegacyAgeMigration {
                 && row.get::<_, String>(1)? == "profiles"
                 && row.get::<_, String>(2)? == "table")
         })?;
-        if !matches!(schema, 23..=26) || tables != [true] {
+        if !(if include_plain { 22..=26 } else { 23..=26 }).contains(&schema) || tables != [true] {
             return Err(invalid("legacySchema"));
         }
         let hidden = all_rows(&tx, "PRAGMA main.table_xinfo('profiles')", [], |row| {
@@ -163,6 +197,12 @@ impl LegacyAgeMigration {
                 })
             },
         )?;
+        let omitted_local_profiles = include_plain
+            && db(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM profiles WHERE type != 'url')",
+                [],
+                |row| row.get::<_, bool>(0),
+            ))?;
         db(tx.commit())?;
         drop(source_db);
 
@@ -170,12 +210,13 @@ impl LegacyAgeMigration {
             root: &root,
             observed: Vec::new(),
         };
-        let mut age_profiles = Vec::new();
+        let mut selected = Vec::new();
         let mut total_bytes = 0usize;
         for mut profile in profiles {
             let path = format!("profiles/{}.yaml", profile.id);
             let mut cache = files.open(path)?;
-            if profile.identity.is_none()
+            if !include_plain
+                && profile.identity.is_none()
                 && !cache
                     .as_mut()
                     .map(encrypted_header)
@@ -202,9 +243,9 @@ impl LegacyAgeMigration {
                         .is_none_or(|key| codec.decrypt_age(&bytes, key).is_err());
                 profile.cache = Some(bytes);
             }
-            age_profiles.push(profile);
+            selected.push(profile);
         }
-        let ids: HashSet<_> = age_profiles.iter().map(|profile| profile.id).collect();
+        let ids: HashSet<_> = selected.iter().map(|profile| profile.id).collect();
         let enabled_ids = read_enabled(&mut files)?
             .into_iter()
             .filter(|id| ids.contains(id))
@@ -217,9 +258,31 @@ impl LegacyAgeMigration {
         require_checkpoint(&root)?;
         Ok(Self {
             schema,
-            profiles: age_profiles,
+            profiles: selected,
             enabled_ids,
+            archive_omissions: None,
+            omitted_local_profiles,
         })
+    }
+
+    pub fn archive_issues(&self) -> Vec<AppError> {
+        let Some(omitted) = self.archive_omissions else {
+            return Vec::new();
+        };
+        [
+            ("legacyScripts", omitted.scripts),
+            ("legacyProviders", omitted.providers),
+            ("legacySecureFiles", omitted.secure),
+            ("legacyOtherFiles", omitted.other),
+            ("legacyLocalProfiles", self.omitted_local_profiles),
+        ]
+        .into_iter()
+        .filter(|(_, present)| *present)
+        .map(|(field, _)| AppError {
+            field: Some(field.into()),
+            ..AppError::new(ErrorCode::UnsupportedConfig)
+        })
+        .collect()
     }
 
     pub fn preview(&self) -> LegacyAgePreview {
@@ -299,11 +362,13 @@ impl ProfileStore {
             legacy,
             Some(expected),
             |tx, receipt| {
+                let mut issues = legacy.archive_issues();
+                issues.extend(receipt.reauthorization.iter().map(age_issue));
                 Ok(RestoreReceipt {
                     preview_id: request.preview_id.clone(),
                     saved_revision: crate::profiles::config_revisions(tx)?.0,
                     restored_profile_ids: receipt.migrated_ids,
-                    issues: receipt.reauthorization.iter().map(age_issue).collect(),
+                    issues,
                 })
             },
         )
