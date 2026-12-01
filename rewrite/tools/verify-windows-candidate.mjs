@@ -3,18 +3,22 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
-import { verifyBuildTrace, verifyWindowsPayload } from './verify-package.mjs';
+import { selectWindowsBuildTrace, verifyBuildTrace, verifyWindowsPayload } from './verify-package.mjs';
 
 const [mode, ...inputs] = process.argv.slice(2);
 const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 
 if (mode === 'trace') {
-  const records = JSON.parse(readFileSync(inputs[0], 'utf8'));
+  const [trace, starts, rootPid, parentPid] = inputs;
+  const records = starts
+    ? selectWindowsBuildTrace(JSON.parse(readFileSync(starts, 'utf8')), Number(rootPid), Number(parentPid))
+    : JSON.parse(readFileSync(trace, 'utf8'));
   verifyBuildTrace(records);
   const names = new Set(records.map(({ executable }) => executable.toLowerCase()));
-  for (const name of ['node.exe', 'cargo.exe', 'makensis.exe', 'dumpbin.exe']) {
+  for (const name of ['node.exe', 'cargo.exe', 'rustc.exe', 'makensis.exe', 'dumpbin.exe', '7z.exe']) {
     if (!names.has(name)) throw new Error('Missing build descendant ' + name);
   }
+  if (starts) writeFileSync(trace, JSON.stringify(records, null, 2) + '\n');
 } else if (mode === 'packages') {
   const [sevenZip, installer, portable, host, core, work] = inputs;
   const binaryHashes = { 'flclash-tauri.exe': digest(host), 'FlClashCore.exe': digest(core) };

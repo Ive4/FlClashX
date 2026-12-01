@@ -39,6 +39,30 @@ export function verifyWindowsPayload(root, expectedHashes) {
 
 const goExecutable = /^(?:go|gomobile)(?:\.(?:exe|cmd|bat|ps1))?$/i;
 
+export function selectWindowsBuildTrace(starts, rootPid, parentPid) {
+  const roots = starts.filter((event) => event.pid === rootPid && event.parentPid === parentPid);
+  if (roots.length !== 1) throw new Error('build_root_missing_or_ambiguous');
+  const sequences = new Set();
+  const children = new Map();
+  for (const event of starts) {
+    if (!/^[1-9]\d*$/.test(event.processSequence) || !/^\d+$/.test(event.parentSequence) ||
+        sequences.has(event.processSequence)) throw new Error('invalid_process_sequence');
+    sequences.add(event.processSequence);
+    const siblings = children.get(event.parentSequence) ?? [];
+    siblings.push(event);
+    children.set(event.parentSequence, siblings);
+  }
+  const pending = [roots[0]];
+  const records = [];
+  while (pending.length) {
+    const { executable, processSequence, parentSequence, pid } = pending.pop();
+    if (!sequences.delete(processSequence)) throw new Error('process_sequence_cycle');
+    records.push({ executable, args: [], processSequence, parentSequence, pid });
+    for (const child of children.get(processSequence) ?? []) pending.push(child);
+  }
+  return records;
+}
+
 export function verifyBuildTrace(processes) {
   if (!Array.isArray(processes) || processes.length === 0) throw new Error('build_trace_missing');
   for (const process of processes) {

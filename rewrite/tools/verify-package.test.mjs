@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { verifyBuildTrace, verifyWindowsPayload } from './verify-package.mjs';
+import { selectWindowsBuildTrace, verifyBuildTrace, verifyWindowsPayload } from './verify-package.mjs';
 
 const binaries = ['flclash-tauri.exe', 'FlClashCore.exe'];
 const digest = (content) => createHash('sha256').update(content).digest('hex');
@@ -48,4 +48,18 @@ test('rejects Go and gomobile in the process trace', () => {
     assert.throws(() => verifyBuildTrace([{ executable, args: ['build'] }]), /go_detected/);
   }
   assert.throws(() => verifyBuildTrace([]), /build_trace_missing/);
+});
+
+test('finds a grandchild delivered before its parents and excludes a reused parent PID', () => {
+  const root = { executable: 'pwsh.exe', pid: 10, parentPid: 1, processSequence: '11', parentSequence: '1' };
+  const child = { executable: 'cargo.exe', pid: 20, parentPid: 10, processSequence: '12', parentSequence: '11' };
+  const grandchild = { executable: 'go.exe', pid: 30, parentPid: 20, processSequence: '13', parentSequence: '12' };
+  const unrelated = { ...grandchild, processSequence: '23', parentSequence: '22' };
+  const events = [grandchild, unrelated, child, root];
+  const selected = selectWindowsBuildTrace(events, 10, 1);
+  assert.deepEqual(selected.map((record) => record.processSequence), ['11', '12', '13']);
+  assert.throws(() => verifyBuildTrace(selected), /go_detected/);
+  assert.throws(() => selectWindowsBuildTrace(events, 11, 1), /root_missing_or_ambiguous/);
+  assert.throws(() => selectWindowsBuildTrace([...events, { ...root, processSequence: '21' }], 10, 1), /root_missing_or_ambiguous/);
+  assert.throws(() => selectWindowsBuildTrace([...events, child], 10, 1), /invalid_process_sequence/);
 });
