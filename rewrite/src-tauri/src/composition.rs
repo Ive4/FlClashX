@@ -38,6 +38,7 @@ use crate::{
     legacy_restore::LegacyRestores,
     profile_io::{NativeProfileIo, ProfileDialogs, SystemProfileDialogs},
     sidecar::{LeaseRpc, Sidecar},
+    subscription_scheduler::SubscriptionScheduler,
 };
 
 const MAX_PROFILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -54,6 +55,7 @@ struct Service {
     writes: Mutex<VecDeque<WriteEntry>>,
     probes: Semaphore,
     profiles: Option<Arc<ProfileStore>>,
+    scheduler: Option<SubscriptionScheduler>,
     profile_io: Arc<NativeProfileIo>,
     dialogs: Arc<dyn ProfileDialogs>,
     profile_writes: Arc<tokio::sync::Mutex<()>>,
@@ -182,6 +184,9 @@ impl DesktopService {
         if let Some((saved, applied)) = profile_state {
             host.restore_profile_state(saved, applied);
         }
+        let scheduler = profiles
+            .as_ref()
+            .map(|store| SubscriptionScheduler::start(store.clone(), host.clone()));
         Ok(Self(Arc::new(Service {
             host,
             core,
@@ -189,6 +194,7 @@ impl DesktopService {
             writes: Mutex::default(),
             probes: Semaphore::new(4),
             profiles,
+            scheduler,
             profile_io,
             dialogs,
             profile_writes: Arc::default(),
@@ -303,6 +309,7 @@ impl DesktopService {
     }
 
     pub async fn shutdown(&self) -> Result<(), AppError> {
+        self.0.stop_scheduler();
         let mut events = self.events();
         match self.0.host.request_new(HostIntent::Exit).await {
             Ok(_) => Ok(()),
@@ -467,6 +474,9 @@ impl AppCommandService for DesktopService {
                 } else {
                     service.require_regular_host()?;
                     let receipt = service.restores.restore(&store, id, &restore)?;
+                    if let Some(scheduler) = &service.scheduler {
+                        scheduler.recover_migrated(&receipt.restored_profile_ids);
+                    }
                     service
                         .host
                         .publish_saved_profile_revision(store.profile_config_revisions()?.0);
@@ -531,6 +541,9 @@ impl AppCommandService for DesktopService {
                         )
                     })
                     .transpose()?;
+                if intent == Some(HostIntent::Exit) {
+                    service.stop_scheduler();
+                }
                 let (sender, receiver) = watch::channel(None);
                 writes.push_back(WriteEntry {
                     id: request.request_id,
@@ -645,6 +658,12 @@ fn diagnostic_mode_error() -> AppError {
 }
 
 impl Service {
+    fn stop_scheduler(&self) {
+        if let Some(scheduler) = &self.scheduler {
+            scheduler.stop();
+        }
+    }
+
     fn require_regular_host(&self) -> Result<(), AppError> {
         if self.host.is_safe_mode() {
             return Err(diagnostic_mode_error());

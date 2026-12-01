@@ -1004,6 +1004,11 @@ impl DesktopHost {
         self.shared().state().diagnostic == DiagnosticMode::Safe
     }
 
+    pub fn allows_background_refresh(&self) -> bool {
+        let state = self.shared().state();
+        state.diagnostic == DiagnosticMode::Off && !state.desired.exiting
+    }
+
     pub fn is_closed(&self) -> bool {
         self.shared().state().closed
     }

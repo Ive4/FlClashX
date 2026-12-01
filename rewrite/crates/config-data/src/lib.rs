@@ -19,7 +19,7 @@ pub use imports::{
 };
 pub use migration::{LegacyAgeMigration, LegacyAgePreview, LegacyAgeProfile, LegacyAgeReceipt};
 pub use profiles::{CachedProfile, ProfileMetadata, ProfileStore, RemoteSubscription, SourceKind};
-pub use refresh::{RefreshOutcome, RefreshStatus};
+pub use refresh::{RefreshOutcome, RefreshSchedule, RefreshStatus};
 pub use sources::{
     Download, DownloadRequest, DownloadSettings, GrantedFile, ImportIdentity, MAX_PROFILE_BYTES,
     ProfileCodec, ProfileCounts, ProfileIo, SourceAccessError, SubscriptionRoute,

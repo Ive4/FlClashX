@@ -6,6 +6,7 @@ mod legacy_restore;
 mod profile_io;
 mod runtime_events;
 mod sidecar;
+mod subscription_scheduler;
 
 pub use commands::{AppCommandService, app_command_handlers, register_app_commands};
 pub use composition::DesktopService;

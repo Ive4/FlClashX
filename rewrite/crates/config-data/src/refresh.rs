@@ -83,11 +83,26 @@ impl RefreshOutcome {
     }
 }
 
-#[derive(Clone, Copy)]
-enum RefreshMode {
-    Manual,
+pub enum RefreshSchedule {
     MissingEnabled,
+    Migrated(Vec<ProfileId>),
     Due,
+}
+
+#[derive(Clone, Copy)]
+enum RefreshMode<'a> {
+    Manual,
+    MissingEnabled(&'a dyn Fn() -> bool),
+    Due(&'a dyn Fn() -> bool),
+}
+
+impl RefreshMode<'_> {
+    fn active(self) -> bool {
+        match self {
+            Self::Manual => true,
+            Self::MissingEnabled(active) | Self::Due(active) => active(),
+        }
+    }
 }
 
 struct RefreshAttempt {
@@ -137,39 +152,65 @@ impl ProfileStore {
 
     /// Schedule on a blocking worker after the host finishes attaching.
     pub fn refresh_missing_enabled(&self) -> Result<Vec<RefreshOutcome>, AppError> {
-        self.refresh_many(
-            self.refresh_ids(RefreshMode::MissingEnabled)?,
-            RefreshMode::MissingEnabled,
-            None,
-            None,
-        )
+        let mut outcomes = Vec::new();
+        self.refresh_scheduled(RefreshSchedule::MissingEnabled, &|| true, |result| {
+            outcomes.push(result);
+            Ok(())
+        })?;
+        Ok(outcomes)
     }
 
     /// Schedule on each host poll. A failure leaves the source due at the next poll.
     pub fn refresh_due(&self) -> Result<Vec<RefreshOutcome>, AppError> {
-        self.refresh_many(
-            self.refresh_ids(RefreshMode::Due)?,
-            RefreshMode::Due,
-            None,
-            None,
-        )
+        let mut outcomes = Vec::new();
+        self.refresh_scheduled(RefreshSchedule::Due, &|| true, |result| {
+            outcomes.push(result);
+            Ok(())
+        })?;
+        Ok(outcomes)
     }
 
-    fn refresh_ids(&self, mode: RefreshMode) -> Result<Vec<ProfileId>, AppError> {
+    pub fn refresh_scheduled(
+        &self,
+        schedule: RefreshSchedule,
+        active: &dyn Fn() -> bool,
+        mut completed: impl FnMut(RefreshOutcome) -> Result<(), AppError>,
+    ) -> Result<(), AppError> {
+        let mode = match schedule {
+            RefreshSchedule::MissingEnabled | RefreshSchedule::Migrated(_) => {
+                RefreshMode::MissingEnabled(active)
+            }
+            RefreshSchedule::Due => RefreshMode::Due(active),
+        };
+        let ids = match schedule {
+            RefreshSchedule::Migrated(ids) => ids,
+            _ => self.refresh_ids(mode)?,
+        };
+        let mut worker = None;
+        for (index, id) in ids.iter().enumerate() {
+            if !active() {
+                break;
+            }
+            completed(self.refresh_one(index, id, mode, None, &mut worker, None)?)?;
+        }
+        Ok(())
+    }
+
+    fn refresh_ids(&self, mode: RefreshMode<'_>) -> Result<Vec<ProfileId>, AppError> {
         let filter = match mode {
             RefreshMode::Manual => "",
-            RefreshMode::MissingEnabled => "
+            RefreshMode::MissingEnabled(_) => "
                 AND enabled_order IS NOT NULL AND NOT EXISTS (
                     SELECT 1 FROM profile_cache WHERE profile_id = p.id
                 )",
-            RefreshMode::Due => "
+            RefreshMode::Due(_) => "
                 AND auto_update = 1 AND (last_success IS NULL OR last_success <= ?2 - interval_seconds)",
         };
         let sql =
             format!("SELECT id FROM profiles AS p WHERE kind = ?1 {filter} ORDER BY position, id");
         self.read(|conn| {
             let bindings = [SourceKind::Remote as i64, now()];
-            let bindings = if matches!(mode, RefreshMode::Due) {
+            let bindings = if matches!(mode, RefreshMode::Due(_)) {
                 &bindings[..]
             } else {
                 &bindings[..1]
@@ -183,7 +224,7 @@ impl ProfileStore {
     fn refresh_many(
         &self,
         ids: Vec<ProfileId>,
-        mode: RefreshMode,
+        mode: RefreshMode<'_>,
         request: Option<&RequestBatch>,
         select: Option<&dyn Fn(usize) -> Result<ImportIdentity, SourceAccessError>>,
     ) -> Result<Vec<RefreshOutcome>, AppError> {
@@ -216,7 +257,7 @@ impl ProfileStore {
         &self,
         index: usize,
         id: &ProfileId,
-        mode: RefreshMode,
+        mode: RefreshMode<'_>,
         request: Option<&RequestBatch>,
         worker: &mut Option<RefreshWorker>,
         select: Option<IdentitySelector<'_>>,
@@ -234,6 +275,15 @@ impl ProfileStore {
             }
         };
         let work = self.write(|tx| {
+            if !mode.active() {
+                return Ok(Err(RefreshOutcome::new(
+                    index,
+                    id,
+                    RefreshStatus::Skipped,
+                    None,
+                    None,
+                )));
+            }
             if let Some(batch) = request
                 && let Some(saved) = batch.result(tx, index)?
             {
@@ -289,6 +339,13 @@ impl ProfileStore {
             Err(error) => (Err(error), None),
         };
         let (outcome, retained) = self.write(|tx| {
+            if !mode.active() {
+                db(tx.execute(
+                    "UPDATE profiles SET refresh_owner = NULL WHERE id = ?1 AND refresh_attempt = ?2",
+                    params![number, attempt.generation],
+                ))?;
+                return Ok((RefreshOutcome::new(index, id, RefreshStatus::Skipped, None, None), false));
+            }
             if let Some(batch) = request
                 && let Some(saved) = batch.result(tx, index)?
             {
@@ -314,7 +371,7 @@ impl ProfileStore {
 fn claim_refresh(
     tx: &Transaction<'_>,
     id: i64,
-    mode: RefreshMode,
+    mode: RefreshMode<'_>,
     workers: &RefreshWorkers,
     owner: &str,
 ) -> Result<Claim, AppError> {
@@ -343,7 +400,7 @@ fn claim_refresh(
     let timestamp = now();
     let eligible = match mode {
         RefreshMode::Manual => true,
-        RefreshMode::MissingEnabled => {
+        RefreshMode::MissingEnabled(_) => {
             enabled_order.is_some()
                 && !db(tx.query_row(
                     "SELECT EXISTS (SELECT 1 FROM profile_cache WHERE profile_id = ?1)",
@@ -351,7 +408,7 @@ fn claim_refresh(
                     |row| row.get::<_, bool>(0),
                 ))?
         }
-        RefreshMode::Due => {
+        RefreshMode::Due(_) => {
             remote.auto_update
                 && last_success.is_none_or(|last| {
                     last.saturating_add(remote.interval.as_secs() as i64) <= timestamp
