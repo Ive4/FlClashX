@@ -1,4 +1,4 @@
-import { Activity, CircleHelp, FileClock, Filter, Moon, Network, Route, Settings2, Workflow } from 'lucide-react';
+import { Activity, ArchiveRestore, CircleHelp, FileClock, Filter, Moon, Network, Route, Settings2, Workflow } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
 
 import type { AppClient } from '../api/bridge';
@@ -44,6 +44,9 @@ export const SettingsPage = memo(function SettingsPage({ mode }: { mode: Mode | 
         </IosGroupedSection>
         <IosGroupedSection title="分流与规则">
           <IosGroupLink to="/settings/rules" icon={Route} label="应用与分流" detail={mode ? modeLabels[mode] : undefined} />
+        </IosGroupedSection>
+        <IosGroupedSection title="数据恢复">
+          <IosGroupLink to="/settings/legacy-restore" icon={ArchiveRestore} label="恢复旧版加密订阅" />
         </IosGroupedSection>
         <IosGroupedSection title="日志与诊断">
           <IosGroupLink to="/records" icon={FileClock} label="连接记录" />

@@ -9,7 +9,7 @@ import type {
   ReadRequest, RecordRow, RuntimeAction, RuntimeDelta, RuntimeState, RuntimeWriteReply, SettingsAction, SettingsState,
   SettingsWriteReply, TakeoverState, WriteReply, WriteRequest,
 } from '../src/api/generated';
-import { isFileGrant, isProfileId, isProfileRevision } from '../src/api/generated.validators';
+import { isFileGrant, isProfileId, isProfileRevision, isRestorePreviewId } from '../src/api/generated.validators';
 import { MockAppClient } from '../src/api/mock';
 import { App } from '../src/shell/App';
 import '../src/shell/theme.css';
@@ -538,12 +538,30 @@ async function writeSettings(action: SettingsAction): Promise<SettingsWriteReply
 
 async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
   switch (action.kind) {
+    case 'backup': {
+      const previewId = '43e2c7ba-de31-4a35-935e-0272b91be083';
+      if (!isRestorePreviewId(previewId)) throw new Error('Invalid restore fixture');
+      const ids = [hongKong.group.sourceId, tokyo.group.sourceId];
+      const issues = [{ ...contractError('permission_denied'), field: 'ageCredential', profile_id: tokyo.group.sourceId }];
+      if (action.action.kind === 'preview' && action.action.source.kind === 'localFile') {
+        const { scope, policy } = action.action;
+        return { kind: 'backup', reply: { kind: 'preview', preview: {
+          previewId, scope, policy, compatibleProfileIds: ids, availableRuleSyncModes: ['localOnly'], retainedDestinationRules: 0, issues,
+        } } };
+      }
+      if (action.action.kind === 'restore' && action.action.request.previewId === previewId) {
+        return { kind: 'backup', reply: { kind: 'restore', receipt: {
+          previewId, savedRevision: initialRevision(), restoredProfileIds: ids, issues,
+        } } };
+      }
+      throw contractError('unsupported_config');
+    }
     case 'native':
-      if (action.action.kind === 'selectFile' && fixtureName === 'filePending') {
+      if (action.action.kind === 'selectFile' && (fixtureName === 'filePending' || fixtureName === 'connected')) {
         const grant = '3a13cc57-91c5-4fc3-b56c-74ebb6c7910b';
         if (!isFileGrant(grant)) throw new Error('Invalid file grant fixture');
         document.documentElement.dataset.filePicker = 'open';
-        await new Promise<void>((resolve) => window.addEventListener('flclash:e2e:file', () => resolve(), { once: true }));
+        if (fixtureName === 'filePending') await new Promise<void>((resolve) => window.addEventListener('flclash:e2e:file', () => resolve(), { once: true }));
         document.documentElement.dataset.filePicker = 'returned';
         return { kind: 'native', reply: { kind: 'file', grant } };
       }

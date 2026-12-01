@@ -2,6 +2,7 @@
 
 mod commands;
 mod composition;
+mod legacy_restore;
 mod profile_io;
 mod runtime_events;
 mod sidecar;

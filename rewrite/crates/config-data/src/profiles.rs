@@ -1000,7 +1000,7 @@ fn metadata_row(row: &Row<'_>) -> rusqlite::Result<MetadataRow> {
     ))
 }
 
-fn config_revisions(
+pub(crate) fn config_revisions(
     connection: &Connection,
 ) -> Result<(ProfileRevision, Option<ProfileRevision>), AppError> {
     db(connection.query_row(

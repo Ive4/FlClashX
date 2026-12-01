@@ -18,9 +18,9 @@ use flclash_contracts::{
     records::{FeedCompleteness, RecordFeed, RecordsPage},
     runtime::{AppEvent, AppSnapshot, Capabilities, RuntimeDetail, RuntimePhase},
     wire::{
-        NativeAction, NativeReply, ProfileAction, ProfileQuery, ProfileReadReply,
-        ProfileWriteReply, ReadReply, ReadRequest, RecordAction, RecordQuery, RecordReadReply,
-        RuntimeAction, RuntimeWriteReply, WriteAction, WriteReply, WriteRequest,
+        BackupAction, BackupReply, NativeAction, NativeReply, ProfileAction, ProfileQuery,
+        ProfileReadReply, ProfileWriteReply, ReadReply, ReadRequest, RecordAction, RecordQuery,
+        RecordReadReply, RuntimeAction, RuntimeWriteReply, WriteAction, WriteReply, WriteRequest,
     },
 };
 use flclash_core_adapter::{
@@ -35,6 +35,7 @@ use tokio::sync::{Semaphore, broadcast, watch};
 
 use crate::{
     AppCommandService,
+    legacy_restore::LegacyRestores,
     profile_io::{NativeProfileIo, ProfileDialogs, SystemProfileDialogs},
     sidecar::{LeaseRpc, Sidecar},
 };
@@ -56,6 +57,7 @@ struct Service {
     profile_io: Arc<NativeProfileIo>,
     dialogs: Arc<dyn ProfileDialogs>,
     profile_writes: Arc<tokio::sync::Mutex<()>>,
+    restores: Arc<LegacyRestores>,
     _home_lock: File,
 }
 
@@ -126,14 +128,13 @@ impl DesktopService {
         let profiles = if safe_mode {
             None
         } else {
-            let codec = ProfileCodec::new(
-                flclash_profile_codec::parse,
-                flclash_profile_codec::decrypt_bytes,
-                flclash_profile_codec::links::decode_many,
-            );
             Some(Arc::new(
-                ProfileStore::open(&home.join("profiles.sqlite3"), profile_io.clone(), codec)
-                    .map_err(|_| io::Error::other("Cannot open profile database"))?,
+                ProfileStore::open(
+                    &home.join("profiles.sqlite3"),
+                    profile_io.clone(),
+                    profile_codec(),
+                )
+                .map_err(|_| io::Error::other("Cannot open profile database"))?,
             ))
         };
         let profile_state = profiles
@@ -191,6 +192,7 @@ impl DesktopService {
             profile_io,
             dialogs,
             profile_writes: Arc::default(),
+            restores: Arc::default(),
             _home_lock: home_lock,
         })))
     }
@@ -358,6 +360,14 @@ fn apply_stopped_profile(
     Ok(receipt)
 }
 
+pub(crate) fn profile_codec() -> ProfileCodec {
+    ProfileCodec::new(
+        flclash_profile_codec::parse,
+        flclash_profile_codec::decrypt_bytes,
+        flclash_profile_codec::links::decode_many,
+    )
+}
+
 fn profile_rules() -> ApplicationRules {
     ApplicationRules {
         default_route: ApplicationRoute::Profile {},
@@ -433,6 +443,27 @@ impl AppCommandService for DesktopService {
         if let WriteAction::Profiles { action } = request.action {
             return self.profile_write(request.request_id, action).await;
         }
+        if let WriteAction::Backup {
+            action: BackupAction::Restore { request: restore },
+        } = request.action
+        {
+            let store = self.profiles()?;
+            let id = request.request_id;
+            let admission = self.admit_profile_write(&id)?;
+            let permit = self.0.profile_writes.clone().lock_owned().await;
+            let service = self.0.clone();
+            return blocking(move || {
+                let _guards = (admission, permit);
+                let receipt = service.restores.restore(&store, id, &restore)?;
+                service
+                    .host
+                    .publish_saved_profile_revision(store.profile_config_revisions()?.0);
+                Ok(WriteReply::Backup {
+                    reply: BackupReply::Restore { receipt },
+                })
+            })
+            .await;
+        }
         let action = &request.action;
         if !matches!(
             action,
@@ -440,6 +471,8 @@ impl AppCommandService for DesktopService {
                 action: RuntimeAction::SetConnection { .. }
                     | RuntimeAction::SelectNode { .. }
                     | RuntimeAction::TestDelay { .. }
+            } | WriteAction::Backup {
+                action: BackupAction::Preview { .. }
             } | WriteAction::Native {
                 action: NativeAction::Exit {} | NativeAction::SelectFile {}
             } | WriteAction::Records {
@@ -529,6 +562,38 @@ impl AppCommandService for DesktopService {
                                 })
                             })
                             .await
+                        }
+                        None if matches!(request.action, WriteAction::Backup { .. }) => {
+                            let WriteAction::Backup {
+                                action:
+                                    BackupAction::Preview {
+                                        source,
+                                        scope,
+                                        policy,
+                                    },
+                            } = request.action
+                            else {
+                                unreachable!()
+                            };
+                            if let Some(store) = service.profiles.clone() {
+                                let permit = service.profile_writes.clone().lock_owned().await;
+                                blocking(move || {
+                                    let _permit = permit;
+                                    let preview = service.restores.preview(
+                                        &service.profile_io,
+                                        store.profile_config_revisions()?.0,
+                                        source,
+                                        scope,
+                                        policy,
+                                    )?;
+                                    Ok(WriteReply::Backup {
+                                        reply: BackupReply::Preview { preview },
+                                    })
+                                })
+                                .await
+                            } else {
+                                Err(AppError::new(ErrorCode::UnsupportedConfig))
+                            }
                         }
                         None => match live {
                             Ok(live) => service.write_core(&live, request.action).await,

@@ -10,16 +10,21 @@
     "packageKind": "exe",
     "verification": {
       "status": "blocked",
-      "reason": "No signed rewrite package or isolated candidate host run.",
+      "reason": "The unsigned x64 installer passed isolated testing. Signed Windows acceptance is pending.",
       "evidence": [
         {
           "level": "local-environment",
           "host": {
             "platform": "windows",
             "arch": "x64",
-            "version": "10.0.26300.0"
+            "version": "10.0.26100"
           },
-          "observation": "Node verifier ran on the development host. No candidate WebView was measured."
+          "webview": {
+            "engine": "webview2",
+            "version": "122.0.2365.106"
+          },
+          "artifactSha256": "e30353234be6d61caa5dc6ce38cbbae07665204580cbfb26fc4dacabe29891f9",
+          "observation": "The unsigned Windows x64 NSIS installer ran in an isolated guest. The installed app imported and activated an age subscription, restored it after reopen and relayed loopback traffic."
         }
       ]
     }
@@ -50,8 +55,23 @@
     "packageKind": "zip",
     "verification": {
       "status": "blocked",
-      "reason": "No signed rewrite package or isolated candidate host run.",
-      "evidence": []
+      "reason": "The unsigned x64 portable app passed isolated testing. Signed Windows acceptance is pending.",
+      "evidence": [
+        {
+          "level": "local-environment",
+          "host": {
+            "platform": "windows",
+            "arch": "x64",
+            "version": "10.0.26100"
+          },
+          "webview": {
+            "engine": "webview2",
+            "version": "122.0.2365.106"
+          },
+          "artifactSha256": "673e3ef2490e647a497ef2e36e3ae21d96ff3a39bc15bcbe8d752bedc1f67ead",
+          "observation": "The portable app started its bundled Core and relayed loopback traffic with the age profile stored by the installed app."
+        }
+      ]
     }
   },
   {

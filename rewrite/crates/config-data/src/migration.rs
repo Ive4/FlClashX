@@ -8,8 +8,11 @@ use crate::{
     requests::RequestBatch,
     sources::{MAX_PROFILE_BYTES, ValidatedSource, bounded_read, invalid, is_age},
 };
-use flclash_contracts::model::{AppError, ProfileId, RequestId};
-use rusqlite::{Connection, OpenFlags, limits::Limit, params};
+use flclash_contracts::{
+    backup::{RestoreReceipt, RestoreRequest},
+    model::{AppError, ProfileId, ProfileRevision, RequestId},
+};
+use rusqlite::{Connection, Transaction, limits::Limit, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,7 +22,7 @@ use std::{
     path::Path,
     time::{Duration, SystemTime},
 };
-use url::Url;
+
 use zeroize::Zeroizing;
 
 const DATABASE: &str = "database.sqlite";
@@ -84,26 +87,47 @@ impl LegacyAgeMigration {
             return Err(invalid("legacyDirectory"));
         }
         let root = fs::canonicalize(directory).map_err(|_| invalid("legacyDirectory"))?;
+        let file = legacy_file(&root, DATABASE)?.ok_or_else(|| invalid("legacyDatabase"))?;
+        Self::stage_selected(&root, file, codec)
+    }
+
+    pub fn stage_selected(
+        directory: &Path,
+        mut file: File,
+        codec: ProfileCodec,
+    ) -> Result<Self, AppError> {
+        let root = fs::canonicalize(directory).map_err(|_| invalid("legacyDirectory"))?;
         require_checkpoint(&root)?;
-        let database = legacy_file_hash(&root, DATABASE)?;
-        if database.is_none() {
+        file.rewind().map_err(|_| storage_error())?;
+        let mut bytes = Zeroizing::new(bounded_read(
+            file,
+            SourceAccessError::Invalid,
+            "legacySize",
+        )?);
+        if bytes.len() < 100 || !bytes.starts_with(b"SQLite format 3\0") {
             return Err(invalid("legacyDatabase"));
         }
-
-        let mut uri =
-            Url::from_file_path(root.join(DATABASE)).map_err(|_| invalid("legacyPath"))?;
-        uri.set_query(Some("mode=ro&immutable=1"));
-        let mut source_db = db(Connection::open_with_flags(
-            uri.as_str(),
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW
-                | OpenFlags::SQLITE_OPEN_URI,
+        let database = Some((bytes.len(), Sha256::digest(bytes.as_slice()).into()));
+        // A checkpointed WAL database has the same pages, but the in-memory pager needs rollback headers.
+        if bytes[18..20] == [2, 2] {
+            bytes[18..20].copy_from_slice(&[1, 1]);
+        }
+        let mut source_db = db(Connection::open_in_memory())?;
+        db(source_db.deserialize_read_exact(
+            rusqlite::MAIN_DB,
+            bytes.as_slice(),
+            bytes.len(),
+            true,
         ))?;
+        drop(bytes);
         db(source_db.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_LEGACY_ROW_BYTES))?;
         db(source_db.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY;"))?;
         let tx = db(source_db.transaction())?;
         let schema: i64 = db(tx.query_row("PRAGMA user_version", [], |row| row.get(0)))?;
-        if !matches!(schema, 23..=26) {
+        let regular_table: bool = db(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema='main' AND name='profiles' AND type='table') AND NOT EXISTS(SELECT 1 FROM pragma_table_xinfo('profiles') WHERE hidden <> 0)", [], |row| row.get(0),
+        ))?;
+        if !matches!(schema, 23..=26) || !regular_table {
             return Err(invalid("legacySchema"));
         }
         let profiles = all_rows(
@@ -242,13 +266,60 @@ impl ProfileStore {
             rows,
             &legacy.enabled_ids,
         );
+        self.commit_legacy(request_id, &payload, legacy, None, |_, receipt| Ok(receipt))
+    }
+
+    pub fn legacy_restore_receipt(
+        &self,
+        id: &RequestId,
+        request: &RestoreRequest,
+    ) -> Result<Option<RestoreReceipt>, AppError> {
+        RequestBatch::replay(self, id, &("restoreLegacyAge/v1", request))
+    }
+
+    pub fn restore_legacy_age_profiles(
+        &self,
+        id: RequestId,
+        request: &RestoreRequest,
+        legacy: &LegacyAgeMigration,
+        expected: &ProfileRevision,
+    ) -> Result<RestoreReceipt, AppError> {
+        self.commit_legacy(
+            id,
+            &("restoreLegacyAge/v1", request),
+            legacy,
+            Some(expected),
+            |tx, receipt| {
+                Ok(RestoreReceipt {
+                    preview_id: request.preview_id.clone(),
+                    saved_revision: crate::profiles::config_revisions(tx)?.0,
+                    restored_profile_ids: receipt.migrated_ids,
+                    issues: receipt.reauthorization.iter().map(age_issue).collect(),
+                })
+            },
+        )
+    }
+
+    fn commit_legacy<T: Serialize + serde::de::DeserializeOwned>(
+        &self,
+        request_id: RequestId,
+        payload: &impl Serialize,
+        legacy: &LegacyAgeMigration,
+        expected: Option<&ProfileRevision>,
+        finish: impl FnOnce(&Transaction<'_>, LegacyAgeReceipt) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
         let (receipt, pending) = RequestBatch::bind_with(
             self,
             request_id,
-            &payload,
+            payload,
             |tx, request| {
                 if let Some(receipt) = request.result(tx, 0)? {
                     return Ok((receipt, Vec::new()));
+                }
+                if let Some(expected) = expected
+                    && crate::profiles::config_revisions(tx)?.0 != *expected
+                {
+                    return Err(conflict("previewId"));
                 }
                 let mut receipt = LegacyAgeReceipt {
                     source_schema: legacy.schema,
@@ -292,9 +363,7 @@ impl ProfileStore {
                     .map_err(for_profile)?;
                     let recovery = if profile.needs_age_identity {
                         receipt.reauthorization.push(id.clone());
-                        Some(for_profile(
-                            SourceAccessError::PermissionDenied.app_error("ageCredential"),
-                        ))
+                        Some(age_issue(&id))
                     } else {
                         None
                     };
@@ -330,6 +399,7 @@ impl ProfileStore {
                 for (i, id) in legacy.enabled_ids.iter().enumerate() {
                     db(enable.execute(params![next_order + i as i64, id.0]))?;
                 }
+                let receipt = finish(tx, receipt)?;
                 request.save(tx, 0, &receipt)?;
                 Ok((receipt, pending))
             },
@@ -339,6 +409,13 @@ impl ProfileStore {
         }
         Ok(receipt)
     }
+}
+
+fn age_issue(id: &ProfileId) -> AppError {
+    profile_error(
+        SourceAccessError::PermissionDenied.app_error("ageCredential"),
+        id,
+    )
 }
 
 fn legacy_file(root: &Path, name: &str) -> Result<Option<File>, AppError> {
@@ -394,7 +471,10 @@ fn file_stamp(file: &File) -> Result<FileStamp, AppError> {
 
 fn require_checkpoint(root: &Path) -> Result<(), AppError> {
     // The bundled SQLite pager skips the WAL of a database opened as immutable.
-    let wal = legacy_file(root, WAL)?.as_ref().map(file_stamp).transpose()?;
+    let wal = legacy_file(root, WAL)?
+        .as_ref()
+        .map(file_stamp)
+        .transpose()?;
     if wal.is_some_and(|(bytes, _)| bytes != 0) || legacy_file(root, JOURNAL)?.is_some() {
         return Err(conflict("legacySnapshot"));
     }

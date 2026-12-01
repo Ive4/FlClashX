@@ -195,7 +195,7 @@ impl AppCommandService for TestHostLifetime {
 
 fn profile_window(
     home: &std::path::Path,
-    dialogs: Arc<TestDialogs>,
+    dialogs: Arc<dyn flclash_tauri::ProfileDialogs>,
 ) -> (
     tauri::App<MockRuntime>,
     WebviewWindow<MockRuntime>,
@@ -207,7 +207,7 @@ fn profile_window(
 fn profile_window_with_core(
     home: &std::path::Path,
     core: PathBuf,
-    dialogs: Arc<TestDialogs>,
+    dialogs: Arc<dyn flclash_tauri::ProfileDialogs>,
 ) -> (
     tauri::App<MockRuntime>,
     WebviewWindow<MockRuntime>,
@@ -227,6 +227,278 @@ fn profile_window_with_core(
         .build()
         .unwrap();
     (app, window, service)
+}
+
+fn legacy_database(dir: &std::path::Path) -> PathBuf {
+    let path = dir.join("database.sqlite");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA user_version=26; CREATE TABLE profiles(id INTEGER PRIMARY KEY,type TEXT,label TEXT,url TEXT,age_secret_key TEXT,last_update_date INTEGER,auto_update INTEGER,auto_update_duration_millis INTEGER,subscription_info TEXT,[order] INTEGER)").unwrap();
+    let cache = dir.join("profiles");
+    std::fs::create_dir(&cache).unwrap();
+    for (id, key) in [
+        (9007199254740993_i64, Some(CLASSIC_IDENTITY)),
+        (9007199254740997, None),
+    ] {
+        db.execute("INSERT INTO profiles VALUES (?1,'url',?2,'https://example.invalid/fixture',?3,NULL,0,3600000,NULL,NULL)", rusqlite::params![id, format!("Legacy {id}"), key]).unwrap();
+        std::fs::write(cache.join(format!("{id}.yaml")), CLASSIC).unwrap();
+    }
+    std::fs::write(
+        dir.join("config.json"),
+        r#"{"currentProfileId":9007199254740993}"#,
+    )
+    .unwrap();
+    path
+}
+
+fn preview_action(grant: &Value) -> Value {
+    json!({"kind":"preview","source":{"kind":"localFile","grant":grant},
+           "scope":{"profiles":true,"settings":false,"applicationRules":false},"policy":"keepExisting"})
+}
+
+fn restore_action(preview: &Value) -> Value {
+    json!({"kind":"restore","request":{"previewId":preview["previewId"],"scope":preview["scope"],
+           "policy":preview["policy"],"applicationRuleSyncMode":"localOnly"}})
+}
+
+#[test]
+fn selected_legacy_database_previews_confirms_and_replays_after_reopen() {
+    let home = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: legacy_database(source.path()),
+        selections: Default::default(),
+    });
+    let (app, window, service) = profile_window(home.path(), dialogs.clone());
+    let file = write(&window, 880, "native", json!({"kind":"selectFile"})).unwrap();
+    let action = preview_action(&file["reply"]["grant"]);
+    let first = write(&window, 881, "backup", action.clone()).unwrap();
+    assert_eq!(
+        write(&window, 881, "backup", action.clone()).unwrap(),
+        first
+    );
+    let preview = write(&window, 882, "backup", action).unwrap()["reply"]["preview"].clone();
+    assert_eq!(
+        preview["compatibleProfileIds"],
+        json!(["9007199254740993", "9007199254740997"])
+    );
+    assert_eq!(preview["issues"][0]["profile_id"], "9007199254740997");
+    assert_eq!(preview["issues"][0]["field"], "ageCredential");
+    assert!(
+        read(&window, "profiles", json!({"kind":"list"})).unwrap()["reply"]["list"]["profiles"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        write(
+            &window,
+            883,
+            "backup",
+            restore_action(&first["reply"]["preview"])
+        )
+        .unwrap_err()["field"],
+        "previewId"
+    );
+    let restore = restore_action(&preview);
+    let mut wrong = restore.clone();
+    wrong["request"]["policy"] = json!("replaceExisting");
+    assert!(write(&window, 884, "backup", wrong).is_err());
+    std::fs::remove_file(source.path().join("config.json")).unwrap();
+    let receipt = write(&window, 885, "backup", restore.clone()).unwrap();
+    let _identity = migrated_identity(home.path());
+    assert_eq!(
+        receipt["reply"]["receipt"]["restoredProfileIds"],
+        preview["compatibleProfileIds"]
+    );
+    assert_eq!(receipt["reply"]["receipt"]["issues"], preview["issues"]);
+    let list = read(&window, "profiles", json!({"kind":"list"})).unwrap();
+    assert_eq!(
+        list["reply"]["list"]["enabledIds"],
+        json!(["9007199254740993"])
+    );
+    assert_eq!(
+        list["reply"]["list"]["profiles"][0]["id"],
+        "9007199254740993"
+    );
+    assert_eq!(
+        write(&window, 885, "backup", restore.clone()).unwrap(),
+        receipt
+    );
+    assert!(write(&window, 886, "backup", restore.clone()).is_err());
+    let revision = &receipt["reply"]["receipt"]["savedRevision"];
+    let snap = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    assert_eq!(snap["state"]["config"]["savedRevision"], *revision);
+    write(
+        &window,
+        887,
+        "profiles",
+        json!({"kind":"apply","revision":revision,"expected":revision}),
+    )
+    .unwrap();
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+    let (_app, window, service) = profile_window(home.path(), dialogs);
+    assert_eq!(write(&window, 885, "backup", restore).unwrap(), receipt);
+    let sqlite = std::fs::read(home.path().join("profiles.sqlite3")).unwrap();
+    for sensitive in [CLASSIC_IDENTITY.trim(), "AGE-SECRET-KEY-"] {
+        assert!(
+            !sqlite
+                .windows(sensitive.len())
+                .any(|s| s == sensitive.as_bytes())
+        );
+        assert!(!receipt.to_string().contains(sensitive));
+        assert!(!preview.to_string().contains(sensitive));
+    }
+    block_on(service.shutdown()).unwrap();
+}
+
+#[test]
+fn legacy_restore_rejects_replaced_grants_archives_and_unsupported_options() {
+    struct Cancel;
+    impl flclash_tauri::ProfileDialogs for Cancel {
+        fn select_profile_file(&self) -> Option<PathBuf> {
+            None
+        }
+        fn select_identity(&self, _: usize) -> Result<ImportIdentity, SourceAccessError> {
+            unreachable!()
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let (_app, window, service) = profile_window(home.path(), Arc::new(Cancel));
+    assert!(
+        write(&window, 910, "native", json!({"kind":"selectFile"})).unwrap()["reply"]["grant"]
+            .is_null()
+    );
+    let mut unknown = preview_action(&json!(Uuid::new_v4()));
+    assert_eq!(
+        write(&window, 911, "backup", unknown.clone()).unwrap_err()["field"],
+        "fileGrant"
+    );
+    for (id, option) in [(912, "replaceExisting"), (913, "keepBoth")] {
+        unknown["policy"] = json!(option);
+        assert_eq!(
+            write(&window, id, "backup", unknown.clone()).unwrap_err()["code"],
+            "unsupported_config"
+        );
+    }
+    unknown["policy"] = json!("keepExisting");
+    unknown["scope"]["settings"] = json!(true);
+    assert_eq!(
+        write(&window, 914, "backup", unknown.clone()).unwrap_err()["code"],
+        "unsupported_config"
+    );
+    unknown["scope"]["settings"] = json!(false);
+    unknown["source"] = json!({"kind":"cloudAccount","accountId":Uuid::new_v4()});
+    assert_eq!(
+        write(&window, 915, "backup", unknown).unwrap_err()["code"],
+        "unsupported_config"
+    );
+    block_on(service.shutdown()).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let path = legacy_database(source.path());
+    let dialogs = Arc::new(TestDialogs {
+        path: path.clone(),
+        selections: Default::default(),
+    });
+    let (_app, window, service) = profile_window(home.path(), dialogs);
+    let pick = || {
+        write(&window, 916, "native", json!({"kind":"selectFile"})).unwrap()["reply"]["grant"]
+            .clone()
+    };
+    let grant = pick();
+    std::fs::rename(&path, source.path().join("old.sqlite")).unwrap();
+    std::fs::copy(source.path().join("old.sqlite"), &path).unwrap();
+    assert_eq!(
+        write(&window, 917, "backup", preview_action(&grant)).unwrap_err()["field"],
+        "fileGrant"
+    );
+    std::fs::write(&path, b"archive").unwrap();
+    let fresh = write(&window, 918, "native", json!({"kind":"selectFile"})).unwrap();
+    assert_eq!(
+        write(
+            &window,
+            919,
+            "backup",
+            preview_action(&fresh["reply"]["grant"])
+        )
+        .unwrap_err()["field"],
+        "legacyDatabase"
+    );
+    block_on(service.shutdown()).unwrap();
+}
+
+#[test]
+#[ignore = "requires the verified Core sidecar and the age fixture's loopback port"]
+fn migrated_age_profile_connects_using_regular_apply() {
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: legacy_database(source.path()),
+        selections: Default::default(),
+    });
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    let selected = write(&window, 920, "native", json!({"kind":"selectFile"})).unwrap();
+    let preview = write(
+        &window,
+        921,
+        "backup",
+        preview_action(&selected["reply"]["grant"]),
+    )
+    .unwrap();
+    let restored = write(
+        &window,
+        922,
+        "backup",
+        restore_action(&preview["reply"]["preview"]),
+    )
+    .unwrap();
+    let _identity = migrated_identity(home.path());
+    let revision = &restored["reply"]["receipt"]["savedRevision"];
+    write(
+        &window,
+        923,
+        "profiles",
+        json!({"kind":"apply","revision":revision,"expected":revision}),
+    )
+    .unwrap();
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    let proxy = "127.0.0.1:17890".parse().unwrap();
+    write(
+        &window,
+        924,
+        "runtime",
+        json!({"kind":"setConnection","running":true}),
+    )
+    .unwrap();
+    let relayed = std::panic::catch_unwind(|| tunnel(proxy, target));
+    let stopped = write(
+        &window,
+        925,
+        "runtime",
+        json!({"kind":"setConnection","running":false}),
+    );
+    echo.abort();
+    block_on(service.shutdown()).unwrap();
+    stopped.unwrap();
+    drop(relayed.unwrap());
+}
+
+fn migrated_identity(home: &std::path::Path) -> TestSecret {
+    let db = rusqlite::Connection::open(home.join("profiles.sqlite3")).unwrap();
+    let reference: String = db
+        .query_row(
+            "SELECT age_credential FROM profiles WHERE id=9007199254740993",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let reference: CredentialRef = serde_json::from_str(&reference).unwrap();
+    let entry = keyring::Entry::new("FlClashX.Profile", &reference.0.to_string()).unwrap();
+    TestSecret { reference, entry }
 }
 
 #[test]

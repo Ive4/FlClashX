@@ -406,3 +406,16 @@ test('shows each age identity failure and retries the original import request', 
   await expect(page.locator('html')).toHaveAttribute('data-import-request', request!);
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
+
+test('previews legacy age subscriptions and confirms restoration explicitly', async ({ page }) => {
+  await page.goto('/settings?fixture=connected');
+  await page.getByRole('link', { name: '恢复旧版加密订阅' }).click();
+  await expect(page.getByRole('button', { name: '确认恢复' })).toHaveCount(0);
+  await page.getByRole('button', { name: '选择旧版数据库' }).click();
+  await expect(page.getByText('可恢复 2 个订阅')).toBeVisible();
+  await expect(page.getByText('配置 9007199254740993 需要重新授权 age 身份')).toBeVisible();
+  await expect(page.getByText('已恢复 2 个订阅')).toHaveCount(0);
+  await page.getByRole('button', { name: '确认恢复' }).click();
+  await expect(page.getByText('已恢复 2 个订阅')).toBeVisible();
+  await expect(page.getByRole('button', { name: '确认恢复' })).toHaveCount(0);
+});

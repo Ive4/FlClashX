@@ -11,6 +11,7 @@ import { ImportPage } from '../profiles/ImportPage';
 import { ProfilesPage } from '../profiles/ProfilesPage';
 import { RecordDetails, RecordsPage } from '../records/RecordsPage';
 import { AppearanceSettings, ConnectionSettings, HostAppearance, RulesSettings, SettingsPage } from '../settings/SettingsPage';
+import { LegacyRestorePage } from '../settings/LegacyRestorePage';
 import { UpdatePage } from '../settings/UpdatePage';
 import { AppShell } from './AppShell';
 import { Disclaimer, hasAcceptedDisclaimer } from './Disclaimer';
@@ -82,6 +83,7 @@ function MainRoutes({ client, invalidEvents }: AppProps) {
         <Route path="/settings/appearance" element={<AppearanceSettings
           key={session} {...view} onThemeSaved={() => setAppearanceRevision((value) => value + 1)}
         />} />
+        <Route path="/settings/legacy-restore" element={<LegacyRestorePage key={enabled ? session : null} client={client} enabled={enabled} />} />
         <Route path="/settings/update" element={<UpdatePage key={session} client={client} enabled={enabled} />} />
         <Route path="/settings/about" element={<Disclaimer client={client} />} />
         <Route path="*" element={<RouteStatus title="页面不可用" message="无法打开此页面。" destination="/home" action="返回首页" />} />

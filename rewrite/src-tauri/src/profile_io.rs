@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    fs::File,
+    fs::{self, File},
     io::{self, Read},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -11,8 +11,10 @@ use flclash_config_data::{
     Download, DownloadRequest, DownloadSettings, GrantedFile, ImportIdentity, ProfileIo,
     SUBSCRIPTION_USERINFO_HEADER, SourceAccessError, SubscriptionRoute,
 };
-use flclash_contracts::model::{CredentialRef, FileGrant};
+use flclash_config_data::{LegacyAgeMigration, ProfileCodec};
+use flclash_contracts::model::{AppError, CredentialRef, ErrorCode, FileGrant};
 use reqwest::header::{AUTHORIZATION, CONTENT_DISPOSITION, LOCATION};
+use same_file::Handle;
 use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -27,7 +29,7 @@ pub struct SystemProfileDialogs;
 impl ProfileDialogs for SystemProfileDialogs {
     fn select_profile_file(&self) -> Option<PathBuf> {
         rfd::FileDialog::new()
-            .set_title("Select profile")
+            .set_title("选择配置文件或旧版数据库")
             .pick_file()
     }
 
@@ -61,6 +63,46 @@ struct Grant {
     file: Arc<File>,
     name: String,
     issued: Instant,
+    legacy: Option<Arc<LegacyFile>>,
+}
+
+struct LegacyFile {
+    root: PathBuf,
+    directory: Handle,
+    database: Handle,
+}
+
+fn grant_error() -> AppError {
+    AppError {
+        field: Some("fileGrant".into()),
+        ..AppError::new(ErrorCode::ValidationFailed)
+    }
+}
+
+impl LegacyFile {
+    fn capture(path: &std::path::Path, file: &File) -> Option<Self> {
+        let root = path.parent()?.canonicalize().ok()?;
+        let database = Handle::from_file(file.try_clone().ok()?).ok()?;
+        let directory = Handle::from_path(&root).ok()?;
+        let binding = Self {
+            root,
+            directory,
+            database,
+        };
+        binding.verify().ok()?;
+        Some(binding)
+    }
+
+    fn verify(&self) -> Result<(), AppError> {
+        let path = self.root.join("database.sqlite");
+        if fs::canonicalize(&path).ok().as_ref() != Some(&path)
+            || Handle::from_path(&self.root).ok().as_ref() != Some(&self.directory)
+            || Handle::from_path(&path).ok().as_ref() != Some(&self.database)
+        {
+            return Err(grant_error());
+        }
+        Ok(())
+    }
 }
 
 impl NativeProfileIo {
@@ -73,6 +115,10 @@ impl NativeProfileIo {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("Profile");
+        let legacy = (name == "database.sqlite")
+            .then(|| LegacyFile::capture(&path, &file))
+            .flatten()
+            .map(Arc::new);
         let token = FileGrant(Uuid::new_v4());
         let mut grants = self.grants.lock().unwrap();
         if grants.len() >= 64 {
@@ -80,11 +126,35 @@ impl NativeProfileIo {
         }
         grants.push_back(Grant {
             token: token.clone(),
+            legacy,
             file: Arc::new(file),
             name: name.into(),
             issued: Instant::now(),
         });
         Ok(token)
+    }
+
+    pub(crate) fn stage_legacy(
+        &self,
+        token: &FileGrant,
+        codec: ProfileCodec,
+    ) -> Result<LegacyAgeMigration, AppError> {
+        let (file, binding) = {
+            let mut grants = self.grants.lock().unwrap();
+            grants.retain(|grant| grant.issued.elapsed() < Duration::from_secs(600));
+            let grant = grants
+                .iter()
+                .find(|grant| &grant.token == token)
+                .ok_or_else(grant_error)?;
+            (
+                grant.file.try_clone().map_err(|_| grant_error())?,
+                grant.legacy.clone().ok_or_else(grant_error)?,
+            )
+        };
+        binding.verify()?;
+        let snapshot = LegacyAgeMigration::stage_selected(&binding.root, file, codec)?;
+        binding.verify()?;
+        Ok(snapshot)
     }
 }
 
