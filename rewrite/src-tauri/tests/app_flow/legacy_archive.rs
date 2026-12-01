@@ -38,7 +38,7 @@ fn selected_archive_previews_remote_and_local_profiles_then_confirms_once() {
     let local = b"# preserved YAML\r\nrules: ['MATCH,DIRECT']\r\n";
     let archive = source.path().join("legacy.zip");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
-    let settings = br#"{"version":1,"currentProfileId":9007199254740995,"patchClashConfig":{"global-ua":"Isolated/9.1"},"appSettingProps":{"userAgents":["OptInPreset/1.0"]}}"#;
+    let settings = br#"{"version":1,"currentProfileId":9007199254740995,"patchClashConfig":{"global-ua":"Isolated/9.1"},"appSettingProps":{"userAgents":["OptInPreset/1.0"],"checkCertificate":false}}"#;
     let backed_up = std::fs::read(&database).unwrap();
     for (name, content) in [
         ("database.sqlite", backed_up.as_slice()),
@@ -104,6 +104,19 @@ fn selected_archive_previews_remote_and_local_profiles_then_confirms_once() {
             .unwrap()
             .is_empty()
     );
+    assert!(
+        !preview["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["field"] == "legacyCertificateConsent")
+    );
+    let mut unexpected = restore_action(&preview);
+    unexpected["request"]["allowUnverifiedSubscriptionTls"] = json!(true);
+    assert_eq!(
+        write(&window, 1358, "backup", unexpected).unwrap_err()["field"],
+        "subscriptionCertificateConsent"
+    );
     let restore = restore_action(&preview);
     let completed = write(&window, 1323, "backup", restore.clone()).unwrap();
     assert!(
@@ -161,6 +174,7 @@ fn selected_archive_previews_remote_and_local_profiles_then_confirms_once() {
     assert_eq!(preview_script["field"], "script");
     let saved = read(&window, "settings", json!({"kind":"get"})).unwrap();
     let network = &saved["settings"]["network"];
+    assert_eq!(network["subscriptionCheckCertificate"], true);
     assert_eq!(network["subscriptionUserAgent"], json!({"kind":"default"}));
     assert!(network.get("subscriptionUserAgentPresets").is_none());
     assert_eq!(enabled, Some(0));
@@ -186,7 +200,7 @@ fn archive_user_agent_and_presets_are_opt_in_revision_fenced_and_replayed() {
         "patchClashConfig":{"global-ua":"  LegacyAgent/4.2  "},
         "appSettingProps":{
             "userAgents":["clash-verge/v2.4.2", " LegacyPreset/2.0 ", "LegacyPreset/2.0", "ClashforWindows/0.19.23", "invalid\r\nline", 17, "LegacyPreset/1.0"],
-            "customUserAgent":"Superseded/1.0"
+            "customUserAgent":"Superseded/1.0", "checkCertificate":false
         }
     }"#;
     for (name, content) in [
@@ -238,6 +252,14 @@ fn archive_user_agent_and_presets_are_opt_in_revision_fenced_and_replayed() {
             .iter()
             .any(|i| i["field"] == "legacyUserAgentPresetsInvalid")
     );
+    assert!(
+        first["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["field"] == "legacyCertificateConsent")
+    );
+    assert_eq!(get()["network"]["subscriptionCheckCertificate"], true);
     assert_eq!(get()["revision"], first_revision);
     assert_eq!(get()["network"]["subscriptionUserAgent"], default);
     assert!(
@@ -262,6 +284,7 @@ fn archive_user_agent_and_presets_are_opt_in_revision_fenced_and_replayed() {
             .any(|i| i["field"] == "legacyUserAgentExisting")
     );
     let kept = get();
+    assert_eq!(kept["network"]["subscriptionCheckCertificate"], true);
     let presets = json!(["LegacyPreset/2.0", "LegacyPreset/1.0"]);
     assert_ne!(kept["revision"], local["revision"]);
     assert_eq!(
@@ -273,9 +296,11 @@ fn archive_user_agent_and_presets_are_opt_in_revision_fenced_and_replayed() {
     change(1367, default);
     let before = get();
     let selected = prepare(1368);
-    let restore = restore_action(&selected);
+    let mut restore = restore_action(&selected);
+    restore["request"]["allowUnverifiedSubscriptionTls"] = json!(true);
     let result = write(&window, 1370, "backup", restore.clone()).unwrap();
     let restored = get();
+    assert_eq!(restored["network"]["subscriptionCheckCertificate"], false);
     assert_ne!(restored["revision"], before["revision"]);
     assert_eq!(
         restored["network"]["subscriptionUserAgent"],

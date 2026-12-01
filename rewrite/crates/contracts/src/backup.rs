@@ -20,6 +20,8 @@ uuid_string!(RestorePreviewId);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RestoreRequest {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_unverified_subscription_tls: bool,
     pub scope: RestoreScope,
     pub policy: ConflictPolicy,
     pub application_rule_sync_mode: ApplicationRuleSyncMode,

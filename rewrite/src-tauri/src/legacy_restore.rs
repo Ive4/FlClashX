@@ -89,6 +89,12 @@ impl LegacyRestores {
         let preview_id = RestorePreviewId(Uuid::new_v4());
         let mut compatible_profile_ids = Vec::new();
         let mut issues = migration.archive_issues(scope.settings);
+        if scope.settings && migration.archive_disables_subscription_tls_check() {
+            issues.push(AppError {
+                field: Some("legacyCertificateConsent".into()),
+                ..AppError::new(ErrorCode::PermissionDenied)
+            });
+        }
         for profile in migration
             .preview()
             .profiles

@@ -1087,6 +1087,7 @@ export interface SettingsPatch {
   resources?: ResourceSettings | null;
 }
 export interface RestoreRequest {
+  allowUnverifiedSubscriptionTls?: boolean;
   applicationRuleSyncMode: ApplicationRuleSyncMode;
   policy: ConflictPolicy;
   previewId: RestorePreviewId;

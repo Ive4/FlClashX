@@ -749,12 +749,13 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       const ids = [hongKong.group.sourceId, tokyo.group.sourceId];
       const profileIssue = { ...contractError('permission_denied'), field: 'ageCredential', profile_id: tokyo.group.sourceId };
       const presetIssue = { ...contractError('unsupported_config'), field: 'legacyUserAgentPresetsInvalid' };
+      const tlsConsent = { ...contractError('permission_denied'), field: 'legacyCertificateConsent' };
       if (action.action.kind === 'preview' && action.action.source.kind === 'localFile') {
         const { scope, policy } = action.action;
         return { kind: 'backup', reply: { kind: 'preview', preview: {
           previewId, scope, policy, compatibleProfileIds: scope.profiles ? ids : [],
           availableRuleSyncModes: ['localOnly'], retainedDestinationRules: 0,
-          issues: [...(scope.profiles ? [profileIssue] : []), ...(scope.settings ? [presetIssue] : [])],
+          issues: [...(scope.profiles ? [profileIssue] : []), ...(scope.settings ? [presetIssue, tlsConsent] : [])],
         } } };
       }
       if (action.action.kind === 'restore' && action.action.request.previewId === previewId) {
@@ -763,12 +764,13 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
           settings = {
             ...settings,
             revision: nextRevision(),
-            network: { ...settings.network, subscriptionUserAgentPresets: ['LegacyPreset/2.0'] },
+            network: { ...settings.network, subscriptionUserAgentPresets: ['LegacyPreset/2.0'],
+              ...(action.action.request.allowUnverifiedSubscriptionTls ? { subscriptionCheckCertificate: false } : {}) },
           };
         }
         return { kind: 'backup', reply: { kind: 'restore', receipt: {
           previewId, savedRevision: initialRevision(), restoredProfileIds: scope.profiles ? ids : [],
-          issues: [...(scope.profiles ? [profileIssue] : []), ...(scope.settings ? [presetIssue] : [])],
+          issues: [...(scope.profiles ? [profileIssue] : []), ...(scope.settings ? [presetIssue, { ...presetIssue, field: action.action.request.allowUnverifiedSubscriptionTls ? 'legacyCertificateDisabled' : 'legacyCertificateUnchanged' }] : [])],
         } } };
       }
       throw contractError('unsupported_config');

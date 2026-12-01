@@ -724,10 +724,12 @@ test('opts into restoring User-Agent settings and selects a restored preset', as
   await userAgent.click();
   await page.getByRole('button', { name: '选择旧版数据库或备份' }).click();
   await expect(page.getByText('可恢复 2 个配置')).toHaveCount(0);
+  await expect(page.getByRole('switch', { name: '同时关闭订阅下载的 TLS 证书校验' })).not.toBeChecked();
   const omission = page.getByText('备份中格式不支持的 User-Agent 预设已跳过。');
   await expect(omission).toBeVisible();
   await page.getByRole('button', { name: '确认恢复' }).click();
   const viewSettings = page.getByRole('link', { name: '查看 User-Agent 和预设' });
+  await expect(page.getByText('已保留当前的订阅 TLS 证书校验设置。')).toBeVisible();
   await expect(viewSettings).toBeVisible();
   await expect(omission).toBeVisible();
   await viewSettings.click();
@@ -739,6 +741,25 @@ test('opts into restoring User-Agent settings and selects a restored preset', as
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await expect(page.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
   await expect(presets).toHaveValue('LegacyPreset/2.0');
+});
+
+test('requests an insecure legacy TLS setting only after reviewing its effect', async ({ page }) => {
+  await page.goto('/settings/legacy-restore?fixture=connected');
+  const select = page.getByRole('button', { name: '选择旧版数据库或备份' });
+  const settings = page.getByRole('switch', { name: '订阅下载 User-Agent 和预设' });
+  const consent = page.getByRole('switch', { name: '同时关闭订阅下载的 TLS 证书校验' });
+  await select.click();
+  await expect(consent).toHaveCount(0);
+  await settings.click();
+  await select.click();
+  await expect(page.getByText(/冒充订阅服务器/)).toBeVisible();
+  await expect(consent).not.toBeChecked();
+  await consent.click();
+  await select.click();
+  await expect(consent).not.toBeChecked();
+  await consent.click();
+  await page.getByRole('button', { name: '确认恢复' }).click();
+  await expect(page.getByText('订阅下载的 TLS 证书校验已关闭。')).toBeVisible();
 });
 
 test('disables legacy restore when the profile store is unavailable in diagnostic mode', async ({ page }) => {

@@ -839,6 +839,7 @@ fn archives_restore_plain_local_yaml_disabled_and_keep_unsupported_profiles_in_b
         assert!(profiles.list().unwrap().is_empty());
         let expected = profiles.profile_config_revisions().unwrap().0;
         let restore = RestoreRequest {
+            allow_unverified_subscription_tls: false,
             scope: RestoreScope {
                 profiles: true,
                 settings: false,
@@ -874,6 +875,135 @@ fn archives_restore_plain_local_yaml_disabled_and_keep_unsupported_profiles_in_b
         );
         assert!(cache.resources.is_empty());
         assert_eq!(io.0.lock().unwrap().writes, 0);
+    }
+}
+
+#[test]
+fn archive_tls_requires_consent_and_preserves_existing_choices_in_both_formats() {
+    use serde_json::json;
+    for tar_xz in [false, true] {
+        let stage = |props: serde_json::Value| {
+            let config = serde_json::to_vec(&json!({"version":1,"appSettingProps":props})).unwrap();
+            let bytes = if tar_xz {
+                let mut tar = tar::Builder::new(xz2::write::XzEncoder::new(Vec::new(), 1));
+                let mut header = tar::Header::new_ustar();
+                header.set_size(config.len() as u64);
+                header.set_mode(0o600);
+                tar.append_data(&mut header, "config.json", config.as_slice())
+                    .unwrap();
+                tar.into_inner().unwrap().finish().unwrap()
+            } else {
+                let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+                zip.start_file("config.json", zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(&config).unwrap();
+                zip.finish().unwrap().into_inner()
+            };
+            let archive = LegacyArchive::read_selected(bytes.as_slice(), false).unwrap();
+            LegacyAgeMigration::stage_archive_settings(&archive).unwrap()
+        };
+        let dest = tempdir().unwrap();
+        let db = store(
+            &dest.path().join("profiles.sqlite3"),
+            &Arc::new(FixtureIo::default()),
+        );
+        let legacy = stage(json!({"checkCertificate":false}));
+        assert!(legacy.archive_disables_subscription_tls_check());
+        let mut restore: RestoreRequest = serde_json::from_value(json!({
+            "scope":{"settings":true,"profiles":false,"applicationRules":false},"policy":"keepExisting",
+            "applicationRuleSyncMode":"localOnly","previewId":request(71).0
+        })).unwrap();
+        assert!(
+            serde_json::to_value(&restore)
+                .unwrap()
+                .get("allowUnverifiedSubscriptionTls")
+                .is_none()
+        );
+        let apply = |n,
+                     payload: &RestoreRequest,
+                     archive: &LegacyAgeMigration,
+                     expected: &ProfileRevision| {
+            db.restore_legacy_age_profiles(request(n), payload, archive, None, Some(expected))
+        };
+        let initial = db.settings().unwrap().revision;
+        let kept = apply(71, &restore, &legacy, &initial).unwrap();
+        assert!(
+            kept.issues
+                .iter()
+                .any(|issue| issue.field.as_deref() == Some("legacyCertificateUnchanged"))
+        );
+        assert_eq!(db.settings().unwrap().revision, initial);
+        assert!(
+            db.subscription_download_settings()
+                .unwrap()
+                .check_certificate
+        );
+        restore.allow_unverified_subscription_tls = true;
+        assert!(db.legacy_restore_receipt(&request(71), &restore).is_err());
+        let accepted = apply(72, &restore, &legacy, &initial).unwrap();
+        assert_eq!(apply(72, &restore, &legacy, &initial).unwrap(), accepted);
+        assert!(
+            accepted
+                .issues
+                .iter()
+                .any(|issue| issue.field.as_deref() == Some("legacyCertificateDisabled"))
+        );
+        let preserved = db.settings().unwrap().revision;
+        assert_ne!(preserved, initial);
+        assert!(
+            !db.subscription_download_settings()
+                .unwrap()
+                .check_certificate
+        );
+        restore.allow_unverified_subscription_tls = false;
+        for (i, props) in [
+            json!({"checkCertificate":true}),
+            json!({}),
+            json!({"checkCertificate":"false"}),
+            json!({"checkCertificate":null}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let other = stage(props);
+            assert!(!other.archive_disables_subscription_tls_check());
+            assert_eq!(
+                other
+                    .archive_issues(true)
+                    .iter()
+                    .any(|issue| issue.field.as_deref() == Some("legacyCertificateInvalid")),
+                i >= 2
+            );
+            assert_eq!(
+                apply(74 + i as u8, &restore, &other, &initial)
+                    .unwrap_err()
+                    .field
+                    .as_deref(),
+                Some("previewId")
+            );
+            let receipt = apply(74 + i as u8, &restore, &other, &preserved).unwrap();
+            assert_eq!(
+                receipt
+                    .issues
+                    .iter()
+                    .any(|issue| issue.field.as_deref() == Some("legacyCertificateKeptDisabled")),
+                i == 0
+            );
+            assert_eq!(db.settings().unwrap().revision, preserved);
+            assert!(
+                !db.subscription_download_settings()
+                    .unwrap()
+                    .check_certificate
+            );
+        }
+        restore.allow_unverified_subscription_tls = true;
+        assert_eq!(
+            apply(80, &restore, &stage(json!({})), &preserved)
+                .unwrap_err()
+                .field
+                .as_deref(),
+            Some("subscriptionCertificateConsent")
+        );
     }
 }
 
@@ -947,6 +1077,7 @@ fn restores_whole_standalone_custom_rule_profiles_in_their_drift_order() {
     let io = Arc::new(FixtureIo::default());
     let profiles = store(&path, &io);
     let restore = RestoreRequest {
+        allow_unverified_subscription_tls: false,
         scope: RestoreScope {
             profiles: true,
             settings: false,

@@ -65,12 +65,19 @@ pub(crate) fn valid_user_agent(value: &str) -> bool {
         && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
 }
 
+pub(crate) struct RestoredSubscriptionSettings {
+    pub kept_user_agent: bool,
+    pub certificate_notice: Option<&'static str>,
+}
+
 pub(crate) fn restore_legacy_subscription_settings(
     connection: &Connection,
     expected: &ProfileRevision,
     source: Option<&str>,
     source_presets: &[String],
-) -> Result<bool, AppError> {
+    source_certificate: Option<bool>,
+    allow_unverified: bool,
+) -> Result<RestoredSubscriptionSettings, AppError> {
     let mut settings = current(connection)?;
     if settings.revision.to_string() != expected.0 {
         return Err(conflict("previewId"));
@@ -88,16 +95,30 @@ pub(crate) fn restore_legacy_subscription_settings(
         .cloned()
         .collect();
     settings.presets.extend(added);
-    if selected != saved || settings.presets.len() != initial_count {
+    let disable_check = source_certificate == Some(false) && allow_unverified;
+    let check_certificate = settings.check_certificate && !disable_check;
+    let certificate_notice = match source_certificate {
+        Some(false) if disable_check => Some("legacyCertificateDisabled"),
+        Some(false) => Some("legacyCertificateUnchanged"),
+        Some(true) if !settings.check_certificate => Some("legacyCertificateKeptDisabled"),
+        _ => None,
+    };
+    if selected != saved
+        || settings.presets.len() != initial_count
+        || check_certificate != settings.check_certificate
+    {
         let presets = (!settings.presets.is_empty())
             .then(|| json_encode(&settings.presets))
             .transpose()?;
         db(connection.execute(
-            "UPDATE subscription_settings SET revision = revision + 1, user_agent = ?1, user_agent_presets = ?2 WHERE singleton = 1",
-            params![selected, presets],
+            "UPDATE subscription_settings SET revision = revision + 1, user_agent = ?1, user_agent_presets = ?2, check_certificate = ?3 WHERE singleton = 1",
+            params![selected, presets, check_certificate],
         ))?;
     }
-    Ok(matches!((saved, source), (Some(saved), Some(source)) if saved != source))
+    Ok(RestoredSubscriptionSettings {
+        kept_user_agent: matches!((saved, source), (Some(saved), Some(source)) if saved != source),
+        certificate_notice,
+    })
 }
 
 fn update(

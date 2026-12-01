@@ -11,7 +11,7 @@ import { PageTitle } from '../shell/AppShell';
 import { errorMessage } from '../shell/errors';
 
 type Stage = { kind: 'choose' | 'checking' | 'readFailed' }
-  | { kind: 'preview'; preview: RestorePreview; confirmation: RequestId }
+  | { kind: 'preview'; preview: RestorePreview; confirmation: RequestId; allowUnverified: boolean }
   | { kind: 'done'; receipt: RestoreReceipt; scope: RestoreScope }
   | { kind: 'diagnostic' };
 
@@ -35,6 +35,10 @@ function restoreError(reason: unknown) {
 
 function issueMessage(issue: AppError) {
   if (issue.field === 'ageCredential') return `配置 ${issue.profile_id} 需要重新授权 age 身份`;
+  if (issue.field === 'legacyCertificateInvalid') return '备份中的证书校验设置无效，已保留当前设置。';
+  if (issue.field === 'legacyCertificateDisabled') return '订阅下载的 TLS 证书校验已关闭。';
+  if (issue.field === 'legacyCertificateKeptDisabled') return '本机订阅下载已关闭 TLS 证书校验，恢复时保留了此设置。';
+  if (issue.field === 'legacyCertificateUnchanged') return '已保留当前的订阅 TLS 证书校验设置。';
   if (issue.field === 'legacyScripts') return '部分脚本未能随配置恢复，请保留原备份。';
   if (issue.field === 'legacyProviders') return '备份中的 Provider 资源仍保存在原文件中。';
   if (issue.field === 'legacySecureFiles') return '备份中的证书及其他受保护文件仍保存在原文件中。';
@@ -103,7 +107,7 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
       scope, policy: 'keepExisting',
     } } });
     if (mounted.current && result.kind === 'backup' && result.reply.kind === 'preview') {
-      setStage({ kind: 'preview', preview: result.reply.preview, confirmation: newRequestId() });
+      setStage({ kind: 'preview', preview: result.reply.preview, confirmation: newRequestId(), allowUnverified: false });
     }
   }
 
@@ -111,7 +115,8 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
     if (stage.kind !== 'preview') return;
     const { previewId, scope, policy } = stage.preview;
     const result = await client.write({ requestId: stage.confirmation, action: { kind: 'backup', action: {
-      kind: 'restore', request: { previewId, scope, policy, applicationRuleSyncMode: 'localOnly' },
+      kind: 'restore', request: { previewId, scope, policy, applicationRuleSyncMode: 'localOnly',
+        ...(stage.allowUnverified ? { allowUnverifiedSubscriptionTls: true } : {}) },
     } } });
     if (mounted.current && result.kind === 'backup' && result.reply.kind === 'restore') {
       setStage({ kind: 'done', receipt: result.reply.receipt, scope });
@@ -151,11 +156,18 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
           onCheckedChange={(value) => chooseScope('settings', value)}
         />
       </div>
-      {scope.settings && <p className="ios-detail">将备份中的自建预设添加到当前列表。使用默认 User-Agent 时，也会恢复备份中选中的值。</p>}
+      {scope.settings && <p className="ios-detail">将备份中的自建预设添加到当前列表。使用默认 User-Agent 时，也会恢复备份中选中的值。备份中的 TLS 证书校验偏好会在预览时检查。</p>}
       <Button variant="outline" disabled={!canChoose || (!scope.profiles && !scope.settings)} onClick={() => void run(select)}>选择旧版数据库或备份</Button>
       {stage.kind === 'readFailed' && <Button variant="plain" onClick={() => setCheck((value) => value + 1)}>重新读取</Button>}
       {stage.kind === 'preview' && <>
         {stage.preview.scope.profiles && <p role="status">可恢复 {stage.preview.compatibleProfileIds.length} 个配置</p>}
+        {stage.preview.scope.settings && stage.preview.issues.some((issue) => issue.field === 'legacyCertificateConsent') && <div>
+          <p role="status">备份中关闭了 TLS 证书校验。关闭后，订阅下载可能接受冒充订阅服务器的连接。</p>
+          <label htmlFor="restore-unverified-tls" className="flex items-center justify-between gap-3">同时关闭订阅下载的 TLS 证书校验
+            <Switch id="restore-unverified-tls" checked={stage.allowUnverified} disabled={!enabled || pending}
+              onCheckedChange={(allowUnverified) => setStage({ ...stage, allowUnverified, confirmation: newRequestId() })} />
+          </label>
+        </div>}
         <Button
           disabled={!enabled || pending || (!stage.preview.scope.settings && !stage.preview.compatibleProfileIds.length)}
           onClick={() => void run(confirm)}
@@ -168,7 +180,7 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
         </>}
         {stage.scope.settings && <Button asChild variant="outline"><Link to="/settings/connection">查看 User-Agent 和预设</Link></Button>}
       </>}
-      {issues.map((issue) => <p key={`${issue.field}:${issue.profile_id}`} role="status">{issueMessage(issue)}</p>)}
+      {issues.filter((issue) => issue.field !== 'legacyCertificateConsent').map((issue) => <p key={`${issue.field}:${issue.profile_id}`} role="status">{issueMessage(issue)}</p>)}
       {error && <p role="alert" className="text-error">{error}</p>}
     </Card>
   </>;

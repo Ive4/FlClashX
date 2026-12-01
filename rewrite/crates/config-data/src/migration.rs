@@ -52,6 +52,8 @@ struct ArchivePreferences {
     invalid_user_agent: bool,
     presets: Vec<String>,
     invalid_presets: bool,
+    check_certificate: Option<bool>,
+    invalid_certificate: bool,
 }
 
 impl ArchivePreferences {
@@ -87,7 +89,10 @@ impl ArchivePreferences {
                 }
             }
         }
+        let certificate = config.app_setting_props.get("checkCertificate");
         Self {
+            check_certificate: certificate.and_then(Value::as_bool),
+            invalid_certificate: certificate.is_some_and(|value| !value.is_boolean()),
             omissions,
             user_agent,
             invalid_user_agent,
@@ -436,12 +441,22 @@ impl LegacyAgeMigration {
             .ok_or_else(|| unsupported_legacy("legacySettingsArchive"))
     }
 
+    pub fn archive_disables_subscription_tls_check(&self) -> bool {
+        self.archive
+            .as_ref()
+            .is_some_and(|a| a.check_certificate == Some(false))
+    }
+
     pub fn archive_issues(&self, restore_settings: bool) -> Vec<AppError> {
         let Some(archive) = &self.archive else {
             return Vec::new();
         };
         let omitted = archive.omissions;
         [
+            (
+                "legacyCertificateInvalid",
+                restore_settings && archive.invalid_certificate,
+            ),
             ("legacyScripts", omitted.scripts || self.omitted_scripts),
             ("legacyProviders", omitted.providers),
             ("legacySecureFiles", omitted.secure),
@@ -575,6 +590,11 @@ impl ProfileStore {
         expected_profiles: Option<&ProfileRevision>,
         expected_settings: Option<&ProfileRevision>,
     ) -> Result<RestoreReceipt, AppError> {
+        if request.allow_unverified_subscription_tls
+            && (!request.scope.settings || !legacy.archive_disables_subscription_tls_check())
+        {
+            return Err(invalid("subscriptionCertificateConsent"));
+        }
         let expected_profiles = if request.scope.profiles {
             Some(expected_profiles.ok_or_else(|| conflict("previewId"))?)
         } else {
@@ -600,15 +620,21 @@ impl ProfileStore {
             request.scope.profiles,
             |tx, receipt| {
                 let mut issues = legacy.archive_issues(request.scope.settings);
-                if let Some((expected, archive)) = settings
-                    && restore_legacy_subscription_settings(
+                if let Some((expected, archive)) = settings {
+                    let restored = restore_legacy_subscription_settings(
                         tx,
                         expected,
                         archive.user_agent.as_deref(),
                         &archive.presets,
-                    )?
-                {
-                    issues.push(unsupported_legacy("legacyUserAgentExisting"));
+                        archive.check_certificate,
+                        request.allow_unverified_subscription_tls,
+                    )?;
+                    if restored.kept_user_agent {
+                        issues.push(unsupported_legacy("legacyUserAgentExisting"));
+                    }
+                    if let Some(field) = restored.certificate_notice {
+                        issues.push(unsupported_legacy(field));
+                    }
                 }
                 issues.extend(receipt.reauthorization.iter().map(age_issue));
                 Ok(RestoreReceipt {
