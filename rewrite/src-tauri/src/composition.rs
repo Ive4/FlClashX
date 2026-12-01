@@ -116,7 +116,7 @@ struct WriteEntry {
 }
 
 enum WriteReplay {
-    Profile(Arc<()>),
+    Profile(Arc<tokio::sync::Mutex<()>>),
     Action {
         action: WriteAction,
         result: watch::Receiver<Option<WriteResult>>,
@@ -303,7 +303,7 @@ impl DesktopService {
         self.0.profiles.clone().ok_or_else(diagnostic_mode_error)
     }
 
-    fn admit_profile_write(&self, id: &RequestId) -> Result<Arc<()>, AppError> {
+    fn admit_profile_write(&self, id: &RequestId) -> Result<Arc<tokio::sync::Mutex<()>>, AppError> {
         let mut writes = self.0.writes.lock().unwrap();
         if let Some(entry) = writes.iter().find(|entry| &entry.id == id) {
             return match &entry.replay {
@@ -312,7 +312,7 @@ impl DesktopService {
             };
         }
         reserve_write(&mut writes)?;
-        let guard = Arc::new(());
+        let guard = Arc::new(tokio::sync::Mutex::new(()));
         writes.push_back(WriteEntry {
             id: id.clone(),
             replay: WriteReplay::Profile(guard.clone()),
@@ -327,7 +327,7 @@ impl DesktopService {
         credentials: Vec<Option<CredentialRef>>,
     ) -> Result<ProfileWriteReply, AppError> {
         let store = self.profiles()?;
-        let admission = self.admit_profile_write(&request)?;
+        let admission = self.admit_profile_write(&request)?.lock_owned().await;
         let permit = self.0.profile_writes.clone().lock_owned().await;
         blocking(move || {
             let _guards = (admission, permit);
@@ -387,10 +387,11 @@ impl DesktopService {
         let store = self.profiles()?;
         let dialogs = self.0.dialogs.clone();
         let service = self.0.clone();
-        let admission = self.admit_profile_write(&id)?;
+        let admission = self.admit_profile_write(&id)?.lock_owned().await;
         let permit = self.0.profile_writes.clone().lock_owned().await;
         blocking(move || {
-            let _guards = (admission, permit);
+            let _admission = admission;
+            let mut permit = permit;
             check_viewer(&service.host, viewer)?;
             let updates_selection = matches!(
                 action,
@@ -438,15 +439,18 @@ impl DesktopService {
                         service.require_regular_host()?;
                         let identity = if flclash_profile_codec::is_age_payload(&bytes) {
                             service.profile_io.release_file_grant(&grant);
-                            let identity = dialogs.select_rule_provider_identity().map_err(|_| {
+                            drop(permit);
+                            let selected = dialogs.select_rule_provider_identity();
+                            permit = service.profile_writes.clone().blocking_lock_owned();
+                            check_viewer(&service.host, viewer)?;
+                            service.require_regular_host()?;
+                            let identity = selected.map_err(|_| {
                                 AppError {
                                     field: Some("ageCredential".into()),
                                     profile_id: Some(target.id.clone()),
                                     ..AppError::new(ErrorCode::PermissionDenied)
                                 }
                             })?;
-                            check_viewer(&service.host, viewer)?;
-                            service.require_regular_host()?;
                             Some((CredentialRef(uuid::Uuid::new_v4()), identity))
                         } else {
                             None
@@ -510,6 +514,7 @@ impl DesktopService {
                 let (saved, _) = store.profile_config_revisions()?;
                 service.host.publish_saved_profile_revision(saved);
             }
+            drop(permit);
             Ok(WriteReply::Profiles { reply })
         })
         .await
@@ -944,7 +949,7 @@ impl DesktopService {
         {
             let store = self.profiles()?;
             let id = request.request_id;
-            let admission = self.admit_profile_write(&id)?;
+            let admission = self.admit_profile_write(&id)?.lock_owned().await;
             let service = self.0.clone();
             let settings = service.settings_write.clone().lock_owned().await;
             return blocking(move || {
@@ -989,7 +994,7 @@ impl DesktopService {
         {
             let store = self.profiles()?;
             let id = request.request_id;
-            let admission = self.admit_profile_write(&id)?;
+            let admission = self.admit_profile_write(&id)?.lock_owned().await;
             let permit = self.0.profile_writes.clone().lock_owned().await;
             let service = self.0.clone();
             return blocking(move || {

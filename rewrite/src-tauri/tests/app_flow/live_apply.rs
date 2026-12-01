@@ -14,6 +14,188 @@ fn authorized_encrypted_rule_provider_rotates_and_survives_reopen() {
     authorized_rule_provider_case(true);
 }
 
+#[test]
+fn pending_provider_identity_allows_writes_and_rechecks_the_approval() {
+    struct Modal {
+        path: PathBuf,
+        entered: tokio::sync::mpsc::UnboundedSender<mpsc::Sender<()>>,
+    }
+    impl flclash_tauri::ProfileDialogs for Modal {
+        fn select_profile_file(&self) -> Option<PathBuf> {
+            Some(self.path.clone())
+        }
+
+        fn select_identity(&self, _: usize) -> Result<ImportIdentity, SourceAccessError> {
+            let (resume, paused) = mpsc::channel();
+            self.entered.send(resume).unwrap();
+            paused
+                .recv_timeout(Duration::from_secs(20))
+                .map_err(|_| SourceAccessError::PermissionDenied)?;
+            Ok(ImportIdentity::New(zeroize::Zeroizing::new(
+                HYBRID_IDENTITY.into(),
+            )))
+        }
+    }
+    async fn submit(
+        service: &DesktopService,
+        viewer: AttachmentCredential,
+        id: Uuid,
+        domain: &str,
+        action: Value,
+    ) -> Result<Value, AppError> {
+        let request = serde_json::from_value(
+            json!({"requestId": id, "action":{"kind":domain,"action":action}}),
+        )
+        .unwrap();
+        service
+            .write_attached(request, viewer)
+            .await
+            .map(|reply| serde_json::to_value(reply).unwrap()["reply"].clone())
+    }
+
+    block_on(async {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("provider.age");
+        std::fs::write(&path, include_bytes!("hybrid-rules.age")).unwrap();
+        let (entered, mut dialogs) = tokio::sync::mpsc::unbounded_channel();
+        let service = DesktopService::open_with_dialogs(
+            home.path().join("unused-core"),
+            home.path().into(),
+            false,
+            Arc::new(Modal { path, entered }),
+        )
+        .unwrap();
+        let background = service.background();
+        let session = background
+            .attach(AttachRequest {
+                expected: background.status().window,
+                client_id: Uuid::new_v4(),
+            })
+            .unwrap();
+        let viewer = session.credential;
+        let imported = submit(&service, viewer, Uuid::new_v4(), "profiles", json!({"kind":"import","items":[{"kind":"text","content":"rules: ['MATCH,REJECT']"},{"kind":"text","content":"rules: ['MATCH,DIRECT']"}]})).await.unwrap();
+        let first = &imported["results"][0]["profile"];
+        let second = &imported["results"][1]["profile"];
+        assert_ne!(first["id"], second["id"]);
+        let draft = json!({"format":"yaml","label":"Rules","resources":[],"content":"rule-providers:\n  local: {type: file, format: text, behavior: ipcidr, path: rules.txt}\nrules: ['RULE-SET,local,DIRECT','MATCH,REJECT']"});
+        let save = |profile: &Value, revision: &Value| json!({"kind":"saveDraft","id":profile["id"],"expected":revision,"draft":draft});
+        let mut current = submit(
+            &service,
+            viewer,
+            Uuid::new_v4(),
+            "profiles",
+            save(first, &first["draftRevision"]),
+        )
+        .await
+        .unwrap()["profile"]["draftRevision"]
+            .clone();
+
+        let begin_approval = async |revision: &Value| {
+            let target = json!({"id":first["id"],"expected":revision,"provider":"local"});
+            let grant = submit(
+                &service,
+                viewer,
+                Uuid::new_v4(),
+                "native",
+                json!({"kind":"selectRuleProviderFile","target":target}),
+            )
+            .await
+            .unwrap()["grant"]
+                .clone();
+            let action = json!({"kind":"saveRuleProviderFile","target":target,"grant":grant});
+            let request = Uuid::new_v4();
+            let owner = service.clone();
+            let approval = action.clone();
+            let pending =
+                tokio::spawn(
+                    async move { submit(&owner, viewer, request, "profiles", approval).await },
+                );
+            (request, action, pending)
+        };
+        let (_, _, pending) = begin_approval(&current).await;
+        let resume = tokio::time::timeout(WAIT, dialogs.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(
+            WAIT,
+            submit(
+                &service,
+                viewer,
+                Uuid::new_v4(),
+                "profiles",
+                save(second, &second["draftRevision"]),
+            ),
+        )
+        .await
+        .expect("unrelated profile save blocked by identity picker")
+        .unwrap();
+        let edited = tokio::time::timeout(
+            WAIT,
+            submit(
+                &service,
+                viewer,
+                Uuid::new_v4(),
+                "profiles",
+                save(first, &current),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        current = edited["profile"]["draftRevision"].clone();
+        resume.send(()).unwrap();
+        assert_eq!(
+            pending.await.unwrap().unwrap_err().field.as_deref(),
+            Some("expected")
+        );
+        let database = home.path().join("profiles.sqlite3");
+        assert!(rule_provider_keys(&database).is_empty());
+
+        let (request, action, pending) = begin_approval(&current).await;
+        let resume = tokio::time::timeout(WAIT, dialogs.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let retry = submit(&service, viewer, request, "profiles", action);
+        tokio::pin!(retry);
+        tokio::select! { biased;
+            result = &mut retry => panic!("request completed while its picker was open: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        resume.send(()).unwrap();
+        let saved = pending.await.unwrap().unwrap();
+        assert_eq!(
+            tokio::time::timeout(WAIT, retry).await.unwrap().unwrap(),
+            saved
+        );
+        assert!(dialogs.try_recv().is_err());
+        let keys = rule_provider_keys(&database);
+        assert_eq!(keys.len(), 1);
+        let key = existing_rule_provider_key(&keys[0]);
+        assert_rule_provider_key(&key, Some(HYBRID_IDENTITY));
+
+        let (_, _, pending) = begin_approval(&saved["profile"]["draftRevision"]).await;
+        let resume = tokio::time::timeout(WAIT, dialogs.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            background.detach(session.window, true).disposition,
+            DetachDisposition::Detached
+        );
+        resume.send(()).unwrap();
+        assert_eq!(
+            pending.await.unwrap().unwrap_err().code,
+            ErrorCode::StaleSession
+        );
+        assert_eq!(rule_provider_keys(&database), keys);
+        assert_rule_provider_key(&key, Some(HYBRID_IDENTITY));
+        key.delete_credential().unwrap();
+        assert_rule_provider_key(&key, None);
+    });
+}
+
 fn authorized_rule_provider_case(encrypted: bool) {
     let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
     let home = tempfile::tempdir().unwrap();
