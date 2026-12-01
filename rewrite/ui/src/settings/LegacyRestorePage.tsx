@@ -39,7 +39,7 @@ function issueMessage(issue: AppError) {
   if (issue.field === 'legacyProviders') return '备份中的 Provider 资源仍保存在原文件中。';
   if (issue.field === 'legacySecureFiles') return '备份中的证书及其他受保护文件仍保存在原文件中。';
   if (issue.field === 'legacyOtherFiles') return '备份中的其他资源仍保存在原文件中。';
-  if (issue.field === 'legacyLocalProfiles') return '已跳过依赖旧版资源、缺少有效 YAML 或需要解密的本地配置，它们仍保存在原备份中。';
+  if (issue.field === 'legacyLocalProfiles') return '部分本地配置包含未支持的规则、覆写或外部资源，或缺少可读的 YAML。已跳过这些配置，它们仍保存在原备份中。';
   if (issue.field === 'legacyUserAgentInvalid') return '备份中的 User-Agent 格式不支持，保留当前值。';
   if (issue.field === 'legacyUserAgentMissing') return '备份未设置自定义 User-Agent，保留当前值。';
   if (issue.field === 'legacyUserAgentPresets') return '自建的 User-Agent 预设仍保存在原备份中。';
@@ -131,7 +131,8 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
     <Card className="space-y-3 p-4">
       <p>选择旧版 FlClash 导出的 tar.xz 或 ZIP 备份。也可完全退出旧版 FlClash 后选择数据目录中的 database.sqlite。</p>
       {navigator.userAgent.includes('Windows') && <p className="ios-detail">Windows 默认位置为 <code>{'%APPDATA%\\com.follow\\clash\\database.sqlite'}</code>。</p>}
-      <p className="ios-detail">备份支持普通订阅、age 加密订阅和不依赖外部资源的本地 YAML。本地配置恢复后默认停用。随配置恢复的 JavaScript 可在编辑器手动运行。直接选择数据库时仅恢复 age 加密订阅。配置 ID 或名称冲突时，整批恢复将取消。</p>
+      <p className="ios-detail">备份支持普通订阅、age 加密订阅和不依赖外部资源的本地 YAML。本地配置恢复后默认停用。直接选择数据库时仅恢复 age 加密订阅。</p>
+      <p className="ios-detail">数据库版本为 23 的备份也支持恢复自建配置。规则须按顺序排列，仅使用 DOMAIN、DOMAIN-SUFFIX 或 MATCH，目标为 DIRECT 或 REJECT，且没有覆写或外部资源。自建配置恢复后默认停用，可在编辑器修改规则。订阅和本地 YAML 的关联脚本可手动运行。配置 ID 或名称冲突时，整批恢复将取消。</p>
       <div className="flex items-center justify-between gap-3">
         <label htmlFor="restore-profiles">订阅、缓存和本地配置</label>
         <Switch
