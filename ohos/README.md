@@ -74,10 +74,11 @@ Current boundaries:
   connection tuples through NetworkKit, with at most 64 pending lookups and a
   500 ms timeout; unknown owners remain unknown. Real-device owner resolution
   and per-app routing still require validation.
-- Backup compression and encryption use the existing Go codec through its C ABI
-  from a Dart worker isolate. Snippet sessions use Asset Store Kit, and local
-  backup import/export uses the system document picker. These paths have been
-  checked on the API 26 device, including WebDAV backup and restore.
+- Backup compression and encryption use the Rust codec from a Dart worker
+  isolate. The worker uses the same backup format for either VPN engine. Snippet
+  sessions use Asset Store Kit, and local backup import/export uses the system
+  document picker. Local and WebDAV backup flows were checked on an API 26 device
+  with the previous codec.
 - Connectivity, app links and remaining native plugins still require adaptation.
   Lightweight mode keeps the VPN extension alive. Flutter reuses the running
   session after authenticating and confirming it matches the selected Core.

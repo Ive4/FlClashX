@@ -6,7 +6,7 @@ import 'package:ffi/ffi.dart';
 import '../backup_codec.dart' show backupMaxWireBytes, BackupCodecException;
 
 Uint8List runOhosBackupWorker(Uint8List input) {
-  final library = DynamicLibrary.open('libflclash.so');
+  final library = DynamicLibrary.open('libflclash_rust.so');
   final codec = library
       .lookupFunction<
         Pointer<Utf8> Function(Pointer<Uint8>, Int32),
