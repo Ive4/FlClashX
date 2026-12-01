@@ -451,6 +451,7 @@ async fn download_direct(request: DownloadRequest<'_>) -> Result<Download, Sourc
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(!request.settings.check_certificate)
         .user_agent(&request.settings.user_agent)
         .build()
         .map_err(|_| SourceAccessError::Unavailable)?;
@@ -508,7 +509,6 @@ async fn download_direct(request: DownloadRequest<'_>) -> Result<Download, Sourc
             .chunk()
             .await
             .map_err(|_| SourceAccessError::Unavailable)?
-        .danger_accept_invalid_certs(!request.settings.check_certificate)
         {
             if chunk.len() > request.max_bytes - bytes.len() {
                 return Err(SourceAccessError::Invalid);
