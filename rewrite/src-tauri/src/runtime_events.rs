@@ -7,27 +7,22 @@ pub async fn forward_runtime_events<R: Runtime>(
     app: &AppHandle<R>,
     events: Receiver<AppEvent>,
 ) -> tauri::Result<()> {
-    forward_runtime_events_observing(app, events, || {}).await
+    let target = EventTarget::webview_window("main");
+    consume_runtime_events(events, |event, _| {
+        std::future::ready(app.emit_to(target.clone(), RUNTIME_EVENT, event))
+    })
+    .await
 }
 
-pub async fn forward_runtime_events_observing<R: Runtime>(
-    app: &AppHandle<R>,
+pub async fn consume_runtime_events<F: Future<Output = tauri::Result<()>>>(
     mut events: Receiver<AppEvent>,
-    refresh_controls: impl Fn(),
+    mut publish: impl FnMut(AppEvent, bool) -> F,
 ) -> tauri::Result<()> {
-    let target = EventTarget::webview_window("main");
+    let mut lagged = false;
     loop {
         match events.recv().await {
-            Ok(event) => {
-                if matches!(
-                    event.delta,
-                    flclash_contracts::runtime::RuntimeDelta::Phase { .. }
-                ) {
-                    refresh_controls();
-                }
-                app.emit_to(target.clone(), RUNTIME_EVENT, event)?;
-            }
-            Err(RecvError::Lagged(_)) => refresh_controls(),
+            Ok(event) => publish(event, std::mem::take(&mut lagged)).await?,
+            Err(RecvError::Lagged(_)) => lagged = true,
             Err(RecvError::Closed) => return Ok(()),
         }
     }

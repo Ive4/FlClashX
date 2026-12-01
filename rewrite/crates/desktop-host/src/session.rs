@@ -771,8 +771,23 @@ impl DesktopHost {
         id: RequestId,
         intent: HostIntent,
     ) -> Result<impl Future<Output = Reply> + Send + 'static + use<>, AppError> {
+        self.admit_viewer_fenced(fence, id, intent, None)
+    }
+
+    pub fn admit_viewer_fenced(
+        &self,
+        fence: &RequestFence,
+        id: RequestId,
+        intent: HostIntent,
+        viewer: Option<AttachmentCredential>,
+    ) -> Result<impl Future<Output = Reply> + Send + 'static + use<>, AppError> {
         let reply = {
             let mut state = self.shared().state();
+            if viewer.is_some_and(|credential| {
+                state.desired.exiting || !state.window.authorizes(credential)
+            }) {
+                return Err(AppError::new(ErrorCode::StaleSession));
+            }
             if fence.session_id != state.snapshot.cursor.session_id {
                 return Err(stale_fence());
             }
@@ -837,7 +852,7 @@ impl DesktopHost {
         })
     }
 
-    pub(crate) fn authorizes_viewer(&self, credential: AttachmentCredential) -> bool {
+    pub fn authorizes_viewer(&self, credential: AttachmentCredential) -> bool {
         let state = self.shared().state();
         !state.desired.exiting && state.window.authorizes(credential)
     }

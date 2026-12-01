@@ -8,6 +8,7 @@ use flclash_contracts::{
         NativeAction, NativeReply, ReadReply, ReadRequest, WriteAction, WriteReply, WriteRequest,
     },
 };
+use flclash_desktop_host::{AttachmentCredential, BackgroundHost};
 use serde::Deserialize;
 use tauri::{
     AppHandle, Builder, Manager, Runtime, State,
@@ -20,6 +21,14 @@ pub trait AppCommandService: Send + Sync + 'static {
     async fn snapshot(&self) -> Result<AppSnapshot, AppError>;
     async fn read(&self, request: ReadRequest) -> Result<ReadReply, AppError>;
     async fn write(&self, request: WriteRequest) -> Result<WriteReply, AppError>;
+
+    async fn write_attached(
+        &self,
+        _request: WriteRequest,
+        _viewer: AttachmentCredential,
+    ) -> Result<WriteReply, AppError> {
+        Err(AppError::new(ErrorCode::StaleSession))
+    }
 }
 
 /// Wire the host's ordered `AppEvent`s to `main` in `Builder::setup` using
@@ -32,32 +41,39 @@ pub fn register_app_commands<R: Runtime>(
 }
 
 pub fn app_command_handlers<R: Runtime>(builder: Builder<R>) -> Builder<R> {
-    let handle: fn(tauri::ipc::Invoke<R>) -> bool = tauri::generate_handler![app_snapshot, app_read, app_write];
-    builder.invoke_handler(move |invoke| {
-        let view = invoke.message.webview_ref();
-        if let Some(host) = view.try_state::<flclash_desktop_host::BackgroundHost>() {
-            let credential = invoke
-                .message
-                .headers()
-                .get("x-flclash-viewer")
-                .and_then(|header| header.to_str().ok())
-                .and_then(|value| {
-                    serde::Deserialize::deserialize(serde::de::value::StrDeserializer::<
-                        serde::de::value::Error,
-                    >::new(value))
-                    .ok()
-                });
-            if view.label() != "main"
-                || !credential.is_some_and(|value| host.authorizes_viewer(value))
-            {
-                invoke
-                    .resolver
-                    .reject(AppError::new(ErrorCode::StaleSession));
-                return true;
+    builder.invoke_handler(tauri::generate_handler![app_snapshot, app_read, app_write])
+}
+
+struct Viewer(Option<(BackgroundHost, AttachmentCredential)>);
+
+impl Viewer {
+    fn authorize(&self) -> Result<Option<AttachmentCredential>, AppError> {
+        match &self.0 {
+            None => Ok(None),
+            Some((host, credential)) if host.authorizes_viewer(*credential) => {
+                Ok(Some(*credential))
             }
+            Some(_) => Err(AppError::new(ErrorCode::StaleSession)),
         }
-        handle(invoke)
-    })
+    }
+}
+
+impl<'de, R: Runtime> CommandArg<'de, R> for Viewer {
+    fn from_command(item: CommandItem<'de, R>) -> Result<Self, InvokeError> {
+        let view = item.message.webview_ref();
+        let Some(host) = view.try_state::<BackgroundHost>() else {
+            return Ok(Self(None));
+        };
+        let credential = item
+            .message
+            .headers()
+            .get("x-flclash-viewer")
+            .filter(|_| view.label() == "main")
+            .and_then(|header| header.to_str().ok())
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| AppError::new(ErrorCode::StaleSession))?;
+        Ok(Self(Some((host.inner().clone(), credential))))
+    }
 }
 
 struct RequestArg<T>(T);
@@ -72,21 +88,26 @@ impl<'de, R: Runtime, T: Deserialize<'de>> CommandArg<'de, R> for RequestArg<T> 
 
 #[tauri::command]
 async fn app_snapshot(
+    viewer: Viewer,
     service: State<'_, Arc<dyn AppCommandService>>,
 ) -> Result<AppSnapshot, AppError> {
+    viewer.authorize()?;
     service.snapshot().await
 }
 
 #[tauri::command]
 async fn app_read(
+    viewer: Viewer,
     service: State<'_, Arc<dyn AppCommandService>>,
     request: RequestArg<ReadRequest>,
 ) -> Result<ReadReply, AppError> {
+    viewer.authorize()?;
     service.read(request.0).await
 }
 
 #[tauri::command]
 async fn app_write<R: Runtime>(
+    viewer: Viewer,
     app: AppHandle<R>,
     service: State<'_, Arc<dyn AppCommandService>>,
     request: RequestArg<WriteRequest>,
@@ -97,7 +118,10 @@ async fn app_write<R: Runtime>(
             action: NativeAction::Exit {}
         }
     );
-    let reply = service.write(request.0).await?;
+    let reply = match viewer.authorize()? {
+        Some(credential) => service.write_attached(request.0, credential).await?,
+        None => service.write(request.0).await?,
+    };
     if exit
         && matches!(
             reply,

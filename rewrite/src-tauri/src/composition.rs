@@ -28,8 +28,8 @@ use flclash_core_adapter::{
     records::{ActiveConnectionSnapshot, CoreRecords},
 };
 use flclash_desktop_host::{
-    AppliedProfileSource, BackgroundHost, BootConfig, DesktopHost, HostIntent, HostStateEvent,
-    LeaseIdentity, LiveCore, ProcessTiming,
+    AppliedProfileSource, AttachmentCredential, BackgroundHost, BootConfig, DesktopHost,
+    HostIntent, HostStateEvent, LeaseIdentity, LiveCore, ProcessTiming,
 };
 use tokio::sync::{Semaphore, broadcast, watch};
 
@@ -253,7 +253,12 @@ impl DesktopService {
         .await
     }
 
-    async fn profile_write(&self, id: RequestId, action: ProfileAction) -> WriteResult {
+    async fn profile_write(
+        &self,
+        id: RequestId,
+        action: ProfileAction,
+        viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
         let store = self.profiles()?;
         let dialogs = self.0.dialogs.clone();
         let host = self.0.host.clone();
@@ -261,6 +266,7 @@ impl DesktopService {
         let permit = self.0.profile_writes.clone().lock_owned().await;
         blocking(move || {
             let _guards = (admission, permit);
+            check_viewer(&host, viewer)?;
             let updates_selection = matches!(
                 action,
                 ProfileAction::SetEnabled { .. } | ProfileAction::Refresh { .. }
@@ -444,6 +450,32 @@ impl AppCommandService for DesktopService {
     }
 
     async fn write(&self, request: WriteRequest) -> WriteResult {
+        self.write_for(request, None).await
+    }
+
+    async fn write_attached(
+        &self,
+        request: WriteRequest,
+        viewer: AttachmentCredential,
+    ) -> WriteResult {
+        self.write_for(request, Some(viewer)).await
+    }
+}
+
+fn check_viewer(host: &DesktopHost, viewer: Option<AttachmentCredential>) -> Result<(), AppError> {
+    if viewer.is_some_and(|credential| !host.authorizes_viewer(credential)) {
+        return Err(AppError::new(ErrorCode::StaleSession));
+    }
+    Ok(())
+}
+
+impl DesktopService {
+    async fn write_for(
+        &self,
+        request: WriteRequest,
+        viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
+        check_viewer(&self.0.host, viewer)?;
         let needs_regular_host = matches!(
             request.action,
             WriteAction::Backup {
@@ -456,7 +488,7 @@ impl AppCommandService for DesktopService {
             self.0.require_regular_host()?;
         }
         if let WriteAction::Profiles { action } = request.action {
-            return self.profile_write(request.request_id, action).await;
+            return self.profile_write(request.request_id, action, viewer).await;
         }
         if let WriteAction::Backup {
             action: BackupAction::Restore { request: restore },
@@ -469,6 +501,7 @@ impl AppCommandService for DesktopService {
             let service = self.0.clone();
             return blocking(move || {
                 let _guards = (admission, permit);
+                check_viewer(&service.host, viewer)?;
                 let receipt = if let Some(receipt) = store.legacy_restore_receipt(&id, &restore)? {
                     receipt
                 } else {
@@ -534,10 +567,11 @@ impl AppCommandService for DesktopService {
                 };
                 let connection = intent
                     .map(|intent| {
-                        service.host.admit_fenced(
+                        service.host.admit_viewer_fenced(
                             &service.host.request_fence(),
                             request.request_id.clone(),
                             intent,
+                            viewer,
                         )
                     })
                     .transpose()?;
@@ -575,8 +609,10 @@ impl AppCommandService for DesktopService {
                         ) =>
                         {
                             blocking(move || {
+                                check_viewer(&service.host, viewer)?;
                                 service.require_regular_host()?;
                                 let selected = service.dialogs.select_profile_file();
+                                check_viewer(&service.host, viewer)?;
                                 service.require_regular_host()?;
                                 let grant = selected
                                     .map(|path| service.profile_io.grant(path))
@@ -604,6 +640,7 @@ impl AppCommandService for DesktopService {
                                 let permit = service.profile_writes.clone().lock_owned().await;
                                 blocking(move || {
                                     let _permit = permit;
+                                    check_viewer(&service.host, viewer)?;
                                     service.require_regular_host()?;
                                     let preview = service.restores.preview(
                                         &service.profile_io,
@@ -622,7 +659,7 @@ impl AppCommandService for DesktopService {
                             }
                         }
                         None => match live {
-                            Ok(live) => service.write_core(&live, request.action).await,
+                            Ok(live) => service.write_core(&live, request.action, viewer).await,
                             Err(error) => Err(error),
                         },
                     };
@@ -782,7 +819,12 @@ impl Service {
         Ok(ReadReply::Records { reply })
     }
 
-    async fn write_core(&self, live: &LiveCore, action: WriteAction) -> WriteResult {
+    async fn write_core(
+        &self,
+        live: &LiveCore,
+        action: WriteAction,
+        viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
         // Delay probes observe their original lease without holding up stop for a whole group.
         let _guard = if matches!(
             &action,
@@ -795,6 +837,7 @@ impl Service {
             Some(self.core.mutations.lock().await)
         };
         let rpc = self.rpc(live).await?;
+        check_viewer(&self.host, viewer)?;
         let config = &live.snapshot.state.config;
         let nodes = CoreNodes::new(&rpc, config);
         let reply = match action {
@@ -835,5 +878,56 @@ impl Service {
         };
         self.ensure_current(live, &rpc)?;
         reply
+    }
+}
+
+#[cfg(test)]
+mod viewer_tests {
+    use super::*;
+    use flclash_desktop_host::{AttachRequest, DetachDisposition};
+    use std::{future::poll_fn, pin::pin, task::Poll};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn queued_profile_write_revalidates_after_window_reopens() {
+        let home = tempfile::tempdir().unwrap();
+        let service =
+            DesktopService::open(home.path().join("unused-core"), home.path().into(), false)
+                .unwrap();
+        let background = service.background();
+        let attach = || {
+            background
+                .attach(AttachRequest {
+                    expected: background.status().window,
+                    client_id: Uuid::new_v4(),
+                })
+                .unwrap()
+        };
+        let first = attach();
+        let request: WriteRequest = serde_json::from_value(serde_json::json!({
+            "requestId": Uuid::new_v4(),
+            "action": {"kind":"profiles","action":{"kind":"import","items":[{"kind":"text","content":"mode: rule"}]}}
+        })).unwrap();
+        let permit = service.0.profile_writes.lock().await;
+        let mut old = pin!(service.write_attached(request.clone(), first.credential));
+        poll_fn(|cx| {
+            assert!(old.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(
+            background.detach(first.window, true).disposition,
+            DetachDisposition::Detached
+        );
+        let current = attach();
+        drop(permit);
+        assert!(matches!(old.await, Err(error) if error.code == ErrorCode::StaleSession));
+        assert!(service.profiles().unwrap().list().unwrap().is_empty());
+        service
+            .write_attached(request, current.credential)
+            .await
+            .unwrap();
+        assert_eq!(service.profiles().unwrap().list().unwrap().len(), 1);
+        service.shutdown().await.unwrap();
     }
 }

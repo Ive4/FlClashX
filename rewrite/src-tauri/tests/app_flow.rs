@@ -72,6 +72,20 @@ fn diagnostic_host_opens_without_reading_a_damaged_profile() {
 }
 
 fn invoke(window: &WebviewWindow<MockRuntime>, command: &str, args: Value) -> Result<Value, Value> {
+    invoke_as(window, command, args, None)
+}
+
+fn invoke_as(
+    window: &WebviewWindow<MockRuntime>,
+    command: &str,
+    args: Value,
+    credential: Option<flclash_desktop_host::AttachmentCredential>,
+) -> Result<Value, Value> {
+    let mut headers = tauri::http::HeaderMap::new();
+    if let Some(credential) = credential {
+        let value = serde_json::to_value(credential).unwrap();
+        headers.insert("x-flclash-viewer", value.as_str().unwrap().parse().unwrap());
+    }
     get_ipc_response(
         window,
         InvokeRequest {
@@ -80,11 +94,71 @@ fn invoke(window: &WebviewWindow<MockRuntime>, command: &str, args: Value) -> Re
             error: CallbackFn(1),
             url: "http://tauri.localhost".parse().unwrap(),
             body: args.into(),
-            headers: Default::default(),
+            headers,
             invoke_key: INVOKE_KEY.into(),
         },
     )
     .map(|response| response.deserialize().unwrap())
+}
+
+#[test]
+fn registered_main_commands_require_the_current_viewer_even_when_the_window_label_is_reused() {
+    let home = tempfile::tempdir().unwrap();
+    let service = block_on(async {
+        DesktopService::open(home.path().join("unused-core"), home.path().into(), true).unwrap()
+    });
+    let background = service.background();
+    let app = register_app_commands(
+        mock_builder().manage(background.clone()),
+        Arc::new(service.clone()),
+    )
+    .build(mock_context(noop_assets()))
+    .unwrap();
+    let attach = || {
+        background
+            .attach(AttachRequest {
+                expected: background.status().window,
+                client_id: Uuid::new_v4(),
+            })
+            .unwrap()
+    };
+    let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let foreign = WebviewWindowBuilder::new(&app, "foreign", Default::default())
+        .build()
+        .unwrap();
+    let first = attach();
+    let snapshot = |window: &WebviewWindow<MockRuntime>, credential| {
+        invoke_as(window, SNAPSHOT_COMMAND, json!({}), credential)
+    };
+    assert_eq!(snapshot(&main, None).unwrap_err()["code"], "stale_session");
+    assert_eq!(
+        snapshot(&foreign, Some(first.credential)).unwrap_err()["code"],
+        "stale_session"
+    );
+    assert_eq!(
+        background.detach(first.window, false).disposition,
+        DetachDisposition::TrayUnavailable
+    );
+    let before = snapshot(&main, Some(first.credential)).unwrap();
+    let exit = json!({"request":{"requestId":Uuid::new_v4(),"action":{"kind":"native","action":{"kind":"exit"}}}});
+    background.detach(first.window, true);
+    assert_eq!(
+        invoke_as(&main, WRITE_COMMAND, exit.clone(), Some(first.credential)).unwrap_err()["code"],
+        "stale_session"
+    );
+    let next = attach();
+    assert_eq!(
+        invoke_as(&main, WRITE_COMMAND, exit, Some(first.credential)).unwrap_err()["code"],
+        "stale_session"
+    );
+    assert_eq!(snapshot(&main, Some(next.credential)).unwrap(), before);
+    block_on(service.shutdown()).unwrap();
+    assert_eq!(
+        snapshot(&main, Some(next.credential)).unwrap_err()["code"],
+        "stale_session"
+    );
 }
 
 fn write(
@@ -1259,7 +1333,7 @@ fn peer(probe_started: mpsc::Sender<()>) -> (SocketAddr, tauri::async_runtime::J
 
 fn verify_background_reattach(service: &DesktopService, proxy: SocketAddr, target: SocketAddr) {
     let mut stream = tunnel(proxy, target);
-    block_on(async {
+    let (original, next) = block_on(async {
         let background = service.background();
         let server = IpcServer::listen_background(background.clone())
             .await
@@ -1312,7 +1386,28 @@ fn verify_background_reattach(service: &DesktopService, proxy: SocketAddr, targe
             first.background_exchange(&old_exit).await.unwrap(),
             BackgroundReply::Error { error } if error.code == ErrorCode::PermissionDenied
         ));
+        (original, next)
     });
+    let app = register_app_commands(
+        mock_builder().manage(service.background()),
+        Arc::new(service.clone()),
+    )
+    .build(mock_context(noop_assets()))
+    .unwrap();
+    let main = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let stop = json!({"request":{"requestId":Uuid::new_v4(),"action":{"kind":"runtime","action":{"kind":"setConnection","running":false}}}});
+    assert_eq!(
+        invoke_as(&main, WRITE_COMMAND, stop, Some(original.credential)).unwrap_err()["code"],
+        "stale_session"
+    );
+    let snapshot = invoke_as(&main, SNAPSHOT_COMMAND, json!({}), Some(next.credential)).unwrap();
+    assert_eq!(snapshot["state"]["phase"]["kind"], "running");
+    assert_eq!(
+        snapshot["cursor"]["sessionId"],
+        serde_json::to_value(next.cursor.session_id).unwrap()
+    );
     stream.write_all(b"still-running").unwrap();
     let mut echo = [0; 13];
     stream.read_exact(&mut echo).unwrap();

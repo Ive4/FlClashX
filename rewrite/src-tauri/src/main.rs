@@ -7,9 +7,7 @@ use std::sync::{
 #[cfg(windows)]
 mod windows_tray;
 
-use flclash_tauri::{
-    AppCommandService, DesktopService, app_command_handlers, forward_runtime_events_observing,
-};
+use flclash_tauri::{AppCommandService, DesktopService, app_command_handlers};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 struct RuntimeHost {
@@ -34,12 +32,11 @@ fn main() {
             let events = service.events();
             let handle = app.handle().clone();
             let publisher = tauri::async_runtime::spawn(async move {
-                let refresh = || {
-                    #[cfg(windows)]
-                    let _ = handle.run_on_main_thread(windows_tray::refresh);
-                };
-                if let Err(error) = forward_runtime_events_observing(&handle, events, refresh).await
-                {
+                #[cfg(windows)]
+                let result = windows_tray::publish(&handle, events).await;
+                #[cfg(not(windows))]
+                let result = flclash_tauri::forward_runtime_events(&handle, events).await;
+                if let Err(error) = result {
                     eprintln!("Runtime event forwarding stopped: {error}");
                 }
             });

@@ -15,6 +15,14 @@ pub struct WindowToken(Uuid);
 #[serde(transparent)]
 pub struct AttachmentCredential(Uuid);
 
+impl std::str::FromStr for AttachmentCredential {
+    type Err = uuid::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.parse().map(Self)
+    }
+}
+
 impl fmt::Debug for AttachmentCredential {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("AttachmentCredential(..)")

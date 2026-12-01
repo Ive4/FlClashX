@@ -1,6 +1,6 @@
 use std::{cell::RefCell, error::Error, io, sync::atomic::Ordering};
 
-use flclash_contracts::runtime::IntentDisposition;
+use flclash_contracts::runtime::{AppEvent, IntentDisposition, RUNTIME_EVENT, RuntimeDelta};
 use flclash_desktop_host::{
     AttachRequest, AttachedSession, BackgroundHost, DetachDisposition, HostIntent,
     native_controls::{
@@ -8,7 +8,8 @@ use flclash_desktop_host::{
     },
 };
 use tauri::{
-    AppHandle, Manager, RunEvent, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, EventTarget, Manager, RunEvent, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconEvent},
 };
@@ -258,15 +259,44 @@ fn exiting(app: &AppHandle) -> bool {
     app.state::<RuntimeHost>().exit.load(Ordering::Acquire) != 0
 }
 
-pub(super) fn refresh() {
-    SHELL.with_borrow_mut(|shell| {
-        if let Some(shell) = shell {
-            shell.refresh();
-        }
-    });
+pub(super) async fn publish(
+    app: &AppHandle,
+    events: tokio::sync::broadcast::Receiver<AppEvent>,
+) -> tauri::Result<()> {
+    flclash_tauri::consume_runtime_events(events, |event, lagged| async move {
+        let handle = app.clone();
+        let (done, receipt) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            SHELL.with_borrow_mut(|shell| {
+                let Some(shell) = shell else {
+                    return;
+                };
+                if lagged || matches!(event.delta, RuntimeDelta::Phase { .. }) {
+                    shell.refresh();
+                }
+                if let Viewer::Open(session) = &shell.viewer
+                    && event.cursor.session_id == session.cursor.session_id
+                    && event.cursor.sequence > session.cursor.sequence
+                    && shell.background.authorizes_viewer(session.credential)
+                    && let Err(error) =
+                        handle.emit_to(EventTarget::webview_window("main"), RUNTIME_EVENT, event)
+                {
+                    eprintln!("Cannot deliver runtime event: {error}");
+                }
+            });
+            let _ = done.send(());
+        })?;
+        let _ = receipt.await;
+        Ok(())
+    })
+    .await
 }
 
 pub(super) fn handle_event(app: &AppHandle, event: &RunEvent) -> bool {
+    if matches!(event, RunEvent::Exit) {
+        SHELL.with_borrow_mut(Option::take);
+        return false;
+    }
     SHELL.with_borrow_mut(|shell| {
         let Some(shell) = shell else {
             return false;
