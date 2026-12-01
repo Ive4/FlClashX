@@ -1,0 +1,11 @@
+{
+  "bundle": {
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "startMenuFolder": "FlClashX (Rust)",
+        "template": "windows/installer.nsi"
+      }
+    }
+  }
+}

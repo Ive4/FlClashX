@@ -84,17 +84,10 @@ impl LegacyAgeMigration {
             return Err(invalid("legacyDirectory"));
         }
         let root = fs::canonicalize(directory).map_err(|_| invalid("legacyDirectory"))?;
-        if legacy_file(&root, JOURNAL)?.is_some() {
-            return Err(conflict("legacySnapshot"));
-        }
+        require_checkpoint(&root)?;
         let database = legacy_file_hash(&root, DATABASE)?;
-        let wal = legacy_file_hash(&root, WAL)?;
         if database.is_none() {
             return Err(invalid("legacyDatabase"));
-        }
-        // The bundled SQLite pager skips the WAL of a database opened as immutable.
-        if wal.is_some_and(|(bytes, _)| bytes != 0) {
-            return Err(conflict("legacySnapshot"));
         }
 
         let mut uri =
@@ -185,12 +178,10 @@ impl LegacyAgeMigration {
             .map(|id| ProfileId(id.to_string()))
             .collect();
         files.verify()?;
-        if legacy_file(&root, JOURNAL)?.is_some()
-            || legacy_file_hash(&root, DATABASE)? != database
-            || legacy_file_hash(&root, WAL)? != wal
-        {
+        if legacy_file_hash(&root, DATABASE)? != database {
             return Err(conflict("legacySnapshot"));
         }
+        require_checkpoint(&root)?;
         Ok(Self {
             schema,
             profiles: age_profiles,
@@ -399,6 +390,15 @@ fn file_stamp(file: &File) -> Result<FileStamp, AppError> {
         metadata.len(),
         metadata.modified().map_err(|_| storage_error())?,
     ))
+}
+
+fn require_checkpoint(root: &Path) -> Result<(), AppError> {
+    // The bundled SQLite pager skips the WAL of a database opened as immutable.
+    let wal = legacy_file(root, WAL)?.as_ref().map(file_stamp).transpose()?;
+    if wal.is_some_and(|(bytes, _)| bytes != 0) || legacy_file(root, JOURNAL)?.is_some() {
+        return Err(conflict("legacySnapshot"));
+    }
+    Ok(())
 }
 
 fn legacy_file_hash(root: &Path, name: &str) -> Result<Option<(usize, [u8; 32])>, AppError> {

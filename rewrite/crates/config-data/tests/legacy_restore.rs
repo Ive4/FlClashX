@@ -509,6 +509,21 @@ fn uncheckpointed_wal_is_rejected_without_touching_it() {
         original_wal
     );
     assert!(!selected.path().join("database.sqlite-shm").exists());
+    let wal_path = selected.path().join("database.sqlite-wal");
+    let oversized_wal = 129 * 1024 * 1024;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&wal_path)
+        .unwrap()
+        .set_len(oversized_wal)
+        .unwrap();
+    let error = LegacyAgeMigration::stage(selected.path(), codec())
+        .err()
+        .unwrap();
+    assert_eq!(error.field.as_deref(), Some("legacySnapshot"));
+    assert!(error.retryable);
+    assert_eq!(wal_path.metadata().unwrap().len(), oversized_wal);
+    assert!(!selected.path().join("database.sqlite-shm").exists());
     assert!(!legacy.0.path().join("database.sqlite-wal").exists());
     let staged = legacy.stage();
     assert_eq!(staged.preview().profiles[0].id, id(HYBRID_ID));
