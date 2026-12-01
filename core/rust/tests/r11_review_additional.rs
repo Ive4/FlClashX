@@ -1,4 +1,4 @@
-use flclash::core::Core;
+use flclash::{core::Core, profile::MAX_PROFILE_BYTES};
 use serde_json::{json, Value};
 use std::{path::Path, sync::Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -276,6 +276,63 @@ async fn remote_provider_payload_is_loaded_when_reload_returns() {
     );
     core.shutdown().await;
     server.abort();
+}
+
+#[tokio::test]
+async fn recovery_accepts_http_rule_cache_above_the_profile_limit() {
+    let (address, server) = peer("example.test\n#", None).await;
+    let home = tempfile::tempdir().unwrap();
+    let core = initialized(home.path()).await;
+    let yaml = format!(
+        "rule-providers: {{feed: {{type: http, behavior: domain, format: text, url: 'http://{address}/feed', interval: 3600}}}}\nrules: ['RULE-SET,feed,REJECT', 'MATCH,DIRECT']"
+    );
+    let compiled = compile(&core, json!([{"id":"1","yaml":yaml}])).await;
+    let cache_path = home.path().join(
+        compiled["result"]["document"]["rule-providers"]["flclash-1-feed"]["path"]
+            .as_str()
+            .unwrap(),
+    );
+    let applied = activate(&core, None, "1", &compiled).await;
+    core.shutdown().await;
+    server.abort();
+    assert_eq!(applied["result"]["runningRevision"], "1", "{applied}");
+    let _ = server.await;
+
+    let runtime_path = home.path().join("config.yaml");
+    let runtime = std::fs::read(&runtime_path).unwrap();
+    let cache = std::fs::OpenOptions::new()
+        .write(true)
+        .open(cache_path)
+        .unwrap();
+    // The zero-filled tail extends the final text comment.
+    cache.set_len(MAX_PROFILE_BYTES + 1).unwrap();
+    let reopened = initialized(home.path()).await;
+    let recover = json!({"rewrite":{"recover":true}});
+    let recovered = call(&reopened, "setupConfig", recover.clone()).await;
+    let snapshot = call(&reopened, "getConfigSnapshot", Value::Null).await;
+    reopened.shutdown().await;
+    assert_eq!(recovered["result"], true, "{recovered}");
+    assert_eq!(snapshot["result"]["runningRevision"], "1", "{snapshot}");
+
+    let oversized = 256 * 1024 * 1024 + 1;
+    cache.set_len(oversized).unwrap();
+    let reopened = initialized(home.path()).await;
+    let rejected = call(&reopened, "setupConfig", recover).await;
+    reopened.shutdown().await;
+    assert_eq!(
+        rejected["error"]["code"], "provider_update_error",
+        "{rejected}"
+    );
+    assert_eq!(
+        rejected["error"]["details"]["providerName"],
+        "flclash-1-feed"
+    );
+    assert_eq!(
+        rejected["error"]["message"],
+        "HTTP provider cache exceeds 256 MiB"
+    );
+    assert_eq!(cache.metadata().unwrap().len(), oversized);
+    assert_eq!(std::fs::read(&runtime_path).unwrap(), runtime);
 }
 
 #[cfg(windows)]

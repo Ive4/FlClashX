@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    io::Cursor,
+    fs::File,
+    io::{Cursor, ErrorKind, Read},
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -959,6 +960,8 @@ pub async fn preflight_providers(core: &Core, document: &Value) -> protocol::Res
 pub(crate) const REWRITE_PROVIDER_FILES: &str = "x-flclash-provider-files";
 pub(crate) const REQUIRE_PROVIDER_PAYLOADS: &str = "x-flclash-require-provider-payloads";
 const PROVIDER_SECTIONS: [&str; 2] = ["proxy-providers", "rule-providers"];
+// The pinned meow-config transport's MAX_BODY_BYTES is private.
+const MAX_HTTP_PROVIDER_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 
 pub(crate) fn bind_rewrite_provider_files(document: &mut Value) {
     if let Some(files) = document
@@ -986,10 +989,16 @@ pub(crate) struct ProviderStage {
 }
 
 impl ProviderStage {
-    fn materialize(&mut self, target: PathBuf, bytes: &[u8]) -> Result<()> {
+    fn materialize(
+        &mut self,
+        provider: &CandidateProvider<'_>,
+        target: PathBuf,
+        bytes: &[u8],
+    ) -> Result<()> {
+        provider.check_payload_size(bytes.len() as u64)?;
         if !target.exists() && profile::StagedFile::bytes(&target, bytes)?.commit_new()? {
             self.created.push(target);
-        } else if profile::read_bytes(&target)? != bytes {
+        } else if !provider.payload_matches(&target, bytes)? {
             bail!("Provider cache changed while preparing the candidate");
         }
         Ok(())
@@ -1026,6 +1035,73 @@ impl CandidateProvider<'_> {
 
     fn is_rule(&self) -> bool {
         self.section == "rule-providers"
+    }
+
+    fn is_http(&self) -> bool {
+        self.mapping["type"] == "http"
+    }
+
+    fn read_payload(&self, path: &Path) -> Result<Vec<u8>> {
+        if !self.is_http() {
+            return profile::read_bytes(path);
+        }
+        let (mut file, size) = self.open_payload(path)?;
+        let mut bytes = Vec::with_capacity(size as usize);
+        file.by_ref()
+            .take(MAX_HTTP_PROVIDER_CACHE_BYTES)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 == MAX_HTTP_PROVIDER_CACHE_BYTES
+            && read_exact_or_eof(&mut file, &mut [0])?
+        {
+            self.check_payload_size(MAX_HTTP_PROVIDER_CACHE_BYTES + 1)?;
+        }
+        Ok(bytes)
+    }
+
+    fn payload_matches(&self, path: &Path, bytes: &[u8]) -> Result<bool> {
+        let (mut file, size) = self.open_payload(path)?;
+        if size != bytes.len() as u64 {
+            return Ok(false);
+        }
+        let mut buffer = [0; 16 * 1024];
+        for chunk in bytes.chunks(buffer.len()) {
+            let buffer = &mut buffer[..chunk.len()];
+            if !read_exact_or_eof(&mut file, buffer)? || buffer != chunk {
+                return Ok(false);
+            }
+        }
+        if read_exact_or_eof(&mut file, &mut [0])? {
+            self.check_payload_size(size + 1)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn open_payload(&self, path: &Path) -> Result<(File, u64)> {
+        let file = File::open(path).with_context(|| format!("Read {}", path.display()))?;
+        let size = file.metadata()?.len();
+        self.check_payload_size(size)?;
+        Ok((file, size))
+    }
+
+    fn check_payload_size(&self, size: u64) -> Result<()> {
+        let (limit, description) = if self.is_http() {
+            (MAX_HTTP_PROVIDER_CACHE_BYTES, "HTTP provider cache")
+        } else {
+            (profile::MAX_PROFILE_BYTES, "Profile")
+        };
+        if size > limit {
+            bail!("{description} exceeds {} MiB", limit / (1024 * 1024));
+        }
+        Ok(())
+    }
+}
+
+fn read_exact_or_eof(file: &mut File, buffer: &mut [u8]) -> Result<bool> {
+    match file.read_exact(buffer) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -1082,11 +1158,13 @@ pub(crate) async fn stage_rewrite_providers(
     let mut pending = Vec::new();
     let preserve_files = document.get(REWRITE_PROVIDER_FILES).is_some();
     for provider in &providers {
-        if provider.mapping["type"] == "http" && !provider.path.exists() {
+        if provider.is_http() && !provider.path.exists() {
             pending.push(provider);
             continue;
         }
-        let bytes = profile::read_bytes(&provider.path).map_err(|error| provider.error(error))?;
+        let bytes = provider
+            .read_payload(&provider.path)
+            .map_err(|error| provider.error(error))?;
         seed_candidate_provider(&routes, &mut rules, provider, &bytes).await?;
         if provider.mapping["type"] == "file" && !preserve_files {
             let id = serde_json::to_vec(&(provider.section, provider.name))
@@ -1180,7 +1258,7 @@ pub(crate) async fn stage_rewrite_providers(
     }
     for (provider, path, bytes) in new_caches {
         stage
-            .materialize(path, &bytes)
+            .materialize(provider, path, &bytes)
             .map_err(|error| provider.error(error))?;
     }
     if files.as_object().is_some_and(|files| !files.is_empty()) {
@@ -1637,5 +1715,96 @@ impl<'a> UpdateClaim<'a> {
 impl Drop for UpdateClaim<'_> {
     fn drop(&mut self) {
         self.core.updates.lock().remove(&self.key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CandidateProvider, ProviderStage, MAX_HTTP_PROVIDER_CACHE_BYTES};
+    use crate::profile::MAX_PROFILE_BYTES;
+    use serde_json::json;
+    use std::fs;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn unequal_or_oversized_existing_caches_stay_untouched() {
+        let home = tempfile::tempdir().unwrap();
+        let payload = vec![b'a'; 16 * 1024 + 1];
+        let mut different = payload.clone();
+        *different.last_mut().unwrap() = b'b';
+        for (vehicle, limit, message) in [
+            ("file", MAX_PROFILE_BYTES, "Profile exceeds 128 MiB"),
+            (
+                "http",
+                MAX_HTTP_PROVIDER_CACHE_BYTES,
+                "HTTP provider cache exceeds 256 MiB",
+            ),
+        ] {
+            let path = home.path().join(vehicle);
+            let provider = CandidateProvider {
+                section: "rule-providers",
+                name: "feed",
+                mapping: &json!({"type": vehicle}),
+                path: path.clone(),
+            };
+            fs::write(&path, &payload).unwrap();
+            let mut stage = ProviderStage::default();
+            stage
+                .materialize(&provider, path.clone(), &payload)
+                .unwrap();
+            for expected in [&payload[..payload.len() - 1], different.as_slice()] {
+                let error = stage
+                    .materialize(&provider, path.clone(), expected)
+                    .unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    "Provider cache changed while preparing the candidate"
+                );
+            }
+            assert_eq!(fs::read(&path).unwrap(), payload);
+
+            let cache = fs::OpenOptions::new().write(true).open(&path).unwrap();
+            cache.set_len(limit + 1).unwrap();
+            let error = stage
+                .materialize(&provider, path.clone(), &payload)
+                .unwrap_err();
+            assert_eq!(error.to_string(), message);
+            drop(stage);
+            assert_eq!(fs::metadata(&path).unwrap().len(), limit + 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn rewrite_cache_limit_matches_http_fetch() {
+        async fn fetch_error(declared: u64) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let peer = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut headers = BufReader::new(&mut socket).lines();
+                while !headers.next_line().await.unwrap().unwrap().is_empty() {}
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {declared}\r\n\r\n");
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            let url = format!("http://{address}/provider");
+            let error = meow_config::internal_http::fetch(&url, None, &[])
+                .await
+                .unwrap_err();
+            peer.await.unwrap();
+            error.to_string()
+        }
+
+        let limit = MAX_HTTP_PROVIDER_CACHE_BYTES;
+        assert_eq!(
+            fetch_error(limit).await,
+            "response body length does not match Content-Length"
+        );
+        assert_eq!(
+            fetch_error(limit + 1).await,
+            format!("response exceeds max body size ({limit} bytes)")
+        );
     }
 }
