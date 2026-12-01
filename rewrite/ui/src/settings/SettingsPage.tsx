@@ -61,6 +61,7 @@ export const SettingsPage = memo(function SettingsPage({ mode }: { mode: Mode | 
 });
 
 const back = { to: '/settings', label: '设置' };
+const subscriptionUserAgentPresets: readonly string[] = ['clash-verge/v2.4.2', 'ClashforWindows/0.19.23'];
 
 function SubscriptionDownloadSettings({
   client, session, enabled,
@@ -71,6 +72,7 @@ function SubscriptionDownloadSettings({
   const current = saved?.kind === 'custom' ? saved.value : 'FlClashX';
   const value = draft ?? current;
   const valid = value.trim().length > 0 && /^[ -~]{1,256}$/.test(value);
+  const disabled = !enabled || view.pending;
 
   async function save(agent: SubscriptionUserAgent) {
     if (await view.save({ network: { subscriptionUserAgent: agent } })) setDraft(undefined);
@@ -84,16 +86,28 @@ function SubscriptionDownloadSettings({
             <span className="font-medium">订阅 User-Agent</span>
             <input
               className="ios-field w-full"
-              value={value} maxLength={256} disabled={!enabled || view.pending}
+              value={value} maxLength={256} disabled={disabled}
               autoCapitalize="none" spellCheck={false} aria-invalid={!valid}
               onChange={(event) => setDraft(event.target.value)}
             />
           </label>
           {!valid && <p role="alert" className="ios-detail text-error">请输入 1 到 256 个可打印的 ASCII 字符。</p>}
+          <label className="block space-y-2">
+            <span className="font-medium">User-Agent 预设</span>
+            <select
+              className="ios-field w-full"
+              value={subscriptionUserAgentPresets.includes(value) ? value : ''}
+              disabled={disabled}
+              onChange={(event) => setDraft(event.target.value)}
+            >
+              <option value="" disabled>选择预设</option>
+              {subscriptionUserAgentPresets.map((preset) => <option key={preset} value={preset}>{preset}</option>)}
+            </select>
+          </label>
           <div className="flex gap-2">
-            <Button disabled={!enabled || view.pending || !valid || value === current}
+            <Button disabled={disabled || !valid || value === current}
               onClick={() => void save({ kind: 'custom', value })}>保存</Button>
-            <Button variant="outline" disabled={!enabled || view.pending || (saved.kind === 'default' && value === current)}
+            <Button variant="outline" disabled={disabled || (saved.kind === 'default' && value === current)}
               onClick={() => saved.kind === 'default' ? setDraft(undefined) : void save({ kind: 'default' })}>恢复默认</Button>
           </div>
           {view.error && <p role="alert" className="text-error">{view.error}</p>}

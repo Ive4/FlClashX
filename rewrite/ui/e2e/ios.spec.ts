@@ -269,13 +269,37 @@ test('keeps the actual mode and settings after rejected writes', async ({ page }
   await expect(card.getByText('当前使用', { exact: true })).toBeVisible();
 });
 
-test('edits and resets the subscription User-Agent in connection controls', async ({ page }) => {
+test('selects presets, edits, and resets the subscription User-Agent in connection controls', async ({ page }) => {
   await page.goto('/settings/connection?fixture=connected');
   const field = page.getByRole('textbox', { name: '订阅 User-Agent' });
+  const presets = page.getByRole('combobox', { name: 'User-Agent 预设' });
   const save = page.getByRole('button', { name: '保存', exact: true });
   const reset = page.getByRole('button', { name: '恢复默认', exact: true });
+  const back = page.getByRole('main').getByRole('link', { name: '设置', exact: true });
+  const connection = page.getByRole('link', { name: '连接控制' });
   await expect(field).toHaveValue('FlClashX');
+  await expect(presets).toHaveValue('');
   await expect(reset).toBeDisabled();
+  await presets.selectOption('clash-verge/v2.4.2');
+  await expect(field).toHaveValue('clash-verge/v2.4.2');
+  await expect(page.locator('html')).not.toHaveAttribute('data-settings-command', 'save');
+  await save.click();
+  await expect(save).toBeDisabled();
+  await expect(page.locator('html')).toHaveAttribute('data-settings-command', 'save');
+  await back.click();
+  await connection.click();
+  await expect(field).toHaveValue('clash-verge/v2.4.2');
+  await presets.selectOption('ClashforWindows/0.19.23');
+  await expect(field).toHaveValue('ClashforWindows/0.19.23');
+  await save.click();
+  await expect(save).toBeDisabled();
+  await back.click();
+  await connection.click();
+  await expect(field).toHaveValue('ClashforWindows/0.19.23');
+  await expect(presets).toHaveValue('ClashforWindows/0.19.23');
+  await reset.click();
+  await expect(field).toHaveValue('FlClashX');
+  await expect(presets).toHaveValue('');
   await field.fill('   ');
   await expect(save).toBeDisabled();
   await reset.click();
