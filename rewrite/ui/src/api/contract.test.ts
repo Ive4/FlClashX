@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { createAppClient, parseEvent, parseSnapshot, parseWriteReply, type AppClient } from './bridge.ts';
+import { createAppClient, parseEvent, parseReadReply, parseSnapshot, parseWriteReply, type AppClient } from './bridge.ts';
 import {
   COMMANDS,
   RUNTIME_EVENT,
@@ -95,6 +95,29 @@ test('represents all wire domains with closed, validated request and reply shape
     action: { kind: 'runtime', action: { kind: 'setConnection', running: true, mode: 'rule' } },
   }));
   assert(!isAppError({ ...errors[0], message: '/private/user/path' }));
+});
+
+test('accepts editor indexes only for the requested kind, document, version and generation', () => {
+  const document = 'aaaaaaaa-0000-4000-8000-000000000000';
+  const stamp = { document, version: 2, generation: 3 };
+  const request = {
+    kind: 'editor',
+    query: { kind: 'folds', ...stamp, firstLine: 0, lineCount: 20, tabSize: 2 },
+  };
+  assert(isReadRequest(request));
+
+  const reply = { kind: 'folds', ...stamp, folds: [{ startLine: 0, endLine: 4 }] };
+  assert.deepEqual(parseReadReply(request, { kind: 'editor', reply }), { kind: 'editor', reply });
+  for (const unexpected of [
+    { kind: 'guides', ...stamp, guides: [] },
+    { ...reply, document: 'bbbbbbbb-0000-4000-8000-000000000000' },
+    { ...reply, version: 1 },
+    { ...reply, generation: 2 },
+  ]) {
+    const payload = { kind: 'editor', reply: unexpected };
+    assert(isReadReply(payload));
+    assert.throws(() => parseReadReply(request, payload), { code: 'validation_failed' });
+  }
 });
 
 test('keeps unconfigured, denied, active and rejected revisions distinct', () => {

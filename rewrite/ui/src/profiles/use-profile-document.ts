@@ -193,7 +193,8 @@ export function useProfileDocument({
           kind: 'matchingBracket', document: editor.document, version: editor.version, generation, offset,
         },
       });
-      if (!stillCurrent() || result.kind !== 'editor' || element.value !== value) return;
+      if (!stillCurrent() || result.kind !== 'editor' || result.reply.kind !== 'matchingBracket'
+        || element.value !== value) return;
       const matched = result.reply.offset;
       if (matched === null) {
         setFeedback({ kind: 'status', message: '未找到匹配括号' });

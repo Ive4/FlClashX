@@ -157,13 +157,42 @@ export type ProfileReadReply =
       preview: ProfilePreview;
     };
 export type ResourceKind = 'proxyProvider' | 'ruleProvider' | 'geodata' | 'script';
-export type EditorReadReply = {
-  document: EditorDocumentId;
-  generation: number;
-  kind: 'matchingBracket';
-  offset: number | null;
-  version: number;
-};
+export type EditorReadReply =
+  | {
+      document: EditorDocumentId;
+      generation: number;
+      kind: 'matchingBracket';
+      offset: number | null;
+      version: number;
+    }
+  | {
+      document: EditorDocumentId;
+      folds: EditorFold[];
+      generation: number;
+      kind: 'folds';
+      version: number;
+    }
+  | {
+      document: EditorDocumentId;
+      generation: number;
+      guides: EditorGuide[];
+      kind: 'guides';
+      version: number;
+    }
+  | {
+      document: EditorDocumentId;
+      generation: number;
+      kind: 'wordCompletions';
+      version: number;
+      words: string[];
+    }
+  | {
+      document: EditorDocumentId;
+      generation: number;
+      kind: 'sameText';
+      same: boolean;
+      version: number;
+    };
 export type EditorDocumentId = Brand<'EditorDocumentId'>;
 export type HomeSection = 'network' | 'profile' | 'traffic' | 'records';
 export type Theme = 'system' | 'light' | 'dark';
@@ -261,13 +290,48 @@ export type ProfileQuery =
       kind: 'preview';
       revision: ProfileRevision;
     };
-export type EditorQuery = {
-  document: EditorDocumentId;
-  generation: number;
-  kind: 'matchingBracket';
-  offset: number;
-  version: number;
-};
+export type EditorQuery =
+  | {
+      document: EditorDocumentId;
+      generation: number;
+      kind: 'matchingBracket';
+      offset: number;
+      version: number;
+    }
+  | {
+      document: EditorDocumentId;
+      firstLine: number;
+      generation: number;
+      kind: 'folds';
+      lineCount: number;
+      tabSize: number;
+      version: number;
+    }
+  | {
+      document: EditorDocumentId;
+      firstLine: number;
+      generation: number;
+      kind: 'guides';
+      lineCount: number;
+      tabSize: number;
+      version: number;
+    }
+  | {
+      document: EditorDocumentId;
+      generation: number;
+      kind: 'wordCompletions';
+      prefix: string;
+      version: number;
+    }
+  | {
+      document: EditorDocumentId;
+      end: number;
+      generation: number;
+      kind: 'sameText';
+      start: number;
+      text: string;
+      version: number;
+    };
 export type SettingsQuery = {
   kind: 'get';
 };
@@ -425,6 +489,9 @@ export type RecordWriteReply =
       destination: FileGrant;
       kind: 'exportLogs';
       rows: number;
+    }
+  | {
+      kind: 'logExportCancelled';
     };
 export type FileGrant = Brand<'FileGrant'>;
 export type BackupReply =
@@ -866,6 +933,16 @@ export interface ProfilePreview {
   redactedYaml: string;
   revision: ProfileRevision;
 }
+export interface EditorFold {
+  endLine: number;
+  startLine: number;
+}
+export interface EditorGuide {
+  endLine: number;
+  indentLevel: number;
+  leadingSpaces: number;
+  startLine: number;
+}
 export interface SettingsState {
   appearance: AppearanceSettings;
   applicationRules: ApplicationRules;
@@ -888,6 +965,7 @@ export interface DesktopSettings {
 export interface NetworkSettings {
   overrides?: SettingsOverrides | null;
   subscriptionUserAgent?: SubscriptionUserAgent | null;
+  subscriptionUserAgentPresets?: string[] | null;
   systemProxy?: boolean | null;
   tun?: boolean | null;
   vpnHttpProxy?: boolean | null;

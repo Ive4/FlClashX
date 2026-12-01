@@ -261,6 +261,35 @@ fn queries_preserve_brackets_and_words_that_span_rope_chunks() {
 }
 
 #[test]
+fn visible_folds_find_a_distant_mate_past_untracked_nested_brackets() {
+    let text = format!(
+        "root: {{\n  selected: [\n  {}\n  {}\n  ]\n}}\n",
+        "[".repeat(8192),
+        "]".repeat(8192),
+    );
+    let document = view(&text);
+
+    assert_eq!(document.folds_in_lines(1..2, 2), [fold(1, 4)]);
+    assert_eq!(document.folds_in_lines(2..3, 2), [fold(2, 3)]);
+    assert!(document.folds_in_lines(20..21, 2).is_empty());
+}
+
+#[test]
+fn word_completions_skip_oversized_words_and_cap_the_sorted_result() {
+    let mut text = format!("null 9rule rule名 rule{} rust rust ", "x".repeat(8192));
+    for index in 0..105 {
+        write!(text, "rule{index:03} ").unwrap();
+    }
+    let document = view(&text);
+
+    let words = document.word_completions("ru");
+    assert_eq!(words.len(), 100);
+    assert_eq!(words[0], "rule000");
+    assert_eq!(&words[97..], ["rule097", "rule名", "rust"]);
+    assert_eq!(document.word_completions("rule名"), ["rule名"]);
+}
+
+#[test]
 fn worker_queries_keep_using_the_captured_view_after_edit_and_release() {
     let mut documents = DocumentStore::default();
     let original = documents.create("{\n  old\n}\n").unwrap();

@@ -50,6 +50,19 @@ read line edges using the rope's line and whitespace summaries. When a guide ope
 only guide candidates on the stack and counts other bracket depth by type. A backward pass finds each next dedent
 within the selected window.
 
+The Tauri viewer exposes these reads through the `app_read` editor family. Each query kind has its own
+increasing generation per editor. The host captures the requested version, checks the generation before
+starting a worker and before returning, and drops results when the page navigates or the editor is released.
+
+| Query | Viewer boundary |
+| --- | --- |
+| `folds` | Return folds whose start is in the requested line window. A fold can end beyond the window. |
+| `guides` | Return guides for the line window with the existing lookbehind and lookahead rules. |
+| `wordCompletions` | Return the first 100 unique case-sensitive prefix matches, sorted. A prefix or completion is at most 256 UTF-8 bytes. |
+| `sameText` | Compare the current version plus a virtual UTF-16 splice to the normalized text captured at open. An empty splice compares the live text. |
+
+The line windows accept 1–1,024 lines, starting at a zero-based index, with tab sizes from 0 to 16.
+
 ## Caller cutover
 
 When sharing a store, take completed bytes with `take_upload` while holding the lock. Prepare the document on a

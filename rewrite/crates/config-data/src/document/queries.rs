@@ -7,6 +7,8 @@ use super::{BRACKETS, DocumentView, Utf16Offset, nonnegative_index};
 
 const GUIDE_LOOKBEHIND: usize = 500;
 const WORD_LIMIT: usize = 5000;
+const COMPLETION_LIMIT: usize = 100;
+pub const MAX_COMPLETION_WORD_BYTES: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FoldRange {
@@ -25,26 +27,42 @@ pub struct GuideBlock {
 impl DocumentView {
     /// Scan the snapshot for folds with inclusive end lines. Use a worker for large documents.
     pub fn folds(&self, tab_size: i64) -> Vec<FoldRange> {
+        self.folds_in_lines(0..self.line_count(), tab_size)
+    }
+
+    pub fn folds_in_lines(&self, lines: Range<usize>, tab_size: i64) -> Vec<FoldRange> {
+        if lines.is_empty() || lines.start >= self.line_count() {
+            return Vec::new();
+        }
         let tab_size = nonnegative_index(tab_size);
-        let mut scan = FoldScan::default();
-        self.rope
-            .visit_chunks(0..self.rope.measures().bytes, Scan::Forward, |_, chunk| {
+        let start = self.rope.at(Unit::LineBreaks, lines.start).bytes;
+        let mut scan = FoldScan {
+            line: lines.start,
+            ..Default::default()
+        };
+        self.rope.visit_chunks(
+            start..self.rope.measures().bytes,
+            Scan::Forward,
+            |_, chunk| {
                 for ch in chunk.chars() {
+                    let in_window = scan.line < lines.end;
                     if ch == '\n' {
-                        scan.finish_line();
+                        scan.finish_line(in_window);
+                        if scan.line >= lines.end && !scan.has_open_folds() {
+                            return false;
+                        }
                         continue;
                     }
                     scan.indent.read(ch, tab_size);
                     if !ch.is_whitespace() && ch != '\u{feff}' {
                         scan.last = Some(ch);
                     }
-                    if let Some(start) = scan.brackets.push_or_match(ch, scan.line) {
-                        record_fold(&mut scan.ends, start, scan.line);
-                    }
+                    scan.read_bracket(ch, in_window);
                 }
                 true
-            });
-        scan.finish_line();
+            },
+        );
+        scan.finish_line(scan.line < lines.end);
         for (start, _) in scan.colons {
             record_fold(&mut scan.ends, start, scan.last_content);
         }
@@ -125,32 +143,49 @@ impl DocumentView {
 
     /// Scan this snapshot for the legacy word list. Use a worker for large documents.
     pub fn words(&self) -> Vec<String> {
+        self.word_index("", WORD_LIMIT, usize::MAX)
+    }
+
+    pub fn word_completions(&self, prefix: &str) -> Vec<String> {
+        self.word_index(prefix, COMPLETION_LIMIT, MAX_COMPLETION_WORD_BYTES)
+    }
+
+    fn word_index(&self, prefix: &str, limit: usize, max_word_bytes: usize) -> Vec<String> {
         let mut words = HashSet::new();
         let mut word = String::new();
-        let mut finish_word = |word: &mut String| {
-            if word
-                .as_bytes()
-                .first()
-                .is_some_and(|byte| !byte.is_ascii_digit())
+        let mut oversized = false;
+        let mut finish_word = |word: &mut String, oversized: bool| {
+            if !oversized
+                && word
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|byte| !byte.is_ascii_digit())
+                && word.starts_with(prefix)
                 && !words.contains(word.as_str())
             {
                 words.insert(std::mem::take(word));
             }
             word.clear();
-            words.len() < WORD_LIMIT
+            words.len() < limit
         };
         self.rope
             .visit_chunks(0..self.rope.measures().bytes, Scan::Forward, |_, chunk| {
                 for ch in chunk.chars() {
                     if is_word_char(ch) {
-                        word.push(ch);
-                    } else if !finish_word(&mut word) {
-                        return false;
+                        oversized |= word.len().saturating_add(ch.len_utf8()) > max_word_bytes;
+                        if !oversized {
+                            word.push(ch);
+                        }
+                    } else {
+                        if !finish_word(&mut word, oversized) {
+                            return false;
+                        }
+                        oversized = false;
                     }
                 }
                 true
             });
-        finish_word(&mut word);
+        finish_word(&mut word, oversized);
         let mut words: Vec<_> = words.into_iter().collect();
         words.sort_unstable();
         words
@@ -187,18 +222,36 @@ impl Bracket {
 }
 
 #[derive(Default)]
-struct BracketStacks<T>([Vec<T>; 3]);
+struct FoldBrackets {
+    by_line: Vec<(usize, usize)>,
+    untracked_depth: usize,
+}
 
-impl<T> BracketStacks<T> {
-    fn push_or_match(&mut self, ch: char, position: T) -> Option<T> {
-        let bracket = Bracket::from_byte(u8::try_from(ch).ok()?)?;
-        let stack = &mut self.0[bracket.kind];
-        if bracket.opening {
-            stack.push(position);
-            None
-        } else {
-            stack.pop()
+impl FoldBrackets {
+    fn open(&mut self, line: Option<usize>) {
+        if let Some(line) = line {
+            if let Some((_, count)) = self.by_line.last_mut().filter(|(open, _)| *open == line) {
+                *count += 1;
+            } else {
+                self.by_line.push((line, 1));
+            }
+        } else if !self.by_line.is_empty() {
+            self.untracked_depth += 1;
         }
+    }
+
+    fn close(&mut self) -> Option<usize> {
+        if self.untracked_depth > 0 {
+            self.untracked_depth -= 1;
+            return None;
+        }
+        let (line, count) = self.by_line.last_mut()?;
+        let matched_line = *line;
+        *count -= 1;
+        if *count == 0 {
+            self.by_line.pop();
+        }
+        Some(matched_line)
     }
 }
 
@@ -262,7 +315,7 @@ impl Indent {
 #[derive(Default)]
 struct FoldScan {
     ends: HashMap<usize, usize>,
-    brackets: BracketStacks<usize>,
+    brackets: [FoldBrackets; 3],
     colons: Vec<(usize, usize)>,
     line: usize,
     indent: Indent,
@@ -271,7 +324,23 @@ struct FoldScan {
 }
 
 impl FoldScan {
-    fn finish_line(&mut self) {
+    fn has_open_folds(&self) -> bool {
+        !self.colons.is_empty() || self.brackets.iter().any(|stack| !stack.by_line.is_empty())
+    }
+
+    fn read_bracket(&mut self, ch: char, in_window: bool) {
+        let Some(bracket) = u8::try_from(ch).ok().and_then(Bracket::from_byte) else {
+            return;
+        };
+        let stack = &mut self.brackets[bracket.kind];
+        if bracket.opening {
+            stack.open(in_window.then_some(self.line));
+        } else if let Some(start) = stack.close() {
+            record_fold(&mut self.ends, start, self.line);
+        }
+    }
+
+    fn finish_line(&mut self, in_window: bool) {
         if let Some(last) = self.last.take() {
             let columns = self.indent.columns;
             while let Some(&(start, indent)) = self.colons.last()
@@ -280,7 +349,7 @@ impl FoldScan {
                 self.colons.pop();
                 record_fold(&mut self.ends, start, self.last_content);
             }
-            if last == ':' {
+            if in_window && last == ':' {
                 self.colons.push((self.line, columns));
             }
             self.last_content = self.line;

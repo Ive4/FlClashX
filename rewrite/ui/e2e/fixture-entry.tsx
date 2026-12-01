@@ -291,6 +291,7 @@ async function read(request: ReadRequest): Promise<ReadReply> {
       };
     }
     case 'editor': {
+      if (request.query.kind !== 'matchingBracket') throw contractError('unsupported_config');
       const { document: handle, version, generation, offset } = request.query;
       const editor = editorDocuments.get(handle);
       if (!editor) throw contractError('stale_session');

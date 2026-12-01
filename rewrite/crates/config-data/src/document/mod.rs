@@ -6,7 +6,7 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use queries::{FoldRange, GuideBlock};
+pub use queries::{FoldRange, GuideBlock, MAX_COMPLETION_WORD_BYTES};
 use rope::{Measures, Rope, Unit};
 
 const BRACKETS: [u8; 6] = *b"{}[]()";

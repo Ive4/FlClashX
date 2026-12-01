@@ -78,13 +78,48 @@ pub enum ProfileQuery {
 uuid_string!(EditorDocumentId);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
 pub enum EditorQuery {
     MatchingBracket {
         document: EditorDocumentId,
         version: u32,
         generation: u32,
         offset: u32,
+    },
+    Folds {
+        document: EditorDocumentId,
+        version: u32,
+        generation: u32,
+        first_line: u32,
+        line_count: u16,
+        tab_size: u8,
+    },
+    Guides {
+        document: EditorDocumentId,
+        version: u32,
+        generation: u32,
+        first_line: u32,
+        line_count: u16,
+        tab_size: u8,
+    },
+    WordCompletions {
+        document: EditorDocumentId,
+        version: u32,
+        generation: u32,
+        prefix: String,
+    },
+    SameText {
+        document: EditorDocumentId,
+        version: u32,
+        generation: u32,
+        start: u32,
+        end: u32,
+        text: String,
     },
 }
 
@@ -283,6 +318,46 @@ pub enum EditorReadReply {
         generation: u32,
         offset: Option<u32>,
     },
+    Folds {
+        document: EditorDocumentId,
+        version: u32,
+        generation: u32,
+        folds: Vec<EditorFold>,
+    },
+    Guides {
+        document: EditorDocumentId,
+        version: u32,
+        generation: u32,
+        guides: Vec<EditorGuide>,
+    },
+    WordCompletions {
+        document: EditorDocumentId,
+        version: u32,
+        generation: u32,
+        words: Vec<String>,
+    },
+    SameText {
+        document: EditorDocumentId,
+        version: u32,
+        generation: u32,
+        same: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EditorFold {
+    pub start_line: u32,
+    pub end_line: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EditorGuide {
+    pub start_line: u32,
+    pub end_line: u32,
+    pub indent_level: u32,
+    pub leading_spaces: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -378,6 +453,7 @@ pub enum RecordWriteReply {
     ClosedAll {},
     DnsCleared {},
     ExportLogs { destination: FileGrant, rows: u32 },
+    LogExportCancelled {},
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

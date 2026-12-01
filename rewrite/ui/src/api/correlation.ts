@@ -26,6 +26,7 @@ export function matchesReadReply(request: ReadRequest, reply: ReadReply): boolea
       }
     }
     case 'editor': return reply.kind === 'editor'
+      && reply.reply.kind === request.query.kind
       && reply.reply.document === request.query.document
       && reply.reply.version === request.query.version
       && reply.reply.generation === request.query.generation;

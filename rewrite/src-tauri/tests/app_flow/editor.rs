@@ -153,7 +153,7 @@ fn registered_profile_editor_fences_utf16_versions_editors_and_reopened_windows(
         .read("profiles", json!({"kind":"detail","id":id}))
         .unwrap();
     let mut draft = detail["reply"]["detail"]["draft"].clone();
-    let seed = "\u{feff}# 🦀\r\nmode: rule\r\nproxy-groups: [ ]\r\n";
+    let seed = "\u{feff}# 🦀\r\nmode: rule\r\nproxy-groups: [ ]\r\nrules:\r\n  - MATCH,DIRECT\r\n";
     draft["content"] = json!(seed);
     let save =
         json!({"kind":"saveDraft","id":id,"expected":profile["draftRevision"],"draft":draft});
@@ -185,6 +185,53 @@ fn registered_profile_editor_fences_utf16_versions_editors_and_reopened_windows(
     let normalized = seed.replace("\r\n", "\n");
     let start = utf16_prefix(&normalized, '[');
     let emoji = utf16_prefix(&normalized, '🦀');
+    let read_index = |kind: &str, version, generation, fields: Value| {
+        let mut query = json!({"kind":kind,"document":a,"version":version,"generation":generation});
+        query
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        old.read("editor", query)
+            .map(|value| value["reply"].clone())
+    };
+    let viewport = json!({"firstLine":3,"lineCount":2,"tabSize":2});
+    assert_eq!(
+        read_index("folds", 0, 1, viewport.clone()).unwrap(),
+        json!({
+            "kind":"folds","document":a,"version":0,"generation":1,
+            "folds":[{"startLine":3,"endLine":4}],
+        })
+    );
+    assert_eq!(
+        read_index("guides", 0, 1, viewport.clone()).unwrap()["guides"],
+        json!([{"startLine":3,"endLine":5,"indentLevel":0,"leadingSpaces":0}])
+    );
+    assert_eq!(
+        read_index("wordCompletions", 0, 1, json!({"prefix":"ru"})).unwrap()["words"],
+        json!(["rule", "rules"])
+    );
+    assert_eq!(
+        read_index("sameText", 0, 1, json!({"start":0,"end":0,"text":""})).unwrap()["same"],
+        true
+    );
+    assert_eq!(
+        read_index("folds", 0, 1, viewport.clone()).unwrap_err()["code"],
+        "stale_session"
+    );
+    assert_eq!(
+        read_index(
+            "guides",
+            0,
+            2,
+            json!({"firstLine":3,"lineCount":1025,"tabSize":2})
+        )
+        .unwrap_err()["code"],
+        "validation_failed"
+    );
+    assert_eq!(
+        read_index("guides", 0, 2, viewport.clone()).unwrap()["guides"][0]["endLine"],
+        5
+    );
     assert_eq!(
         old.query(a, 0, 1, start).unwrap()["reply"]["offset"],
         start + 2
@@ -237,6 +284,34 @@ fn registered_profile_editor_fences_utf16_versions_editors_and_reopened_windows(
         start + 4
     );
     assert_eq!(
+        read_index("wordCompletions", 0, 2, json!({"prefix":"ru"})).unwrap_err()["code"],
+        "version_conflict"
+    );
+    assert_eq!(
+        read_index("sameText", 1, 2, json!({"start":0,"end":0,"text":""})).unwrap()["same"],
+        false
+    );
+    assert_eq!(
+        read_index(
+            "sameText",
+            1,
+            3,
+            json!({"start":start + 2,"end":start + 4,"text":" "})
+        )
+        .unwrap_err()["code"],
+        "validation_failed"
+    );
+    assert_eq!(
+        read_index(
+            "sameText",
+            1,
+            3,
+            json!({"start":start + 1,"end":start + 4,"text":" "})
+        )
+        .unwrap()["same"],
+        true
+    );
+    assert_eq!(
         old.query(b, 0, 1, start).unwrap()["reply"]["offset"],
         start + 2
     );
@@ -248,6 +323,10 @@ fn registered_profile_editor_fences_utf16_versions_editors_and_reopened_windows(
     .unwrap();
     assert_eq!(
         old.query(a, 1, 4, start).unwrap_err()["code"],
+        "stale_session"
+    );
+    assert_eq!(
+        read_index("folds", 1, 2, viewport).unwrap_err()["code"],
         "stale_session"
     );
     assert_eq!(
