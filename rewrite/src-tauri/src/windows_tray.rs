@@ -35,6 +35,7 @@ struct Shell {
     tray: Option<NativeTray>,
     viewer: Viewer,
     fallback_exit: Option<String>,
+    activation: Option<tokio::sync::oneshot::Sender<bool>>,
 }
 
 fn attach(background: &BackgroundHost) -> Result<AttachedSession, io::Error> {
@@ -99,6 +100,7 @@ pub(super) fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
         tray,
         viewer: Viewer::Open(session),
         fallback_exit: None,
+        activation: None,
     };
     let prepare = if shell.tray.is_none() {
         shell.install_exit_menu(&window)
@@ -132,7 +134,9 @@ impl Shell {
         }
         let background = self.background.clone();
         match action.command() {
-            NativeCommand::ShowWindow => self.show(app),
+            NativeCommand::ShowWindow => {
+                self.show(app);
+            }
             NativeCommand::Host(HostIntent::Exit) => exit_after(app, 0, async move {
                 background
                     .native_action(&action)
@@ -150,22 +154,25 @@ impl Shell {
         }
     }
 
-    fn show(&mut self, app: &AppHandle) {
+    fn show(&mut self, app: &AppHandle) -> bool {
         match &mut self.viewer {
             Viewer::Open(session) => {
                 if self.background.authorizes_viewer(session.credential)
                     && let Some(window) = app.get_webview_window("main")
                 {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
+                    return window
+                        .unminimize()
+                        .and_then(|_| window.show())
+                        .and_then(|_| window.set_focus())
+                        .is_ok();
                 }
+                return false;
             }
             Viewer::Closing { show_requested } => *show_requested = true,
             Viewer::Opening(_) => {}
             Viewer::Detached => {
                 let Ok(session) = attach(&self.background) else {
-                    return;
+                    return false;
                 };
                 self.readiness.opening(session.credential);
                 self.viewer = Viewer::Opening(session.clone());
@@ -184,6 +191,7 @@ impl Shell {
                 });
             }
         }
+        true
     }
 
     fn finish_open(
@@ -207,6 +215,7 @@ impl Shell {
                     || window.show().is_err()
                 {
                     self.readiness.clear();
+                    self.complete_activation(false);
                     self.background.detach(session.window, true);
                     self.viewer = Viewer::Closing {
                         show_requested: false,
@@ -220,11 +229,12 @@ impl Shell {
                 let credential = session.credential;
                 self.viewer = Viewer::Open(session);
                 self.readiness.opened(credential);
-                let _ = window.set_focus();
+                self.complete_activation(window.set_focus().is_ok());
             }
             Err(error) => {
                 eprintln!("Cannot reopen main window: {error}");
                 self.readiness.clear();
+                self.complete_activation(false);
                 self.background.detach(session.window, true);
                 self.viewer = Viewer::Detached;
                 self.refresh();
@@ -271,6 +281,9 @@ impl Shell {
                 show_requested: true
             }
         );
+        if !reopen || exiting(app) {
+            self.complete_activation(false);
+        }
         if let Viewer::Open(session) | Viewer::Opening(session) = old {
             self.background.detach(session.window, true);
         }
@@ -279,8 +292,16 @@ impl Shell {
             if self.tray.is_none() {
                 request_exit(app, 0);
             } else if reopen {
-                self.show(app);
+                if !self.show(app) {
+                    self.complete_activation(false);
+                }
             }
+        }
+    }
+
+    fn complete_activation(&mut self, shown: bool) {
+        if let Some(reply) = self.activation.take() {
+            let _ = reply.send(shown);
         }
     }
 
@@ -291,6 +312,25 @@ impl Shell {
             eprintln!("Cannot refresh notification menu: {error}");
         }
     }
+}
+
+pub(super) fn activate(app: &AppHandle, reply: tokio::sync::oneshot::Sender<bool>) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        SHELL.with_borrow_mut(|shell| {
+            let Some(shell) = shell else {
+                return;
+            };
+            if reply.is_closed() || exiting(&handle) || !shell.show(&handle) {
+                return;
+            }
+            if matches!(shell.viewer, Viewer::Open(_)) {
+                let _ = reply.send(true);
+            } else {
+                shell.activation = Some(reply);
+            }
+        });
+    });
 }
 
 fn exiting(app: &AppHandle) -> bool {

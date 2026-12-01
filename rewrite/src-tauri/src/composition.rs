@@ -108,6 +108,37 @@ fn reserve_write(writes: &mut VecDeque<WriteEntry>) -> Result<(), AppError> {
     Ok(())
 }
 
+pub struct LockedHome {
+    path: PathBuf,
+    lock: File,
+}
+
+pub enum HomeAdmission {
+    Owned(LockedHome),
+    Busy(PathBuf),
+}
+
+impl LockedHome {
+    pub fn acquire(home: &Path) -> io::Result<HomeAdmission> {
+        fs::create_dir_all(home)?;
+        let home = home.canonicalize()?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(home.join("host.lock"))?;
+        match lock.try_lock() {
+            Ok(()) => Ok(HomeAdmission::Owned(Self { path: home, lock })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(HomeAdmission::Busy(home)),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 impl DesktopService {
     pub fn open(executable: PathBuf, home: PathBuf, safe_mode: bool) -> io::Result<Self> {
         Self::open_with_dialogs(executable, home, safe_mode, Arc::new(SystemProfileDialogs))
@@ -119,14 +150,28 @@ impl DesktopService {
         safe_mode: bool,
         dialogs: Arc<dyn ProfileDialogs>,
     ) -> io::Result<Self> {
-        fs::create_dir_all(&home)?;
-        let home = home.canonicalize()?;
-        let home_lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(home.join("host.lock"))?;
-        home_lock.try_lock().map_err(io::Error::from)?;
+        match LockedHome::acquire(&home)? {
+            HomeAdmission::Owned(owner) => {
+                Self::open_owned_with_dialogs(executable, owner, safe_mode, dialogs)
+            }
+            HomeAdmission::Busy(_) => Err(io::ErrorKind::WouldBlock.into()),
+        }
+    }
+
+    pub fn open_owned(executable: PathBuf, owner: LockedHome, safe_mode: bool) -> io::Result<Self> {
+        Self::open_owned_with_dialogs(executable, owner, safe_mode, Arc::new(SystemProfileDialogs))
+    }
+
+    fn open_owned_with_dialogs(
+        executable: PathBuf,
+        owner: LockedHome,
+        safe_mode: bool,
+        dialogs: Arc<dyn ProfileDialogs>,
+    ) -> io::Result<Self> {
+        let LockedHome {
+            path: home,
+            lock: home_lock,
+        } = owner;
         let profile_io = Arc::new(NativeProfileIo::default());
         let profiles = if safe_mode {
             None
