@@ -1,0 +1,57 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+
+import { verifyBuildTrace, verifyWindowsPayload } from './verify-package.mjs';
+
+const [mode, ...inputs] = process.argv.slice(2);
+const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+
+if (mode === 'trace') {
+  const records = JSON.parse(readFileSync(inputs[0], 'utf8'));
+  verifyBuildTrace(records);
+  const names = new Set(records.map(({ executable }) => executable.toLowerCase()));
+  for (const name of ['node.exe', 'cargo.exe', 'makensis.exe', 'dumpbin.exe']) {
+    if (!names.has(name)) throw new Error('Missing build descendant ' + name);
+  }
+} else if (mode === 'packages') {
+  const [sevenZip, installer, portable, host, core, work] = inputs;
+  const binaryHashes = { 'flclash-tauri.exe': digest(host), 'FlClashCore.exe': digest(core) };
+  for (const path of [host, core]) {
+    const pe = readFileSync(path);
+    const offset = pe.readUInt32LE(0x3c);
+    if (pe.readUInt32LE(offset) !== 0x4550 || pe.readUInt16LE(offset + 4) !== 0x8664) {
+      throw new Error('Expected an x64 PE executable: ' + basename(path));
+    }
+  }
+  const payload = Object.keys(binaryHashes);
+  const installerFiles = ['uninstall.exe', ...[
+    'System.dll', 'modern-wizard.bmp', 'nsDialogs.dll', 'nsis_tauri_utils.dll', 'StartMenu.dll', 'NSISdl.dll',
+  ].map((name) => '$PLUGINSDIR\\' + name)];
+  for (const [file, extras, directory] of [[installer, installerFiles, 'installer'], [portable, [], 'portable']]) {
+    const listing = execFileSync(sevenZip, ['l', '-slt', '-ba', file], { encoding: 'utf8' });
+    const entries = [...listing.matchAll(/^Path = (.+?)\r?$/gm)].map(([, name]) => name).sort();
+    const allowed = [...payload, ...extras].sort();
+    if (JSON.stringify(entries) !== JSON.stringify(allowed)) throw new Error('Unexpected archive entries: ' + entries.join(', '));
+    const extracted = join(work, directory);
+    execFileSync(sevenZip, ['x', '-y', '-o' + extracted, file, ...payload]);
+    verifyWindowsPayload(extracted, binaryHashes);
+  }
+  const pins = new Set();
+  for (const lock of ['../Cargo.lock', '../../core/rust/Cargo.lock']) {
+    const text = readFileSync(new URL(lock, import.meta.url), 'utf8');
+    const matches = [...text.matchAll(/^source = "git\+https:\/\/github\.com\/Ive4\/meow-rs\.git\?rev=([0-9a-f]{40})#\1"$/gm)];
+    if (!matches.length) throw new Error('Missing fork pin in ' + lock);
+    for (const match of matches) pins.add(match[1]);
+  }
+  if (pins.size !== 1) throw new Error('Core and host fork pins differ');
+  writeFileSync(join(dirname(installer), 'package-manifest.json'), JSON.stringify({
+    target: 'x86_64-pc-windows-msvc', forkCommit: [...pins][0], signed: false,
+    node: process.version, npm: '12.2.0', rust: '1.100.0', binaryHashes,
+    package: basename(installer), packageHash: digest(installer),
+    portable: basename(portable), portableHash: digest(portable),
+  }, null, 2));
+} else {
+  throw new Error('Expected packages or trace');
+}
