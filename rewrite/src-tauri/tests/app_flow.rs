@@ -645,6 +645,13 @@ impl AppCommandService for TestHostLifetime {
     async fn read(&self, request: ReadRequest) -> Result<ReadReply, AppError> {
         self.0.upgrade().unwrap().read(request).await
     }
+    async fn read_record_detail_with_network(&self, id: String) -> Result<ReadReply, AppError> {
+        self.0
+            .upgrade()
+            .unwrap()
+            .read_record_detail_with_network(id)
+            .await
+    }
     async fn write(&self, request: WriteRequest) -> Result<WriteReply, AppError> {
         self.0.upgrade().unwrap().write(request).await
     }
