@@ -10,8 +10,8 @@ use crate::{
 };
 use flclash_contracts::{
     config::{
-        ApplicationRules, ConfigFormat, ConfigSource, ProfileInputs, ProfileList, ProfileSummary,
-        ResourceRef, SettingsOverrides,
+        ApplicationRules, ApplyReceipt, ConfigFormat, ConfigSource, ProfileInputs, ProfileList,
+        ProfileSummary, ResourceRef, SettingsOverrides,
     },
     model::{AppError, CredentialRef, ErrorCode, ProfileId, ProfileRevision, RequestId},
     wire::ProfileWriteReply,
@@ -76,6 +76,45 @@ CREATE TABLE IF NOT EXISTS profile_request_results (
     result TEXT NOT NULL,
     PRIMARY KEY (request_id, item_index)
 );
+";
+
+const PROFILE_CONFIG_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS profile_config_versions (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    saved_revision INTEGER NOT NULL,
+    applied_revision INTEGER
+);
+INSERT OR IGNORE INTO profile_config_versions (singleton, saved_revision) VALUES (1, 1);
+CREATE TABLE IF NOT EXISTS profile_applied_sources (
+    id INTEGER PRIMARY KEY,
+    enabled_order INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    revision INTEGER,
+    format INTEGER,
+    original BLOB,
+    content TEXT,
+    hash TEXT,
+    counts TEXT,
+    resources TEXT,
+    credential TEXT,
+    proxy_password TEXT
+);
+CREATE TRIGGER IF NOT EXISTS profile_config_order_changed AFTER UPDATE OF enabled_order, position ON profiles
+WHEN OLD.enabled_order IS NOT NEW.enabled_order
+    OR (NEW.enabled_order IS NOT NULL AND OLD.position <> NEW.position)
+BEGIN
+    UPDATE profile_config_versions SET saved_revision = saved_revision + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS profile_config_source_removed AFTER DELETE ON profiles
+WHEN OLD.enabled_order IS NOT NULL
+BEGIN
+    UPDATE profile_config_versions SET saved_revision = saved_revision + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS profile_config_source_updated AFTER INSERT ON profile_cache
+WHEN EXISTS (SELECT 1 FROM profiles WHERE id = NEW.profile_id AND enabled_order IS NOT NULL)
+BEGIN
+    UPDATE profile_config_versions SET saved_revision = saved_revision + 1;
+END;
 ";
 
 const PROFILE_FIELDS: &str = "
@@ -224,6 +263,7 @@ impl ProfileStore {
         add_text_column(&tx, "profile_cache", "proxy_password")?;
         upgrade_url_keys(&tx)?;
         drafts::install_schema(&tx)?;
+        db(tx.execute_batch(PROFILE_CONFIG_SCHEMA))?;
         db(tx.commit())?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -320,16 +360,93 @@ impl ProfileStore {
                 "SELECT {CACHE_FIELDS}, p.id, p.enabled_order {PROFILE_JOIN}
                 WHERE p.enabled_order IS NOT NULL ORDER BY p.position, p.id"
             );
-            all_rows(connection, &sql, [], |row| {
-                let id = ProfileId(row.get::<_, i64>("id")?.to_string());
-                let order: i64 = row.get("enabled_order")?;
-                let cache = row
-                    .get::<_, Option<i64>>("revision")?
-                    .map(|_| cache_row(row))
-                    .transpose()?;
-                Ok((id, order, cache))
-            })
+            all_rows(connection, &sql, [], input_row)
         })?;
+        self.resolve_inputs(base_revision, overrides, application_rules, profiles)
+    }
+
+    pub fn profile_config_revisions(
+        &self,
+    ) -> Result<(ProfileRevision, Option<ProfileRevision>), AppError> {
+        self.read(config_revisions)
+    }
+
+    pub fn applied_inputs(
+        &self,
+        overrides: SettingsOverrides,
+        application_rules: ApplicationRules,
+    ) -> Result<Option<ProfileInputs>, AppError> {
+        let (revision, profiles) = self.read(|connection| {
+            let sql = format!(
+                "SELECT {CACHE_FIELDS}, c.id, c.enabled_order
+                 FROM profile_applied_sources AS c ORDER BY c.position, c.id"
+            );
+            let tx = db(connection.unchecked_transaction())?;
+            let (_, revision) = config_revisions(&tx)?;
+            Ok((revision, all_rows(&tx, &sql, [], input_row)?))
+        })?;
+        revision
+            .map(|revision| self.resolve_inputs(revision, overrides, application_rules, profiles))
+            .transpose()
+    }
+
+    pub fn profile_apply_receipt(
+        &self,
+        request: &RequestId,
+        expected: &ProfileRevision,
+        revision: &ProfileRevision,
+    ) -> Result<Option<ApplyReceipt>, AppError> {
+        RequestBatch::replay(self, request, &("apply/v1", expected, revision))
+    }
+
+    pub fn apply_enabled_request(
+        &self,
+        request: RequestId,
+        expected: &ProfileRevision,
+        receipt: &ApplyReceipt,
+    ) -> Result<ApplyReceipt, AppError> {
+        RequestBatch::bind_with(
+            self,
+            request,
+            &("apply/v1", expected, &receipt.saved_revision),
+            |tx, request| {
+                if let Some(receipt) = request.result(tx, 0)? {
+                    return Ok(receipt);
+                }
+                let (saved, _) = config_revisions(tx)?;
+                if saved != receipt.saved_revision {
+                    return Err(conflict("revision"));
+                }
+                db(tx.execute("DELETE FROM profile_applied_sources", []))?;
+                let copied = db(tx.execute(
+                    &format!(
+                        "INSERT INTO profile_applied_sources (id, enabled_order, position,
+                             revision, format, original, content, hash, counts, resources, credential, proxy_password)
+                         SELECT p.id, p.enabled_order, p.position, {CACHE_FIELDS}
+                         {PROFILE_JOIN} WHERE p.enabled_order IS NOT NULL"
+                    ),
+                    [],
+                ))?;
+                if copied == 0 {
+                    return Err(invalid("enabledIds"));
+                }
+                db(tx.execute(
+                    "UPDATE profile_config_versions SET applied_revision = saved_revision",
+                    [],
+                ))?;
+                request.save(tx, 0, receipt)?;
+                Ok(receipt.clone())
+            },
+        )
+    }
+
+    fn resolve_inputs(
+        &self,
+        base_revision: ProfileRevision,
+        overrides: SettingsOverrides,
+        application_rules: ApplicationRules,
+        profiles: Vec<InputRow>,
+    ) -> Result<ProfileInputs, AppError> {
         let mut enabled = Vec::with_capacity(profiles.len());
         let mut sources = Vec::with_capacity(profiles.len());
         for (id, order, cache) in profiles {
@@ -840,6 +957,34 @@ fn metadata_row(row: &Row<'_>) -> rusqlite::Result<MetadataRow> {
         enabled_order,
         row.get(13)?,
     ))
+}
+
+fn config_revisions(
+    connection: &Connection,
+) -> Result<(ProfileRevision, Option<ProfileRevision>), AppError> {
+    db(connection.query_row(
+        "SELECT saved_revision, applied_revision FROM profile_config_versions WHERE singleton = 1",
+        [],
+        |row| {
+            Ok((
+                ProfileRevision(row.get::<_, i64>(0)?.to_string()),
+                row.get::<_, Option<i64>>(1)?
+                    .map(|revision| ProfileRevision(revision.to_string())),
+            ))
+        },
+    ))
+}
+
+type InputRow = (ProfileId, i64, Option<CachedProfile>);
+
+fn input_row(row: &Row<'_>) -> rusqlite::Result<InputRow> {
+    let id = ProfileId(row.get::<_, i64>("id")?.to_string());
+    let order = row.get("enabled_order")?;
+    let cache = row
+        .get::<_, Option<i64>>("revision")?
+        .map(|_| cache_row(row))
+        .transpose()?;
+    Ok((id, order, cache))
 }
 
 fn cache_row(row: &Row<'_>) -> rusqlite::Result<CachedProfile> {

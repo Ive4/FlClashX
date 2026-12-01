@@ -28,8 +28,8 @@ use flclash_core_adapter::{
     records::{ActiveConnectionSnapshot, CoreRecords},
 };
 use flclash_desktop_host::{
-    BackgroundHost, BootConfig, DesktopHost, HostIntent, HostStateEvent, LeaseIdentity, LiveCore,
-    ProcessTiming,
+    AppliedProfileSource, BackgroundHost, BootConfig, DesktopHost, HostIntent, HostStateEvent,
+    LeaseIdentity, LiveCore, ProcessTiming,
 };
 use tokio::sync::{Semaphore, broadcast, watch};
 
@@ -57,6 +57,16 @@ struct Service {
     dialogs: Arc<dyn ProfileDialogs>,
     profile_writes: Arc<tokio::sync::Mutex<()>>,
     _home_lock: File,
+}
+
+struct StoredProfiles(Arc<ProfileStore>);
+
+#[async_trait]
+impl AppliedProfileSource for StoredProfiles {
+    async fn applied_inputs(&self) -> Result<Option<ProfileInputs>, AppError> {
+        let store = self.0.clone();
+        blocking(move || store.applied_inputs(Default::default(), profile_rules())).await
+    }
 }
 
 struct Capture {
@@ -112,7 +122,6 @@ impl DesktopService {
             .truncate(false)
             .open(home.join("host.lock"))?;
         home_lock.try_lock().map_err(io::Error::from)?;
-        let primary = profile_inputs(&home, safe_mode)?;
         let profile_io = Arc::new(NativeProfileIo::default());
         let profiles = if safe_mode {
             None
@@ -127,10 +136,22 @@ impl DesktopService {
                     .map_err(|_| io::Error::other("Cannot open profile database"))?,
             ))
         };
+        let revisions = profiles
+            .as_ref()
+            .map(|store| store.profile_config_revisions())
+            .transpose()
+            .map_err(|_| io::Error::other("Cannot load profile revisions"))?;
+        let has_applied = revisions
+            .as_ref()
+            .is_some_and(|(_, applied)| applied.is_some());
+        let primary = profile_inputs(&home, safe_mode || has_applied)?;
+        let source = profiles
+            .clone()
+            .map(|store| Arc::new(StoredProfiles(store)) as Arc<dyn AppliedProfileSource>);
         let runtime_home = home.join("core");
         fs::create_dir_all(&runtime_home)?;
         let core = Arc::new(Sidecar::new(executable, runtime_home));
-        let host = DesktopHost::new(
+        let host = DesktopHost::new_with_profile_source(
             BootConfig {
                 primary,
                 last_known_good: None,
@@ -155,7 +176,11 @@ impl DesktopService {
             core.clone(),
             core.clone(),
             ProcessTiming::default(),
+            source,
         );
+        if let Some((saved, _)) = revisions {
+            host.publish_saved_profile_revision(saved);
+        }
         Ok(Self(Arc::new(Service {
             host,
             core,
@@ -226,10 +251,15 @@ impl DesktopService {
     async fn profile_write(&self, id: RequestId, action: ProfileAction) -> WriteResult {
         let store = self.profiles()?;
         let dialogs = self.0.dialogs.clone();
+        let host = self.0.host.clone();
         let admission = self.admit_profile_write(&id)?;
         let permit = self.0.profile_writes.clone().lock_owned().await;
         blocking(move || {
             let _guards = (admission, permit);
+            let updates_selection = matches!(
+                action,
+                ProfileAction::SetEnabled { .. } | ProfileAction::Refresh { .. }
+            );
             let reply = match action {
                 ProfileAction::Import { items } => {
                     let outcomes = store.import_selecting_identity(id, items, &|index| {
@@ -251,8 +281,15 @@ impl DesktopService {
                     expected,
                     draft,
                 } => store.save_draft_request(id, profile_id, expected, draft)?,
-                _ => return Err(AppError::new(ErrorCode::UnsupportedConfig)),
+                ProfileAction::SetEnabled { ids } => store.set_enabled_request(id, &ids)?,
+                ProfileAction::Apply { expected, revision } => ProfileWriteReply::Apply {
+                    receipt: apply_stopped_profile(&host, &store, id, &expected, &revision)?,
+                },
             };
+            if updates_selection {
+                let (saved, _) = store.profile_config_revisions()?;
+                host.publish_saved_profile_revision(saved);
+            }
             Ok(WriteReply::Profiles { reply })
         })
         .await
@@ -289,10 +326,49 @@ async fn blocking<T: Send + 'static>(
         .map_err(|_| AppError::new(ErrorCode::StaleSession))?
 }
 
-fn profile_inputs(home: &Path, safe_mode: bool) -> io::Result<ProfileInputs> {
+fn apply_stopped_profile(
+    host: &DesktopHost,
+    store: &ProfileStore,
+    id: RequestId,
+    expected: &ProfileRevision,
+    revision: &ProfileRevision,
+) -> Result<flclash_contracts::config::ApplyReceipt, AppError> {
+    if let Some(receipt) = store.profile_apply_receipt(&id, expected, revision)? {
+        return Ok(receipt);
+    }
+    let pending = host.reserve_stopped_profile_apply(expected, revision)?;
+    let inputs = store.inputs(revision.clone(), Default::default(), profile_rules())?;
+    let primary = inputs
+        .enabled_ids
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppError {
+            field: Some("enabledIds".into()),
+            ..AppError::new(ErrorCode::ValidationFailed)
+        })?;
+    if inputs.sources.is_empty() {
+        return Err(AppError {
+            field: Some("sources".into()),
+            profile_id: Some(primary),
+            ..AppError::new(ErrorCode::ValidationFailed)
+        });
+    }
+    let receipt = store.apply_enabled_request(id, expected, pending.receipt())?;
+    pending.commit(primary);
+    Ok(receipt)
+}
+
+fn profile_rules() -> ApplicationRules {
+    ApplicationRules {
+        default_route: ApplicationRoute::Profile {},
+        rules: Vec::new(),
+    }
+}
+
+fn profile_inputs(home: &Path, skip_local_file: bool) -> io::Result<ProfileInputs> {
     let revision = ProfileRevision("1".into());
     let mut sources = Vec::new();
-    let file = (!safe_mode).then(|| File::open(home.join("profile.yaml")));
+    let file = (!skip_local_file).then(|| File::open(home.join("profile.yaml")));
     match file {
         Some(Ok(file)) => {
             let mut content = String::new();
@@ -319,10 +395,7 @@ fn profile_inputs(home: &Path, safe_mode: bool) -> io::Result<ProfileInputs> {
         enabled_ids: sources.iter().map(|source| source.id.clone()).collect(),
         sources,
         overrides: Default::default(),
-        application_rules: ApplicationRules {
-            default_route: ApplicationRoute::Profile {},
-            rules: Vec::new(),
-        },
+        application_rules: profile_rules(),
     })
 }
 
@@ -357,13 +430,7 @@ impl AppCommandService for DesktopService {
     }
 
     async fn write(&self, request: WriteRequest) -> WriteResult {
-        if let WriteAction::Profiles {
-            action:
-                action @ (ProfileAction::Import { .. }
-                | ProfileAction::Refresh { .. }
-                | ProfileAction::SaveDraft { .. }),
-        } = request.action
-        {
+        if let WriteAction::Profiles { action } = request.action {
             return self.profile_write(request.request_id, action).await;
         }
         let action = &request.action;

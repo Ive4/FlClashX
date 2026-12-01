@@ -201,11 +201,21 @@ fn profile_window(
     WebviewWindow<MockRuntime>,
     Arc<DesktopService>,
 ) {
+    profile_window_with_core(home, home.join("unused-core"), dialogs)
+}
+
+fn profile_window_with_core(
+    home: &std::path::Path,
+    core: PathBuf,
+    dialogs: Arc<TestDialogs>,
+) -> (
+    tauri::App<MockRuntime>,
+    WebviewWindow<MockRuntime>,
+    Arc<DesktopService>,
+) {
     let service = Arc::new(
-        block_on(async {
-            DesktopService::open_with_dialogs(home.join("unused-core"), home.into(), false, dialogs)
-        })
-        .unwrap(),
+        block_on(async { DesktopService::open_with_dialogs(core, home.into(), false, dialogs) })
+            .unwrap(),
     );
     let app = register_app_commands(
         mock_builder(),
@@ -217,6 +227,179 @@ fn profile_window(
         .build()
         .unwrap();
     (app, window, service)
+}
+
+#[test]
+fn profile_selection_and_stopped_apply_replay_without_restoring_a_superseded_draft() {
+    let home = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().join("unused-profile"),
+        selections: Default::default(),
+    });
+    let (app, window, service) = profile_window(home.path(), dialogs.clone());
+    let imported = write(
+        &window,
+        841,
+        "profiles",
+        json!({"kind":"import","items":[{"kind":"text","content":"mode: rule"}]}),
+    )
+    .unwrap();
+    let profile = &imported["reply"]["results"][0]["profile"]["id"];
+    let initial = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    let initial_revision = &initial["state"]["config"]["savedRevision"];
+    let selection = json!({"kind":"setEnabled","ids":[profile]});
+    let selected = write(&window, 842, "profiles", selection.clone()).unwrap();
+    assert_eq!(selected["reply"]["list"]["enabledIds"], json!([profile]));
+    let state = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    let revision = &state["state"]["config"]["savedRevision"];
+    assert_ne!(revision, initial_revision);
+    let stale = json!({"kind":"apply","revision":revision,"expected":initial_revision});
+    assert_eq!(
+        write(&window, 843, "profiles", stale).unwrap_err()["code"],
+        "version_conflict"
+    );
+    let apply = json!({"kind":"apply","revision":revision,"expected":revision});
+    let applied = write(&window, 844, "profiles", apply.clone()).unwrap();
+    assert_eq!(applied["reply"]["receipt"]["effect"], "draftOnly");
+    assert_eq!(applied["reply"]["receipt"]["savedRevision"], *revision);
+    assert!(applied["reply"]["receipt"]["runningRevision"].is_null());
+
+    let empty = write(
+        &window,
+        845,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[]}),
+    )
+    .unwrap();
+    let state = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    let empty_revision = &state["state"]["config"]["savedRevision"];
+    assert_ne!(empty_revision, revision);
+    let empty_apply = json!({"kind":"apply","revision":empty_revision,"expected":empty_revision});
+    assert_eq!(
+        write(&window, 846, "profiles", empty_apply).unwrap_err()["code"],
+        "validation_failed"
+    );
+
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+    let (_app, window, service) = profile_window(home.path(), dialogs);
+    assert_eq!(
+        write(&window, 842, "profiles", selection).unwrap(),
+        selected
+    );
+    assert_eq!(write(&window, 844, "profiles", apply).unwrap(), applied);
+    assert_eq!(
+        read(&window, "profiles", json!({"kind":"list"})).unwrap()["reply"]["list"],
+        empty["reply"]["list"]
+    );
+    let reopened = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    assert_eq!(
+        reopened["state"]["config"]["savedRevision"],
+        *empty_revision
+    );
+    assert!(reopened["state"]["config"]["runningRevision"].is_null());
+    assert_eq!(reopened["state"]["phase"]["kind"], "stopped");
+    block_on(service.shutdown()).unwrap();
+}
+
+#[test]
+#[ignore = "requires the verified R1.2 Core sidecar and the age fixture's loopback port"]
+fn imported_age_profile_uses_its_applied_order_after_reopening_the_host() {
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("local.age");
+    std::fs::write(&path, CLASSIC).unwrap();
+    let identity = TestSecret::new(CLASSIC_IDENTITY);
+    let dialogs = Arc::new(TestDialogs {
+        path,
+        selections: std::sync::Mutex::new(
+            [(
+                1,
+                Some(ImportIdentity::Existing(identity.reference.clone())),
+            )]
+            .into(),
+        ),
+    });
+    let reservation = TcpListener::bind("127.0.0.1:17890").unwrap();
+    let proxy = reservation.local_addr().unwrap();
+    let (app, window, service) =
+        profile_window_with_core(home.path(), core.clone(), dialogs.clone());
+    let file = write(&window, 850, "native", json!({"kind":"selectFile"})).unwrap();
+    let imported = write(
+        &window,
+        851,
+        "profiles",
+        json!({"kind":"import","items":[
+            {"kind":"text","content":"mode: rule"},
+            {"kind":"file","grant":file["reply"]["grant"]}
+        ]}),
+    )
+    .unwrap();
+    let plain = &imported["reply"]["results"][0]["profile"]["id"];
+    let age = &imported["reply"]["results"][1]["profile"]["id"];
+    assert!(plain.is_string() && age.is_string(), "{imported}");
+    let selected = write(
+        &window,
+        852,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[age,plain]}),
+    )
+    .unwrap();
+    assert_eq!(selected["reply"]["list"]["enabledIds"], json!([age, plain]));
+    let snapshot = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    let revision = &snapshot["state"]["config"]["savedRevision"];
+    let applied = write(
+        &window,
+        853,
+        "profiles",
+        json!({"kind":"apply","revision":revision,"expected":revision}),
+    )
+    .unwrap();
+    assert!(applied["reply"]["receipt"]["runningRevision"].is_null());
+    write(
+        &window,
+        854,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[plain]}),
+    )
+    .unwrap();
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+
+    std::fs::remove_file(home.path().join("local.age")).unwrap();
+    identity.entry.delete_credential().unwrap();
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    let start = json!({"kind":"setConnection","running":true});
+    let failure = write(&window, 856, "runtime", start.clone()).unwrap_err();
+    assert_eq!(failure["code"], "permission_denied");
+    let failed = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    assert_eq!(failed["state"]["phase"]["kind"], "failed");
+    assert!(failed["state"]["config"]["runningRevision"].is_null());
+    identity.entry.set_password(CLASSIC_IDENTITY).unwrap();
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    drop(reservation);
+    let started = write(&window, 855, "runtime", start);
+    let running = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    let relayed = started
+        .is_ok()
+        .then(|| std::panic::catch_unwind(|| tunnel(proxy, target)));
+    block_on(service.shutdown()).unwrap();
+    echo.abort();
+    assert_eq!(
+        started.unwrap()["reply"]["receipt"]["disposition"],
+        "applied"
+    );
+    drop(relayed.unwrap().unwrap());
+    assert_eq!(running["state"]["config"]["primaryProfile"], *age);
+    assert_eq!(
+        running["state"]["config"]["activeSourceIds"],
+        json!([plain, age])
+    );
+    assert_eq!(running["state"]["config"]["runningRevision"], *revision);
+    assert_ne!(running["state"]["config"]["savedRevision"], *revision);
 }
 
 #[test]

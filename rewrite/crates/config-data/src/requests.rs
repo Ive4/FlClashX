@@ -23,9 +23,7 @@ impl RequestBatch {
         write: impl FnOnce(&Transaction<'_>, Self) -> Result<T, AppError>,
     ) -> Result<T, AppError> {
         let id = id.0.to_string();
-        let mut fingerprint = Fingerprint(Sha256::new());
-        serde_json::to_writer(&mut fingerprint, payload).map_err(|_| storage_error())?;
-        let fingerprint = fingerprint.0.finalize();
+        let fingerprint = fingerprint(payload)?;
         store.write(|tx| {
             db(tx.execute(
                 "INSERT OR IGNORE INTO profile_requests (id, fingerprint) VALUES (?1, ?2)",
@@ -39,10 +37,30 @@ impl RequestBatch {
             if same {
                 write(tx, Self(id))
             } else {
-                Err(AppError {
-                    retryable: false,
-                    ..conflict("requestId")
-                })
+                Err(request_conflict())
+            }
+        })
+    }
+
+    pub fn replay<T: DeserializeOwned>(
+        store: &ProfileStore,
+        id: &RequestId,
+        payload: &impl Serialize,
+    ) -> Result<Option<T>, AppError> {
+        let id = id.0.to_string();
+        let fingerprint = fingerprint(payload)?;
+        store.read(|connection| {
+            let same: Option<bool> = db(connection
+                .query_row(
+                    "SELECT fingerprint = ?2 FROM profile_requests WHERE id = ?1",
+                    params![id, fingerprint.as_slice()],
+                    |row| row.get(0),
+                )
+                .optional())?;
+            match same {
+                Some(true) => Self(id).result(connection, 0),
+                Some(false) => Err(request_conflict()),
+                None => Ok(None),
             }
         })
     }
@@ -113,6 +131,19 @@ impl RequestBatch {
 }
 
 struct Fingerprint(Sha256);
+
+fn fingerprint(payload: &impl Serialize) -> Result<[u8; 32], AppError> {
+    let mut hash = Fingerprint(Sha256::new());
+    serde_json::to_writer(&mut hash, payload).map_err(|_| storage_error())?;
+    Ok(hash.0.finalize().into())
+}
+
+fn request_conflict() -> AppError {
+    AppError {
+        retryable: false,
+        ..conflict("requestId")
+    }
+}
 
 impl Write for Fingerprint {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {

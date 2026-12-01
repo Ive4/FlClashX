@@ -17,7 +17,8 @@ pub use boot::{BootConfig, PermissionPort};
 pub use process::{CommandLauncher, LeaseIdentity, ProcessHandle, ProcessLauncher, ProcessTiming};
 pub use replay::RequestFence;
 pub use session::{
-    DesktopHost, HostIntent, HostReceipt, HostStateEvent, HostSubscription, LiveCore,
+    AppliedProfileSource, DesktopHost, HostIntent, HostReceipt, HostStateEvent, HostSubscription,
+    LiveCore, StoppedProfileApply,
 };
 pub use tray::{BackgroundHost, TrayAction};
 pub use window::{

@@ -6,9 +6,10 @@ use crate::{
     replay::{Replay, RequestFence, stale_fence},
     window::WindowSession,
 };
+use async_trait::async_trait;
 use flclash_contracts::{
-    config::{ApplyReceipt, ProfileInputs},
-    model::{AppError, ErrorCode, ProfileId, RequestId, Sequence, SessionId},
+    config::{ApplyEffect, ApplyReceipt, ProfileInputs},
+    model::{AppError, ErrorCode, ProfileId, ProfileRevision, RequestId, Sequence, SessionId},
     ports::{CorePort, TakeoverIntent, TakeoverPort, TakeoverRequirements},
     runtime::{
         AppEvent, AppSnapshot, BRIDGE_VERSION, CoreObservation, CoreStatus, EventCursor,
@@ -84,6 +85,46 @@ pub struct LiveCore {
 
 #[derive(Clone)]
 pub struct DesktopHost(Arc<Client>);
+
+#[async_trait]
+pub trait AppliedProfileSource: Send + Sync {
+    async fn applied_inputs(&self) -> Result<Option<ProfileInputs>, AppError>;
+}
+
+pub struct StoppedProfileApply {
+    host: DesktopHost,
+    receipt: ApplyReceipt,
+}
+
+impl StoppedProfileApply {
+    pub fn receipt(&self) -> &ApplyReceipt {
+        &self.receipt
+    }
+
+    pub fn commit(self, primary: ProfileId) {
+        let shared = self.host.shared();
+        let mut state = shared.state();
+        let mut config = state.snapshot.state.config.clone();
+        config.primary_profile = Some(primary);
+        config.latest_apply = Some(self.receipt.clone());
+        let core = state.snapshot.state.core.clone();
+        state.publish(
+            &shared.events,
+            RuntimeDelta::Applied {
+                core: Box::new(core),
+                config: Box::new(config),
+            },
+        );
+    }
+}
+
+impl Drop for StoppedProfileApply {
+    fn drop(&mut self) {
+        let shared = self.host.shared();
+        shared.state().staging_profile = false;
+        shared.wake.notify_one();
+    }
+}
 
 struct Client {
     shared: Arc<Shared>,
@@ -272,6 +313,7 @@ struct State {
     lease_confirmed: bool,
     diagnostic: DiagnosticMode,
     unsettled: Option<AppError>,
+    staging_profile: bool,
     closed: bool,
 }
 
@@ -543,6 +585,18 @@ impl DesktopHost {
         launcher: Arc<dyn ProcessLauncher>,
         timing: ProcessTiming,
     ) -> Self {
+        Self::new_with_profile_source(boot, core, takeover, permission, launcher, timing, None)
+    }
+
+    pub fn new_with_profile_source(
+        boot: BootConfig,
+        core: Arc<dyn CorePort>,
+        takeover: Arc<dyn TakeoverPort>,
+        permission: Arc<dyn PermissionPort>,
+        launcher: Arc<dyn ProcessLauncher>,
+        timing: ProcessTiming,
+        profiles: Option<Arc<dyn AppliedProfileSource>>,
+    ) -> Self {
         let (events, _) = broadcast::channel(EVENT_CAPACITY);
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -562,6 +616,7 @@ impl DesktopHost {
                     DiagnosticMode::Off
                 },
                 unsettled: None,
+                staging_profile: false,
                 closed: false,
             }),
             events,
@@ -575,6 +630,7 @@ impl DesktopHost {
                 takeover,
                 permission,
                 launcher,
+                profiles,
                 timing: ProcessTiming {
                     poll_interval: timing
                         .poll_interval
@@ -594,6 +650,76 @@ impl DesktopHost {
 
     fn shared(&self) -> &Shared {
         &self.0.shared
+    }
+
+    pub fn publish_saved_profile_revision(&self, revision: ProfileRevision) {
+        let shared = self.shared();
+        let mut state = shared.state();
+        let mut config = state.snapshot.state.config.clone();
+        if config
+            .saved_revision
+            .as_ref()
+            .is_some_and(|saved| *saved >= revision)
+        {
+            return;
+        }
+        config.saved_revision = Some(revision);
+        let core = state.snapshot.state.core.clone();
+        state.publish(
+            &shared.events,
+            RuntimeDelta::Applied {
+                core: Box::new(core),
+                config: Box::new(config),
+            },
+        );
+    }
+
+    pub fn reserve_stopped_profile_apply(
+        &self,
+        expected: &ProfileRevision,
+        revision: &ProfileRevision,
+    ) -> Result<StoppedProfileApply, AppError> {
+        let mut state = self.shared().state();
+        let config = &state.snapshot.state.config;
+        for (matches, field) in [
+            (config.saved_revision.as_ref() == Some(revision), "revision"),
+            (
+                config
+                    .running_revision
+                    .as_ref()
+                    .or(config.saved_revision.as_ref())
+                    == Some(expected),
+                "expected",
+            ),
+        ] {
+            if !matches {
+                return Err(AppError {
+                    field: Some(field.into()),
+                    retryable: true,
+                    ..AppError::new(ErrorCode::VersionConflict)
+                });
+            }
+        }
+        if state.diagnostic != DiagnosticMode::Off
+            || state.desired.goal() != Goal::Stopped
+            || state.pending.is_some()
+            || state.lease.is_some()
+            || state.staging_profile
+        {
+            return Err(AppError::new(ErrorCode::UnsupportedConfig));
+        }
+        let receipt = ApplyReceipt {
+            saved_revision: revision.clone(),
+            running_revision: None,
+            active_source_ids: config.active_source_ids.clone(),
+            issues: Vec::new(),
+            effect: ApplyEffect::DraftOnly,
+        };
+        state.staging_profile = true;
+        Ok(StoppedProfileApply {
+            host: self.clone(),
+            receipt,
+        })
     }
 
     /// Compatibility entry point in the initial replay window. Use `request_new` for fresh actions.
@@ -898,6 +1024,7 @@ struct Worker {
     takeover: Arc<dyn TakeoverPort>,
     permission: Arc<dyn PermissionPort>,
     launcher: Arc<dyn ProcessLauncher>,
+    profiles: Option<Arc<dyn AppliedProfileSource>>,
     timing: ProcessTiming,
     lease: Option<ProcessLease>,
     takeover_dirty: bool,
@@ -938,7 +1065,10 @@ impl Worker {
                 if state.closed {
                     return;
                 }
-                state.pending.as_ref().map(|pending| pending.work)
+                match &state.pending {
+                    Some(pending) if !state.staging_profile => Some(pending.work),
+                    _ => None,
+                }
             };
             if let Some(operation) = work {
                 let result = self.perform(operation).await;
@@ -1134,6 +1264,18 @@ impl Worker {
                 .as_ref()
                 .expect("selected known-good profile")
                 .clone()
+        } else if let Some(profiles) = self.profiles.clone() {
+            match self
+                .startup_read(operation, profiles.applied_inputs())
+                .await
+            {
+                Ok(Some(inputs)) => inputs.unwrap_or_else(|| self.boot.primary.clone()),
+                Ok(None) => return Ok(()),
+                Err(error) => {
+                    self.fault = Some(error.clone());
+                    return Err(error);
+                }
+            }
         } else {
             self.boot.primary.clone()
         };
