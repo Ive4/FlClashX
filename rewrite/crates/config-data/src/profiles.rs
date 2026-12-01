@@ -581,9 +581,13 @@ impl ProfileStore {
                 if copied == 0 {
                     return Err(invalid("enabledIds"));
                 }
+                let mut boot_receipt = receipt.clone();
+                boot_receipt.running_revision = None;
+                boot_receipt.active_source_ids.clear();
+                boot_receipt.effect = ApplyEffect::DraftOnly;
                 db(tx.execute(
                     "UPDATE profile_config_versions SET applied_revision = saved_revision, latest_apply = ?1",
-                    [json_encode(receipt)?],
+                    [json_encode(&boot_receipt)?],
                 ))?;
                 request.save(tx, 0, receipt)?;
                 Ok(receipt.clone())

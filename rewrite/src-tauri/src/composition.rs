@@ -11,13 +11,15 @@ use async_trait::async_trait;
 use flclash_config_data::{ImportOptions, ProfileCodec, ProfileStore, RefreshOutcome};
 use flclash_contracts::{
     config::{
-        ApplicationRoute, ApplicationRules, ConfigFormat, ConfigSource, ConnectionShortcutStatus,
-        ImportItem, ProfileInputs,
+        ApplicationRoute, ApplicationRules, ApplyReceipt, ConfigFormat, ConfigSource,
+        ConnectionShortcutStatus, ImportItem, ProfileInputs,
     },
     model::{AppError, CredentialRef, ErrorCode, FileGrant, ProfileId, ProfileRevision, RequestId},
-    ports::TakeoverRequirements,
+    ports::{CorePort, TakeoverRequirements},
     records::{FeedCompleteness, RecordFeed, RecordsPage},
-    runtime::{AppEvent, AppSnapshot, Capabilities, RuntimeDetail, RuntimePhase},
+    runtime::{
+        AppEvent, AppSnapshot, Capabilities, CoreSnapshot, CoreStatus, RuntimeDetail, RuntimePhase,
+    },
     wire::{
         BackupAction, BackupReply, NativeAction, NativeReply, ProfileAction, ProfileQuery,
         ProfileReadReply, ProfileWriteReply, ReadReply, ReadRequest, RecordAction, RecordQuery,
@@ -26,6 +28,7 @@ use flclash_contracts::{
     },
 };
 use flclash_core_adapter::{
+    RustCoreClient,
     nodes::CoreNodes,
     records::{ConnectionSnapshot, CoreRecords},
 };
@@ -39,7 +42,7 @@ use crate::{
     AppCommandService,
     legacy_restore::LegacyRestores,
     profile_io::{NativeProfileIo, ProfileDialogs, SystemProfileDialogs},
-    sidecar::{LeaseRpc, Sidecar},
+    sidecar::{LeaseRpc, Sidecar, prepare_loopback},
     subscription_scheduler::SubscriptionScheduler,
 };
 
@@ -376,7 +379,7 @@ impl DesktopService {
                 } => store.save_draft_request(id, profile_id, expected, draft)?,
                 ProfileAction::SetEnabled { ids } => store.set_enabled_request(id, &ids)?,
                 ProfileAction::Apply { expected, revision } => ProfileWriteReply::Apply {
-                    receipt: apply_stopped_profile(&host, &store, &core, id, &expected, &revision)?,
+                    receipt: apply_profile(&host, &store, &core, id, &expected, &revision)?,
                 },
                 ProfileAction::PreviewScript { .. } => {
                     unreachable!("preview has no draft transaction")
@@ -510,18 +513,18 @@ async fn blocking<T: Send + 'static>(
         .map_err(|_| AppError::new(ErrorCode::StaleSession))?
 }
 
-fn apply_stopped_profile(
+fn apply_profile(
     host: &DesktopHost,
     store: &ProfileStore,
     core: &Sidecar,
     id: RequestId,
     expected: &ProfileRevision,
     revision: &ProfileRevision,
-) -> Result<flclash_contracts::config::ApplyReceipt, AppError> {
+) -> Result<ApplyReceipt, AppError> {
     if let Some(receipt) = store.profile_apply_receipt(&id, expected, revision)? {
         return Ok(receipt);
     }
-    let pending = host.reserve_stopped_profile_apply(expected, revision)?;
+    let pending = host.reserve_profile_apply(expected, revision)?;
     let (inputs, authored) =
         store.stopped_apply_candidate(revision, Default::default(), profile_rules())?;
     let primary = inputs
@@ -539,13 +542,78 @@ fn apply_stopped_profile(
             ..AppError::new(ErrorCode::ValidationFailed)
         });
     }
+    if let Some(live) = pending.live() {
+        let (receipt, observed) = tokio::runtime::Handle::current().block_on(
+            apply_running_profile(host, store, core, live, id, expected, inputs, &authored),
+        )?;
+        pending.commit(primary, receipt.clone(), Some(observed.observation));
+        return Ok(receipt);
+    }
     if !authored.is_empty() {
         tokio::runtime::Handle::current()
             .block_on(core.validate_stopped_profile(inputs, &authored))?;
     }
     let receipt = store.apply_enabled_request(id, expected, pending.receipt())?;
-    pending.commit(primary);
+    pending.commit(primary, receipt.clone(), None);
     Ok(receipt)
+}
+
+async fn apply_running_profile(
+    host: &DesktopHost,
+    store: &ProfileStore,
+    core: &Sidecar,
+    live: &LiveCore,
+    id: RequestId,
+    expected: &ProfileRevision,
+    inputs: ProfileInputs,
+    authored: &[ProfileId],
+) -> Result<(ApplyReceipt, CoreSnapshot), AppError> {
+    core.validate_stopped_profile(inputs.clone(), authored)
+        .await?;
+    let _mutation = core.mutations.lock().await;
+    host.confirm_core(live, None)?;
+    let rpc = core.rpc(Some(live.lease.pid)).await?;
+    let client = RustCoreClient::new(rpc.clone());
+    let candidate = prepare_loopback(rpc.clone(), inputs).await?;
+    host.confirm_core(live, None)?;
+    let fault = || host.observe(HostStateEvent::CoreDisconnected(live.lease.clone()));
+    let receipt = match client
+        .activate_provisionally(expected.clone(), candidate)
+        .await
+    {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            if rpc.disconnected()
+                || !client.snapshot().await.is_ok_and(|snapshot| {
+                    snapshot.running_revision.as_ref() == Some(expected)
+                        && snapshot.observation.status == CoreStatus::Ready
+                })
+            {
+                fault();
+            }
+            return Err(error);
+        }
+    };
+    let result = async {
+        let observed = client.snapshot().await?;
+        if observed.observation.status != CoreStatus::Ready
+            || observed.running_revision.as_ref() != Some(&receipt.saved_revision)
+        {
+            return Err(AppError::new(ErrorCode::VersionConflict));
+        }
+        host.confirm_core(live, None)?;
+        let saved = store.apply_enabled_request(id, expected, &receipt)?;
+        Ok((saved, observed))
+    }
+    .await;
+    if client
+        .settle_activation(&receipt.saved_revision, result.is_ok())
+        .await
+        .is_err()
+    {
+        fault();
+    }
+    result
 }
 
 pub(crate) fn profile_codec() -> ProfileCodec {

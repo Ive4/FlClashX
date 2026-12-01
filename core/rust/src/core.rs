@@ -63,8 +63,14 @@ struct GeoSchedule {
 
 struct State {
     document: Value,
+    previous_activation: Option<PreviousActivation>,
     listening: bool,
     initialized: bool,
+}
+
+struct PreviousActivation {
+    document: Value,
+    selections: HashMap<String, String>,
 }
 
 enum ConfigPersistence {
@@ -133,6 +139,7 @@ impl Core {
             logs,
             state: Mutex::new(State {
                 document: json!({}),
+                previous_activation: None,
                 listening: false,
                 initialized: false,
             }),
@@ -737,7 +744,16 @@ impl Core {
         let running = state.document[REWRITE_REVISION]
             .as_str()
             .filter(|_| engine.is_some());
-        if expected != running
+        let retain_previous = request["retainPrevious"] == true;
+        if retain_previous && (self.mode != RunMode::Ephemeral || update_only || running.is_none())
+        {
+            return Err(MethodError::new(
+                "unsupported_config",
+                "A running desktop rewrite is required for provisional activation",
+            ));
+        }
+        if state.previous_activation.is_some()
+            || expected != running
             || expected.is_some_and(|prior| (prior.len(), prior) >= (revision.len(), revision))
             || (!self.ephemeral_rewrite()
                 && engine.is_none()
@@ -769,6 +785,14 @@ impl Core {
             )
             .details(json!({"path":"mode"})));
         }
+        let previous =
+            engine
+                .as_ref()
+                .filter(|_| retain_previous)
+                .map(|engine| PreviousActivation {
+                    document: state.document.clone(),
+                    selections: manual_selections(engine, &state.document),
+                });
         candidate[REWRITE_REVISION] = json!(revision);
         let effect = match engine.filter(|_| mode_only) {
             Some(engine) => {
@@ -785,7 +809,62 @@ impl Core {
                 "reload"
             }
         };
+        state.previous_activation = previous;
         Ok(json!({"runningRevision":revision,"effect":effect}))
+    }
+
+    async fn settle_rewrite_activation(&self, request: &Value) -> protocol::Result<Value> {
+        if self.mode != RunMode::Ephemeral {
+            return Err(MethodError::new(
+                "unsupported_config",
+                "Only the desktop rewrite can settle a provisional activation",
+            ));
+        }
+        let revision = rewrite_revision(&request["revision"])?;
+        let commit = request["commit"]
+            .as_bool()
+            .ok_or_else(|| MethodError::new("invalid_arguments", "Missing commit decision"))?;
+        let mut state = self.state.lock().await;
+        if state.document[REWRITE_REVISION] != revision || state.previous_activation.is_none() {
+            return Err(MethodError::new(
+                "version_conflict",
+                "The provisional activation changed",
+            ));
+        }
+        let previous = state
+            .previous_activation
+            .take()
+            .expect("matched provisional activation");
+        if !commit {
+            let result = async {
+                Box::pin(self.apply(
+                    &mut state,
+                    previous.document,
+                    None,
+                    ConfigPersistence::Recover,
+                ))
+                .await?;
+                let engine = self.active()?;
+                for (group, member) in previous.selections {
+                    let proxy = engine.proxy(&group)?;
+                    let selection = proxy
+                        .selection()
+                        .context("Prior group is no longer selectable")?;
+                    selection.set(&member).await.map_err(anyhow::Error::from)?;
+                }
+                self.refresh_route(&engine, RouteUpdate::Reset);
+                Ok::<_, MethodError>(())
+            }
+            .await;
+            if let Err(error) = result {
+                self.invalidate_engine(&mut state).await;
+                return Err(MethodError::new(
+                    "config_rollback_failed",
+                    error.to_string(),
+                ));
+            }
+        }
+        Ok(json!(true))
     }
 
     async fn apply_mode(
@@ -1147,6 +1226,7 @@ impl Core {
                 }
                 Ok(json!(""))
             }
+            "settleRewriteActivation" => Box::pin(self.settle_rewrite_activation(a)).await,
             "updateConfig" => {
                 if let Some(rewrite) = a.get("rewrite") {
                     return Box::pin(self.apply_rewrite(rewrite, true)).await;
@@ -1650,6 +1730,7 @@ impl Core {
         }
         state.listening = false;
         state.document = json!({});
+        state.previous_activation = None;
         self.events.clear();
         *self.traffic.lock() = Traffic::default();
     }

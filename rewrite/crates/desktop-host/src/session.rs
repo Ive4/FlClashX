@@ -91,23 +91,35 @@ pub trait AppliedProfileSource: Send + Sync {
     async fn applied_inputs(&self) -> Result<Option<ProfileInputs>, AppError>;
 }
 
-pub struct StoppedProfileApply {
+pub struct ProfileApply {
     host: DesktopHost,
     receipt: ApplyReceipt,
+    live: Option<LiveCore>,
 }
 
-impl StoppedProfileApply {
+impl ProfileApply {
     pub fn receipt(&self) -> &ApplyReceipt {
         &self.receipt
     }
 
-    pub fn commit(self, primary: ProfileId) {
+    pub fn live(&self) -> Option<&LiveCore> {
+        self.live.as_ref()
+    }
+
+    pub fn commit(
+        self,
+        primary: ProfileId,
+        receipt: ApplyReceipt,
+        observation: Option<CoreObservation>,
+    ) {
         let shared = self.host.shared();
         let mut state = shared.state();
         let mut config = state.snapshot.state.config.clone();
         config.primary_profile = Some(primary);
-        config.latest_apply = Some(self.receipt.clone());
-        let core = state.snapshot.state.core.clone();
+        config.running_revision = receipt.running_revision.clone();
+        config.active_source_ids = receipt.active_source_ids.clone();
+        config.latest_apply = Some(receipt);
+        let core = observation.unwrap_or_else(|| state.snapshot.state.core.clone());
         state.publish(
             &shared.events,
             RuntimeDelta::Applied {
@@ -118,7 +130,7 @@ impl StoppedProfileApply {
     }
 }
 
-impl Drop for StoppedProfileApply {
+impl Drop for ProfileApply {
     fn drop(&mut self) {
         let shared = self.host.shared();
         shared.state().staging_profile = false;
@@ -697,11 +709,11 @@ impl DesktopHost {
         );
     }
 
-    pub fn reserve_stopped_profile_apply(
+    pub fn reserve_profile_apply(
         &self,
         expected: &ProfileRevision,
         revision: &ProfileRevision,
-    ) -> Result<StoppedProfileApply, AppError> {
+    ) -> Result<ProfileApply, AppError> {
         let mut state = self.shared().state();
         let config = &state.snapshot.state.config;
         for (matches, field) in [
@@ -723,12 +735,29 @@ impl DesktopHost {
                 });
             }
         }
+        let unsupported = || AppError::new(ErrorCode::UnsupportedConfig);
         if state.diagnostic != DiagnosticMode::Off
-            || state.desired.goal() != Goal::Stopped
             || state.pending.is_some()
-            || state.lease.is_some()
             || state.staging_profile
         {
+            return Err(unsupported());
+        }
+        let live = match state.desired.goal() {
+            Goal::Stopped if state.lease.is_none() => None,
+            Goal::Running
+                if state.lease_confirmed
+                    && matches!(state.snapshot.state.phase, RuntimePhase::Running {})
+                    && config.running_revision.is_some() =>
+            {
+                Some(LiveCore {
+                    lease: state.lease.clone().ok_or_else(unsupported)?,
+                    snapshot: state.snapshot.clone(),
+                    generation: state.generation,
+                })
+            }
+            _ => return Err(unsupported()),
+        };
+        if live.is_some() && expected >= revision {
             return Err(AppError::new(ErrorCode::UnsupportedConfig));
         }
         let receipt = ApplyReceipt {
@@ -739,9 +768,10 @@ impl DesktopHost {
             effect: ApplyEffect::DraftOnly,
         };
         state.staging_profile = true;
-        Ok(StoppedProfileApply {
+        Ok(ProfileApply {
             host: self.clone(),
             receipt,
+            live,
         })
     }
 
@@ -1555,7 +1585,7 @@ impl Worker {
     async fn maintain(&mut self) {
         let (goal, generation) = {
             let state = self.shared.state();
-            if state.pending.is_some() {
+            if state.pending.is_some() || state.staging_profile {
                 return;
             }
             (state.desired.goal(), state.generation)

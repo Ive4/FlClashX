@@ -37,7 +37,35 @@ impl<R: CoreRpc> RustCoreClient<R> {
         expected: ProfileRevision,
         candidate: PreparedConfig,
     ) -> Result<ApplyReceipt, AppError> {
-        self.commit("updateConfig", Some(expected), candidate).await
+        self.commit("updateConfig", Some(expected), candidate, false)
+            .await
+    }
+
+    pub async fn activate_provisionally(
+        &self,
+        expected: ProfileRevision,
+        candidate: PreparedConfig,
+    ) -> Result<ApplyReceipt, AppError> {
+        self.commit("setupConfig", Some(expected), candidate, true)
+            .await
+    }
+
+    pub async fn settle_activation(
+        &self,
+        revision: &ProfileRevision,
+        commit: bool,
+    ) -> Result<(), AppError> {
+        let response = self
+            .rpc
+            .call(
+                "settleRewriteActivation",
+                json!({"revision":revision,"commit":commit}),
+            )
+            .await?;
+        if response != true {
+            return Err(RpcError::Protocol.into());
+        }
+        Ok(())
     }
 
     async fn commit(
@@ -45,6 +73,7 @@ impl<R: CoreRpc> RustCoreClient<R> {
         method: &'static str,
         expected: Option<ProfileRevision>,
         candidate: PreparedConfig,
+        retain_previous: bool,
     ) -> Result<ApplyReceipt, AppError> {
         let document: Value = serde_json::from_str(&candidate.compiled_content)
             .map_err(|_| compile::error(ErrorCode::ValidationFailed, "compiledContent"))?;
@@ -54,16 +83,17 @@ impl<R: CoreRpc> RustCoreClient<R> {
                 "compiledContent",
             ));
         }
+        let mut request = json!({"rewrite":{
+            "expected":expected,
+            "revision":candidate.revision,
+            "document":document
+        }});
+        if retain_previous {
+            request["rewrite"]["retainPrevious"] = true.into();
+        }
         let response = self
             .rpc
-            .call(
-                method,
-                json!({"rewrite":{
-                    "expected":expected,
-                    "revision":candidate.revision,
-                    "document":document
-                }}),
-            )
+            .call(method, request)
             .await
             .map_err(AppError::from)?;
         let reply: CommitReply =
@@ -99,7 +129,7 @@ impl<R: CoreRpc> CorePort for RustCoreClient<R> {
         expected: Option<ProfileRevision>,
         candidate: PreparedConfig,
     ) -> Result<ApplyReceipt, AppError> {
-        self.commit("setupConfig", expected, candidate).await
+        self.commit("setupConfig", expected, candidate, false).await
     }
 
     async fn snapshot(&self) -> Result<CoreSnapshot, AppError> {

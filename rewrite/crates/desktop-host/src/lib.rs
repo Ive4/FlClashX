@@ -18,7 +18,7 @@ pub use process::{CommandLauncher, LeaseIdentity, ProcessHandle, ProcessLauncher
 pub use replay::RequestFence;
 pub use session::{
     AppliedProfileSource, DesktopHost, HostIntent, HostReceipt, HostStateEvent, HostSubscription,
-    LiveCore, StoppedProfileApply,
+    LiveCore, ProfileApply,
 };
 pub use tray::{BackgroundHost, TrayAction};
 pub use window::{

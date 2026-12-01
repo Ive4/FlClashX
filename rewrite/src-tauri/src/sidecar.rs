@@ -317,7 +317,7 @@ impl Endpoint {
     }
 }
 
-async fn prepare_loopback(
+pub(crate) async fn prepare_loopback(
     rpc: LeaseRpc,
     mut inputs: ProfileInputs,
 ) -> Result<PreparedConfig, AppError> {
