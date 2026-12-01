@@ -179,6 +179,10 @@ pub enum ProfileAction {
         expected: ProfileRevision,
         draft: ProfileDraft,
     },
+    SaveRuleProviderFile {
+        target: crate::config::RuleProviderFileTarget,
+        grant: FileGrant,
+    },
     PreviewScript {
         id: ProfileId,
         expected: ProfileRevision,
@@ -272,6 +276,9 @@ pub enum NativeAction {
     },
     ScanQr {},
     SelectFile {},
+    SelectRuleProviderFile {
+        target: crate::config::RuleProviderFileTarget,
+    },
     SelectScriptFile {
         #[serde(rename = "saveFor", skip_serializing_if = "Option::is_none")]
         save_for: Option<ProfileId>,

@@ -183,6 +183,14 @@ pub struct ResourceRef {
     pub kind: ResourceKind,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleProviderFileTarget {
+    pub id: ProfileId,
+    pub expected: ProfileRevision,
+    pub provider: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ResourceKind {
@@ -323,6 +331,8 @@ pub struct NetworkSettings {
     pub subscription_user_agent: Option<SubscriptionUserAgent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subscription_user_agent_presets: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subscription_check_certificate: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_proxy: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

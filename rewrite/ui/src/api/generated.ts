@@ -638,6 +638,11 @@ export type ProfileAction =
       kind: 'saveDraft';
     }
   | {
+      grant: FileGrant;
+      kind: 'saveRuleProviderFile';
+      target: RuleProviderFileTarget;
+    }
+  | {
       content: string;
       expected: ProfileRevision;
       grant: FileGrant;
@@ -752,6 +757,10 @@ export type NativeAction =
     }
   | {
       kind: 'selectFile';
+    }
+  | {
+      kind: 'selectRuleProviderFile';
+      target: RuleProviderFileTarget;
     }
   | {
       kind: 'selectScriptFile';
@@ -995,6 +1004,7 @@ export interface DesktopSettings {
 }
 export interface NetworkSettings {
   overrides?: SettingsOverrides | null;
+  subscriptionCheckCertificate?: boolean | null;
   subscriptionUserAgent?: SubscriptionUserAgent | null;
   subscriptionUserAgentPresets?: string[] | null;
   systemProxy?: boolean | null;
@@ -1063,6 +1073,11 @@ export interface ClearDataChallenge {
 export interface WriteRequest {
   action: WriteAction;
   requestId: RequestId;
+}
+export interface RuleProviderFileTarget {
+  expected: ProfileRevision;
+  id: ProfileId;
+  provider: string;
 }
 export interface SettingsPatch {
   appearance?: AppearanceSettings | null;
