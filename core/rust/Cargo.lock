@@ -1161,20 +1161,18 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "age",
- "age-core",
  "anyhow",
  "async-trait",
  "axum",
  "base64 0.22.1",
- "bech32 0.11.1",
  "boring",
  "dashmap",
  "fancy-regex",
+ "flclash-profile-codec",
  "futures",
  "h2",
  "hex",
  "hickory-proto",
- "hpke",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -1222,6 +1220,24 @@ dependencies = [
  "xz2",
  "zeroize",
  "zstd",
+]
+
+[[package]]
+name = "flclash-profile-codec"
+version = "0.1.0"
+dependencies = [
+ "age",
+ "age-core",
+ "anyhow",
+ "base64 0.22.1",
+ "bech32 0.11.1",
+ "hpke",
+ "meow-common",
+ "regex",
+ "serde-saphyr",
+ "serde_json",
+ "url",
+ "zeroize",
 ]
 
 [[package]]

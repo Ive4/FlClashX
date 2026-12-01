@@ -2,9 +2,11 @@
 
 mod commands;
 mod composition;
+mod profile_io;
 mod runtime_events;
 mod sidecar;
 
 pub use commands::{AppCommandService, app_command_handlers, register_app_commands};
 pub use composition::DesktopService;
+pub use profile_io::ProfileDialogs;
 pub use runtime_events::forward_runtime_events;

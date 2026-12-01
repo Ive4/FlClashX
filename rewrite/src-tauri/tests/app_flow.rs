@@ -8,10 +8,14 @@ use std::{
     time::Duration,
 };
 
+use flclash_config_data::{ImportIdentity, SourceAccessError};
 use flclash_contracts::{
-    model::{ErrorCode, RequestId},
-    runtime::{AppEvent, RUNTIME_EVENT},
-    wire::{READ_COMMAND, SNAPSHOT_COMMAND, WRITE_COMMAND, WriteRequest},
+    model::{AppError, CredentialRef, ErrorCode, RequestId},
+    runtime::{AppEvent, AppSnapshot, RUNTIME_EVENT},
+    wire::{
+        READ_COMMAND, ReadReply, ReadRequest, SNAPSHOT_COMMAND, WRITE_COMMAND, WriteReply,
+        WriteRequest,
+    },
 };
 use flclash_desktop_host::{
     AttachRequest, DetachDisposition, HostIntent, TrayAction,
@@ -91,6 +95,258 @@ fn read(window: &WebviewWindow<MockRuntime>, domain: &str, query: Value) -> Resu
         READ_COMMAND,
         json!({"request": {"kind": domain, "query": query}}),
     )
+}
+
+#[test]
+fn profile_command_imports_plaintext_and_replays_the_persisted_result() {
+    let home = tempfile::tempdir().unwrap();
+    let service = block_on(async {
+        DesktopService::open(home.path().join("unused-core"), home.path().into(), false)
+    })
+    .unwrap();
+    let app = register_app_commands(mock_builder(), Arc::new(service.clone()))
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let import = json!({"kind":"import","items":[{"kind":"text","content":"mode: rule"}]});
+    let result = write(&window, 801, "profiles", import.clone()).unwrap();
+    assert_eq!(result["reply"]["results"][0]["kind"], "imported");
+    assert_eq!(write(&window, 801, "profiles", import).unwrap(), result);
+    let list = read(&window, "profiles", json!({"kind":"list"})).unwrap();
+    assert_eq!(
+        list["reply"]["list"]["profiles"].as_array().unwrap().len(),
+        1
+    );
+    let profile = &result["reply"]["results"][0]["profile"];
+    let detail = read(
+        &window,
+        "profiles",
+        json!({"kind":"detail","id":profile["id"]}),
+    )
+    .unwrap();
+    assert_eq!(detail["reply"]["detail"]["summary"], *profile);
+    block_on(service.shutdown()).unwrap();
+}
+
+const CLASSIC: &[u8] = include_bytes!("../../../core/rust/tests/fixtures/age/classic.age.armor");
+const HYBRID: &[u8] = include_bytes!("../../../core/rust/tests/fixtures/age/hybrid.age.armor");
+const CLASSIC_IDENTITY: &str = include_str!("../../../core/rust/tests/fixtures/age/classic.key");
+const HYBRID_IDENTITY: &str = include_str!("../../../core/rust/tests/fixtures/age/hybrid.key");
+
+struct TestSecret {
+    reference: CredentialRef,
+    entry: keyring::Entry,
+}
+
+impl TestSecret {
+    fn new(value: &str) -> Self {
+        let reference = CredentialRef(Uuid::new_v4());
+        let entry = keyring::Entry::new("FlClashX.Profile", &reference.0.to_string()).unwrap();
+        entry.set_password(value).unwrap();
+        Self { reference, entry }
+    }
+}
+
+impl Drop for TestSecret {
+    fn drop(&mut self) {
+        let _ = self.entry.delete_credential();
+    }
+}
+
+struct TestDialogs {
+    path: PathBuf,
+    selections: std::sync::Mutex<std::collections::VecDeque<(usize, Option<ImportIdentity>)>>,
+}
+
+impl flclash_tauri::ProfileDialogs for TestDialogs {
+    fn select_profile_file(&self) -> Option<PathBuf> {
+        Some(self.path.clone())
+    }
+
+    fn select_identity(&self, index: usize) -> Result<ImportIdentity, SourceAccessError> {
+        let (slot, identity) = self
+            .selections
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("unexpected identity prompt");
+        assert_eq!(index, slot);
+        identity.ok_or(SourceAccessError::PermissionDenied)
+    }
+}
+
+// The mock runtime retains its managed state after its window closes.
+struct TestHostLifetime(std::sync::Weak<DesktopService>);
+
+#[async_trait::async_trait]
+impl AppCommandService for TestHostLifetime {
+    async fn snapshot(&self) -> Result<AppSnapshot, AppError> {
+        self.0.upgrade().unwrap().snapshot().await
+    }
+    async fn read(&self, request: ReadRequest) -> Result<ReadReply, AppError> {
+        self.0.upgrade().unwrap().read(request).await
+    }
+    async fn write(&self, request: WriteRequest) -> Result<WriteReply, AppError> {
+        self.0.upgrade().unwrap().write(request).await
+    }
+}
+
+fn profile_window(
+    home: &std::path::Path,
+    dialogs: Arc<TestDialogs>,
+) -> (
+    tauri::App<MockRuntime>,
+    WebviewWindow<MockRuntime>,
+    Arc<DesktopService>,
+) {
+    let service = Arc::new(
+        block_on(async {
+            DesktopService::open_with_dialogs(home.join("unused-core"), home.into(), false, dialogs)
+        })
+        .unwrap(),
+    );
+    let app = register_app_commands(
+        mock_builder(),
+        Arc::new(TestHostLifetime(Arc::downgrade(&service))),
+    )
+    .build(mock_context(noop_assets()))
+    .unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    (app, window, service)
+}
+
+#[test]
+fn profile_command_retries_encrypted_slots_and_refreshes_using_the_persisted_identity() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("local.age");
+    std::fs::write(&path, CLASSIC).unwrap();
+    let classic = TestSecret::new(CLASSIC_IDENTITY);
+    let dialogs = Arc::new(TestDialogs {
+        path,
+        selections: std::sync::Mutex::new(
+            [
+                (1, Some(ImportIdentity::Existing(classic.reference.clone()))),
+                (2, None),
+                (2, Some(ImportIdentity::Existing(classic.reference.clone()))),
+                (
+                    2,
+                    Some(ImportIdentity::New(zeroize::Zeroizing::new(
+                        HYBRID_IDENTITY.into(),
+                    ))),
+                ),
+            ]
+            .into(),
+        ),
+    });
+    let listener = block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let url = format!("http://{}/subscription", listener.local_addr().unwrap());
+    let unavailable = Arc::new(AtomicBool::new(false));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let server = spawn({
+        let unavailable = unavailable.clone();
+        let attempts = attempts.clone();
+        async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0; 2048];
+                stream.read(&mut request).await.unwrap();
+                attempts.fetch_add(1, Ordering::SeqCst);
+                let (status, body) = if unavailable.load(Ordering::SeqCst) {
+                    ("503 Unavailable", &[][..])
+                } else {
+                    ("200 OK", HYBRID)
+                };
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(header.as_bytes()).await.unwrap();
+                stream.write_all(body).await.unwrap();
+            }
+        }
+    });
+    let remote = json!({"kind":"url","url":url});
+    let (app, window, service) = profile_window(home.path(), dialogs.clone());
+    let selection = write(&window, 812, "native", json!({"kind":"selectFile"})).unwrap();
+    let grant = &selection["reply"]["grant"];
+    assert!(grant.is_string());
+    let import = json!({"kind":"import","items":[
+        {"kind":"draft","draft":{"format":"yaml","label":"Manual","content":"mode: rule","resources":[]}},
+        {"kind":"file","grant":grant},remote
+    ]});
+    for _ in 0..2 {
+        let failed = write(&window, 813, "profiles", import.clone()).unwrap();
+        assert_eq!(failed["reply"]["results"][1]["kind"], "imported");
+        let error = &failed["reply"]["results"][2]["error"];
+        assert_eq!(error["code"], "permission_denied");
+        assert_eq!(error["field"], "ageCredential");
+    }
+    let receipt = write(&window, 813, "profiles", import.clone()).unwrap();
+    for result in receipt["reply"]["results"].as_array().unwrap() {
+        assert_eq!(result["kind"], "imported", "{result}");
+    }
+    let profile = &receipt["reply"]["results"][2]["profile"];
+    let db = rusqlite::Connection::open(home.path().join("profiles.sqlite3")).unwrap();
+    let (stored, ciphertext): (String, Vec<u8>) = db.query_row(
+        "SELECT credential, original FROM current_profile_cache WHERE profile_id = ?1 AND content IS NULL",
+        [profile["id"].as_str().unwrap()], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    let reference: CredentialRef = serde_json::from_str(&stored).unwrap();
+    let _hybrid = TestSecret {
+        entry: keyring::Entry::new("FlClashX.Profile", &reference.0.to_string()).unwrap(),
+        reference,
+    };
+    assert_eq!(ciphertext, HYBRID);
+    drop(db);
+    let detail_query = json!({"kind":"detail","id":profile["id"]});
+    let detail = read(&window, "profiles", detail_query.clone()).unwrap();
+    assert_eq!(detail["reply"]["detail"]["draft"]["content"], "");
+    let refresh = json!({"kind":"refresh","ids":[profile["id"]]});
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+    let (_app, window, service) = profile_window(home.path(), dialogs.clone());
+    assert_eq!(write(&window, 813, "profiles", import).unwrap(), receipt);
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    let updated = write(&window, 814, "profiles", refresh.clone()).unwrap();
+    assert_eq!(updated["reply"]["issues"], json!([]));
+    assert_eq!(updated["reply"]["profiles"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        write(&window, 814, "profiles", refresh.clone()).unwrap(),
+        updated
+    );
+    unavailable.store(true, Ordering::SeqCst);
+    let unavailable_reply = write(&window, 815, "profiles", refresh.clone()).unwrap();
+    assert_eq!(
+        unavailable_reply["reply"]["issues"][0]["code"],
+        "network_unavailable"
+    );
+    let latest = read(&window, "profiles", detail_query).unwrap();
+    assert_eq!(
+        latest["reply"]["detail"]["summary"],
+        updated["reply"]["profiles"][0]
+    );
+    assert_eq!(attempts.load(Ordering::SeqCst), 5);
+    assert!(dialogs.selections.lock().unwrap().is_empty());
+    let database = std::fs::read(home.path().join("profiles.sqlite3")).unwrap();
+    for forbidden in [
+        CLASSIC_IDENTITY.trim(),
+        HYBRID_IDENTITY.trim(),
+        "mixed-port: 17890",
+    ] {
+        assert!(
+            !database
+                .windows(forbidden.len())
+                .any(|piece| piece == forbidden.as_bytes())
+        );
+    }
+    assert!(database.windows(HYBRID.len()).any(|piece| piece == HYBRID));
+    block_on(service.shutdown()).unwrap();
+    server.abort();
 }
 
 fn page(window: &WebviewWindow<MockRuntime>, cursor: Value, limit: u16) -> Result<Value, Value> {

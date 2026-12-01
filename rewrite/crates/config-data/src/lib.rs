@@ -19,7 +19,7 @@ pub use imports::{
 pub use profiles::{CachedProfile, ProfileMetadata, ProfileStore, RemoteSubscription, SourceKind};
 pub use refresh::{RefreshOutcome, RefreshStatus};
 pub use sources::{
-    Download, DownloadRequest, DownloadSettings, GrantedFile, MAX_PROFILE_BYTES, ProfileCodec,
-    ProfileCounts, ProfileIo, SourceAccessError, SubscriptionRoute,
+    Download, DownloadRequest, DownloadSettings, GrantedFile, ImportIdentity, MAX_PROFILE_BYTES,
+    ProfileCodec, ProfileCounts, ProfileIo, SourceAccessError, SubscriptionRoute,
 };
 pub use subscription_userinfo::{HEADER as SUBSCRIPTION_USERINFO_HEADER, SubscriptionUserinfo};

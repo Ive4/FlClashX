@@ -1,4 +1,4 @@
-use crate::credentials::{PROXY_PASSWORD_POINTER, local_proxy_content};
+use crate::credentials::{PROXY_PASSWORD_POINTER, PendingCredential, local_proxy_content};
 use crate::profiles::{Candidate, ProfileStore, RemoteSubscription, SourceKind};
 use crate::subscription_userinfo::SubscriptionUserinfo;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -32,6 +32,13 @@ const RESERVED_NAMES: &[&str] = &[
     "PASS-RULE",
     "GLOBAL",
 ];
+
+pub enum ImportIdentity {
+    Existing(CredentialRef),
+    New(Zeroizing<String>),
+}
+
+pub(crate) type IdentitySelector<'a> = &'a dyn Fn() -> Result<ImportIdentity, SourceAccessError>;
 
 pub trait ProfileIo: Send + Sync {
     fn download_settings(&self, url: &Url) -> Result<DownloadSettings, SourceAccessError>;
@@ -249,6 +256,15 @@ impl From<AppError> for FetchFailure {
 
 impl ProfileStore {
     pub(crate) fn fetch(&self, remote: &RemoteSubscription) -> Result<Candidate, FetchFailure> {
+        self.fetch_import(remote, None)
+            .map(|(candidate, _)| candidate)
+    }
+
+    pub(crate) fn fetch_import(
+        &self,
+        remote: &RemoteSubscription,
+        select: Option<IdentitySelector<'_>>,
+    ) -> Result<(Candidate, Option<PendingCredential<'_>>), FetchFailure> {
         let mut url = remote_url(&remote.url)?;
         let authorization = self
             .remote_userinfo(remote, &mut url)?
@@ -282,8 +298,13 @@ impl ProfileStore {
             });
         }
         let bytes = bounded_read(download.body, SourceAccessError::Unavailable, "download")?;
+        let bytes = decompress(bytes)?;
+        let (credential, pending) =
+            self.import_identity(&bytes, remote.age_credential.as_ref(), select)?;
+        let mut remote = remote.clone();
+        remote.age_credential = credential;
         let cache = self.validate_source(
-            decompress(bytes)?,
+            bytes,
             remote.age_credential.as_ref(),
             None,
             false,
@@ -294,13 +315,34 @@ impl ProfileStore {
             .as_deref()
             .and_then(disposition_name)
             .unwrap_or_else(|| remote.host_label());
-        Ok(Candidate {
-            label,
-            kind: SourceKind::Remote,
-            remote: Some(remote.clone()),
-            cache,
-            usage,
-        })
+        Ok((
+            Candidate {
+                label,
+                kind: SourceKind::Remote,
+                remote: Some(remote),
+                cache,
+                usage,
+            },
+            pending,
+        ))
+    }
+
+    pub(crate) fn import_identity(
+        &self,
+        bytes: &[u8],
+        existing: Option<&CredentialRef>,
+        select: Option<IdentitySelector<'_>>,
+    ) -> Result<(Option<CredentialRef>, Option<PendingCredential<'_>>), AppError> {
+        let Some(select) = select.filter(|_| existing.is_none() && is_age(bytes)) else {
+            return Ok((existing.cloned(), None));
+        };
+        match select().map_err(|error| error.app_error("ageCredential"))? {
+            ImportIdentity::Existing(reference) => Ok((Some(reference), None)),
+            ImportIdentity::New(secret) => {
+                let pending = PendingCredential::store(&*self.io, &secret, "ageCredential")?;
+                Ok((Some(pending.reference().clone()), Some(pending)))
+            }
+        }
     }
 
     pub(crate) fn validate_local_proxy(

@@ -8,15 +8,19 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flclash_config_data::{ImportOptions, ProfileCodec, ProfileStore, RefreshOutcome};
 use flclash_contracts::{
-    config::{ApplicationRoute, ApplicationRules, ConfigFormat, ConfigSource, ProfileInputs},
-    model::{AppError, ErrorCode, ProfileId, ProfileRevision, RequestId},
+    config::{
+        ApplicationRoute, ApplicationRules, ConfigFormat, ConfigSource, ImportItem, ProfileInputs,
+    },
+    model::{AppError, CredentialRef, ErrorCode, ProfileId, ProfileRevision, RequestId},
     ports::TakeoverRequirements,
     records::{FeedCompleteness, RecordFeed, RecordsPage},
     runtime::{AppEvent, AppSnapshot, Capabilities, RuntimeDetail, RuntimePhase},
     wire::{
-        NativeAction, NativeReply, ReadReply, ReadRequest, RecordAction, RecordQuery,
-        RecordReadReply, RuntimeAction, RuntimeWriteReply, WriteAction, WriteReply, WriteRequest,
+        NativeAction, NativeReply, ProfileAction, ProfileQuery, ProfileReadReply,
+        ProfileWriteReply, ReadReply, ReadRequest, RecordAction, RecordQuery, RecordReadReply,
+        RuntimeAction, RuntimeWriteReply, WriteAction, WriteReply, WriteRequest,
     },
 };
 use flclash_core_adapter::{
@@ -31,6 +35,7 @@ use tokio::sync::{Semaphore, broadcast, watch};
 
 use crate::{
     AppCommandService,
+    profile_io::{NativeProfileIo, ProfileDialogs, SystemProfileDialogs},
     sidecar::{LeaseRpc, Sidecar},
 };
 
@@ -47,6 +52,10 @@ struct Service {
     captures: Mutex<VecDeque<Capture>>,
     writes: Mutex<VecDeque<WriteEntry>>,
     probes: Semaphore,
+    profiles: Option<Arc<ProfileStore>>,
+    profile_io: Arc<NativeProfileIo>,
+    dialogs: Arc<dyn ProfileDialogs>,
+    profile_writes: Arc<tokio::sync::Mutex<()>>,
     _home_lock: File,
 }
 
@@ -65,6 +74,15 @@ struct WriteEntry {
 
 impl DesktopService {
     pub fn open(executable: PathBuf, home: PathBuf, safe_mode: bool) -> io::Result<Self> {
+        Self::open_with_dialogs(executable, home, safe_mode, Arc::new(SystemProfileDialogs))
+    }
+
+    pub fn open_with_dialogs(
+        executable: PathBuf,
+        home: PathBuf,
+        safe_mode: bool,
+        dialogs: Arc<dyn ProfileDialogs>,
+    ) -> io::Result<Self> {
         fs::create_dir_all(&home)?;
         let home = home.canonicalize()?;
         let home_lock = OpenOptions::new()
@@ -74,6 +92,20 @@ impl DesktopService {
             .open(home.join("host.lock"))?;
         home_lock.try_lock().map_err(io::Error::from)?;
         let primary = profile_inputs(&home, safe_mode)?;
+        let profile_io = Arc::new(NativeProfileIo::default());
+        let profiles = if safe_mode {
+            None
+        } else {
+            let codec = ProfileCodec::new(
+                flclash_profile_codec::parse,
+                flclash_profile_codec::decrypt_bytes,
+                flclash_profile_codec::links::decode_many,
+            );
+            Some(Arc::new(
+                ProfileStore::open(&home.join("profiles.sqlite3"), profile_io.clone(), codec)
+                    .map_err(|_| io::Error::other("Cannot open profile database"))?,
+            ))
+        };
         let runtime_home = home.join("core");
         fs::create_dir_all(&runtime_home)?;
         let core = Arc::new(Sidecar::new(executable, runtime_home));
@@ -109,8 +141,72 @@ impl DesktopService {
             captures: Mutex::default(),
             writes: Mutex::default(),
             probes: Semaphore::new(4),
+            profiles,
+            profile_io,
+            dialogs,
+            profile_writes: Arc::default(),
             _home_lock: home_lock,
         })))
+    }
+
+    fn profiles(&self) -> Result<Arc<ProfileStore>, AppError> {
+        self.0
+            .profiles
+            .clone()
+            .ok_or_else(|| AppError::new(ErrorCode::UnsupportedConfig))
+    }
+
+    pub async fn import_profiles_with_credentials(
+        &self,
+        request: RequestId,
+        items: Vec<ImportItem>,
+        credentials: Vec<Option<CredentialRef>>,
+    ) -> Result<ProfileWriteReply, AppError> {
+        let store = self.profiles()?;
+        let permit = self.0.profile_writes.clone().lock_owned().await;
+        blocking(move || {
+            let _permit = permit;
+            let options = credentials
+                .into_iter()
+                .map(|age_credential| ImportOptions {
+                    age_credential,
+                    label: None,
+                })
+                .collect();
+            Ok(ProfileWriteReply::Import {
+                results: store
+                    .import_with_options(request, items, options)?
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
+            })
+        })
+        .await
+    }
+
+    async fn profile_write(&self, id: RequestId, action: ProfileAction) -> WriteResult {
+        let store = self.profiles()?;
+        let dialogs = self.0.dialogs.clone();
+        let permit = self.0.profile_writes.clone().lock_owned().await;
+        blocking(move || {
+            let _permit = permit;
+            let reply = match action {
+                ProfileAction::Import { items } => {
+                    let outcomes = store.import_selecting_identity(id, items, &|index| {
+                        dialogs.select_identity(index)
+                    })?;
+                    ProfileWriteReply::Import {
+                        results: outcomes.into_iter().map(Into::into).collect(),
+                    }
+                }
+                ProfileAction::Refresh { ids } => {
+                    RefreshOutcome::wire_reply(store.refresh_request(id, ids)?)
+                }
+                _ => return Err(AppError::new(ErrorCode::UnsupportedConfig)),
+            };
+            Ok(WriteReply::Profiles { reply })
+        })
+        .await
     }
 
     pub fn background(&self) -> BackgroundHost {
@@ -134,6 +230,14 @@ impl DesktopService {
             .map_err(|_| error),
         }
     }
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| AppError::new(ErrorCode::StaleSession))?
 }
 
 fn profile_inputs(home: &Path, safe_mode: bool) -> io::Result<ProfileInputs> {
@@ -181,6 +285,22 @@ impl AppCommandService for DesktopService {
 
     async fn read(&self, request: ReadRequest) -> Result<ReadReply, AppError> {
         match request {
+            ReadRequest::Profiles { query } => {
+                let store = self.profiles()?;
+                blocking(move || {
+                    let reply = match query {
+                        ProfileQuery::List {} => ProfileReadReply::List {
+                            list: store.profile_list()?,
+                        },
+                        ProfileQuery::Detail { id } => ProfileReadReply::Detail {
+                            detail: store.detail(&id)?,
+                        },
+                        _ => return Err(AppError::new(ErrorCode::UnsupportedConfig)),
+                    };
+                    Ok(ReadReply::Profiles { reply })
+                })
+                .await
+            }
             ReadRequest::Runtime { .. } => self.0.runtime().await,
             ReadRequest::Records { query } => self.0.records(query).await,
             _ => Err(AppError::new(ErrorCode::UnsupportedConfig)),
@@ -188,6 +308,9 @@ impl AppCommandService for DesktopService {
     }
 
     async fn write(&self, request: WriteRequest) -> WriteResult {
+        if let WriteAction::Profiles { action } = request.action {
+            return self.profile_write(request.request_id, action).await;
+        }
         let action = &request.action;
         if !matches!(
             action,
@@ -196,7 +319,7 @@ impl AppCommandService for DesktopService {
                     | RuntimeAction::SelectNode { .. }
                     | RuntimeAction::TestDelay { .. }
             } | WriteAction::Native {
-                action: NativeAction::Exit {}
+                action: NativeAction::Exit {} | NativeAction::SelectFile {}
             } | WriteAction::Records {
                 action: RecordAction::Close { .. }
                     | RecordAction::CloseAll {}
@@ -263,6 +386,29 @@ impl AppCommandService for DesktopService {
                                 }
                             }
                         }),
+                        None if matches!(
+                            request.action,
+                            WriteAction::Native {
+                                action: NativeAction::SelectFile {}
+                            }
+                        ) =>
+                        {
+                            blocking(move || {
+                                if service.profiles.is_none() {
+                                    return Err(AppError::new(ErrorCode::UnsupportedConfig));
+                                }
+                                let grant = service
+                                    .dialogs
+                                    .select_profile_file()
+                                    .map(|path| service.profile_io.grant(path))
+                                    .transpose()
+                                    .map_err(|_| AppError::new(ErrorCode::PermissionDenied))?;
+                                Ok(WriteReply::Native {
+                                    reply: NativeReply::File { grant },
+                                })
+                            })
+                            .await
+                        }
                         None => match live {
                             Ok(live) => service.write_core(&live, request.action).await,
                             Err(error) => Err(error),

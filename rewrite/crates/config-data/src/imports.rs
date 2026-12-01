@@ -6,8 +6,8 @@ use crate::{
     },
     requests::RequestBatch,
     sources::{
-        SourceAccessError, bounded_read, check_size, clean_label, file_label, invalid, remote_url,
-        serialize_document,
+        IdentitySelector, ImportIdentity, SourceAccessError, bounded_read, check_size, clean_label,
+        file_label, invalid, remote_url, serialize_document,
     },
 };
 use flclash_contracts::{
@@ -103,7 +103,7 @@ enum ImportSource<'a> {
     Item(&'a ImportItem),
 }
 
-type PreparedImport<'a> = (Candidate, Option<PendingCredential<'a>>);
+type PreparedImport<'a> = (Candidate, Vec<PendingCredential<'a>>);
 
 impl ProfileStore {
     pub fn import(
@@ -121,13 +121,40 @@ impl ProfileStore {
         items: Vec<ImportItem>,
         options: Vec<ImportOptions>,
     ) -> Result<Vec<ImportOutcome>, AppError> {
+        self.import_batch(id, items, options, None)
+    }
+
+    pub fn import_selecting_identity(
+        &self,
+        id: RequestId,
+        items: Vec<ImportItem>,
+        select: &dyn Fn(usize) -> Result<ImportIdentity, SourceAccessError>,
+    ) -> Result<Vec<ImportOutcome>, AppError> {
+        let options = vec![ImportOptions::default(); items.len().min(MAX_BATCH_ITEMS)];
+        self.import_batch(id, items, options, Some(select))
+    }
+
+    fn import_batch(
+        &self,
+        id: RequestId,
+        items: Vec<ImportItem>,
+        options: Vec<ImportOptions>,
+        select: Option<&dyn Fn(usize) -> Result<ImportIdentity, SourceAccessError>>,
+    ) -> Result<Vec<ImportOutcome>, AppError> {
         if items.is_empty() || items.len() > MAX_BATCH_ITEMS || items.len() != options.len() {
             return Err(invalid("items"));
         }
         let request = RequestBatch::bind(self, id, &("import/v1", &items, &options))?;
         let mut outcomes = Vec::with_capacity(items.len());
         for (index, (item, options)) in items.iter().zip(&options).enumerate() {
-            let outcome = self.import_one(&request, index, item, options)?;
+            let for_slot = select.map(|select| move || select(index));
+            let outcome = self.import_one(
+                &request,
+                index,
+                item,
+                options,
+                for_slot.as_ref().map(|select| select as IdentitySelector),
+            )?;
             outcomes.push(outcome);
         }
         Ok(outcomes)
@@ -152,6 +179,7 @@ impl ProfileStore {
         index: usize,
         item: &ImportItem,
         options: &ImportOptions,
+        select: Option<IdentitySelector<'_>>,
     ) -> Result<ImportOutcome, AppError> {
         if let Some(outcome) = self.read(|conn| request.result(conn, index))? {
             return Ok(outcome);
@@ -163,7 +191,7 @@ impl ProfileStore {
         {
             return Ok(outcome);
         }
-        let candidate = source.and_then(|source| self.prepare_import(source, options));
+        let candidate = source.and_then(|source| self.prepare_import(source, options, select));
         self.commit_import(request, index, candidate)
     }
 
@@ -175,11 +203,13 @@ impl ProfileStore {
     ) -> Result<ImportOutcome, AppError> {
         let (candidate, pending) = match candidate {
             Ok((candidate, pending)) => (Ok(candidate), pending),
-            Err(error) => (Err(error), None),
+            Err(error) => (Err(error), Vec::new()),
         };
         let (outcome, inserted) = self.write(|tx| finish_import(tx, request, index, candidate))?;
-        if inserted && let Some(pending) = pending {
-            pending.retain();
+        if inserted {
+            for entry in pending {
+                entry.retain();
+            }
         }
         Ok(outcome)
     }
@@ -188,20 +218,32 @@ impl ProfileStore {
         &self,
         source: ImportSource<'_>,
         options: &ImportOptions,
+        select: Option<IdentitySelector<'_>>,
     ) -> Result<PreparedImport<'_>, AppError> {
         let explicit_label = options
             .label
             .as_deref()
             .map(|label| clean_label(label).ok_or_else(|| invalid("label")))
             .transpose()?;
+        let mut credentials = Vec::new();
+        let mut validate = |bytes: Vec<u8>, format, empty, resources| {
+            let (reference, pending) =
+                self.import_identity(&bytes, options.age_credential.as_ref(), select)?;
+            credentials.extend(pending);
+            self.validate_source(bytes, reference.as_ref(), format, empty, resources)
+        };
         let (label, kind, cache) = match source {
             ImportSource::Remote(remote) => {
                 let (remote, pending) = self.protect_remote(remote)?;
-                let mut candidate = self.fetch(&remote).map_err(|failure| failure.error)?;
+                let (mut candidate, identity) = self
+                    .fetch_import(&remote, select)
+                    .map_err(|failure| failure.error)?;
+                credentials.extend(pending);
+                credentials.extend(identity);
                 if let Some(label) = explicit_label {
                     candidate.label = label;
                 }
-                return Ok((candidate, pending));
+                return Ok((candidate, credentials));
             }
             ImportSource::Share(text) => {
                 check_size(text.len())?;
@@ -228,32 +270,19 @@ impl ProfileStore {
                 let label =
                     file_label(&file.display_name).unwrap_or_else(|| "Local profile".into());
                 let bytes = bounded_read(file.body, SourceAccessError::Invalid, "fileGrant")?;
-                let cache = self.validate_source(
-                    bytes,
-                    options.age_credential.as_ref(),
-                    None,
-                    false,
-                    vec![],
-                )?;
+                let cache = validate(bytes, None, false, vec![])?;
                 (label, SourceKind::Local, cache)
             }
             ImportSource::Item(ImportItem::Text { content }) => {
                 check_size(content.len())?;
-                let cache = self.validate_source(
-                    content.as_bytes().to_vec(),
-                    options.age_credential.as_ref(),
-                    None,
-                    false,
-                    vec![],
-                )?;
+                let cache = validate(content.as_bytes().to_vec(), None, false, vec![])?;
                 ("Clipboard".into(), SourceKind::Local, cache)
             }
             ImportSource::Item(ImportItem::Draft { draft }) => {
                 check_size(draft.content.len())?;
                 let label = clean_label(&draft.label).unwrap_or_else(|| "Custom profile".into());
-                let cache = self.validate_source(
+                let cache = validate(
                     draft.content.as_bytes().to_vec(),
-                    options.age_credential.as_ref(),
                     Some(draft.format),
                     true,
                     draft.resources.clone(),
@@ -270,7 +299,7 @@ impl ProfileStore {
                 cache,
                 usage: None,
             },
-            None,
+            credentials,
         ))
     }
 
@@ -329,7 +358,7 @@ impl ProfileStore {
                 cache,
                 usage: None,
             },
-            pending,
+            pending.into_iter().collect(),
         ))
     }
 }

@@ -1,0 +1,373 @@
+use std::{
+    collections::VecDeque,
+    fs::File,
+    io::{self, Read},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use flclash_config_data::{
+    Download, DownloadRequest, DownloadSettings, GrantedFile, ImportIdentity, ProfileIo,
+    SUBSCRIPTION_USERINFO_HEADER, SourceAccessError, SubscriptionRoute,
+};
+use flclash_contracts::model::{CredentialRef, FileGrant};
+use reqwest::header::{AUTHORIZATION, CONTENT_DISPOSITION, LOCATION};
+use url::Url;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+pub trait ProfileDialogs: Send + Sync {
+    fn select_profile_file(&self) -> Option<PathBuf>;
+    fn select_identity(&self, index: usize) -> Result<ImportIdentity, SourceAccessError>;
+}
+
+pub struct SystemProfileDialogs;
+
+impl ProfileDialogs for SystemProfileDialogs {
+    fn select_profile_file(&self) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("Select profile")
+            .pick_file()
+    }
+
+    fn select_identity(&self, index: usize) -> Result<ImportIdentity, SourceAccessError> {
+        let path = rfd::FileDialog::new()
+            .set_title(format!("Select age identity for import item {}", index + 1))
+            .pick_file()
+            .ok_or(SourceAccessError::PermissionDenied)?;
+        let file = File::open(path).map_err(|_| SourceAccessError::PermissionDenied)?;
+        if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+            return Err(SourceAccessError::Invalid);
+        }
+        let mut secret = Zeroizing::new(String::new());
+        file.take(64 * 1024 + 1)
+            .read_to_string(&mut secret)
+            .map_err(|_| SourceAccessError::Invalid)?;
+        if secret.len() > 64 * 1024 {
+            return Err(SourceAccessError::Invalid);
+        }
+        Ok(ImportIdentity::New(secret))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct NativeProfileIo {
+    grants: Mutex<VecDeque<Grant>>,
+}
+
+struct Grant {
+    token: FileGrant,
+    file: Arc<File>,
+    name: String,
+    issued: Instant,
+}
+
+impl NativeProfileIo {
+    pub fn grant(&self, path: PathBuf) -> Result<FileGrant, SourceAccessError> {
+        let file = File::open(&path).map_err(|_| SourceAccessError::PermissionDenied)?;
+        if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+            return Err(SourceAccessError::Invalid);
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Profile");
+        let token = FileGrant(Uuid::new_v4());
+        let mut grants = self.grants.lock().unwrap();
+        if grants.len() >= 64 {
+            grants.pop_front();
+        }
+        grants.push_back(Grant {
+            token: token.clone(),
+            file: Arc::new(file),
+            name: name.into(),
+            issued: Instant::now(),
+        });
+        Ok(token)
+    }
+}
+
+struct FileReader {
+    file: Arc<File>,
+    offset: u64,
+}
+
+impl Read for FileReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(windows)]
+        let count = std::os::windows::fs::FileExt::seek_read(&*self.file, buf, self.offset)?;
+        #[cfg(unix)]
+        let count = std::os::unix::fs::FileExt::read_at(&*self.file, buf, self.offset)?;
+        self.offset += count as u64;
+        Ok(count)
+    }
+}
+
+fn entry(reference: &CredentialRef) -> Result<keyring::Entry, SourceAccessError> {
+    keyring::Entry::new("FlClashX.Profile", &reference.0.to_string())
+        .map_err(|_| SourceAccessError::PermissionDenied)
+}
+
+impl ProfileIo for NativeProfileIo {
+    fn download_settings(&self, _: &Url) -> Result<DownloadSettings, SourceAccessError> {
+        Ok(DownloadSettings::direct("FlClashX".into()))
+    }
+
+    fn download(&self, request: DownloadRequest<'_>) -> Result<Download, SourceAccessError> {
+        if request.settings.route != SubscriptionRoute::Direct
+            || !request.settings.check_certificate
+            || !request.url.username().is_empty()
+            || request.url.password().is_some()
+        {
+            return Err(SourceAccessError::Invalid);
+        }
+        tauri::async_runtime::block_on(async {
+            tokio::time::timeout(request.timeout, download_direct(request))
+                .await
+                .map_err(|_| SourceAccessError::Unavailable)?
+        })
+    }
+
+    fn open_grant(&self, token: &FileGrant) -> Result<GrantedFile, SourceAccessError> {
+        let mut grants = self.grants.lock().unwrap();
+        grants.retain(|grant| grant.issued.elapsed() < Duration::from_secs(600));
+        let grant = grants
+            .iter()
+            .find(|grant| &grant.token == token)
+            .ok_or(SourceAccessError::Expired)?;
+        Ok(GrantedFile {
+            display_name: grant.name.clone(),
+            body: Box::new(FileReader {
+                file: grant.file.clone(),
+                offset: 0,
+            }),
+        })
+    }
+
+    fn age_identity(
+        &self,
+        reference: &CredentialRef,
+    ) -> Result<Zeroizing<String>, SourceAccessError> {
+        self.resolve_credential(reference)
+    }
+
+    fn store_credential(&self, value: &str) -> Result<CredentialRef, SourceAccessError> {
+        let reference = CredentialRef(Uuid::new_v4());
+        entry(&reference)?
+            .set_password(value)
+            .map_err(|_| SourceAccessError::PermissionDenied)?;
+        Ok(reference)
+    }
+
+    fn resolve_credential(
+        &self,
+        reference: &CredentialRef,
+    ) -> Result<Zeroizing<String>, SourceAccessError> {
+        entry(reference)?
+            .get_password()
+            .map(Zeroizing::new)
+            .map_err(|_| SourceAccessError::PermissionDenied)
+    }
+
+    fn discard_credential(&self, reference: &CredentialRef) {
+        if let Ok(entry) = entry(reference) {
+            let _ = entry.delete_credential();
+        }
+    }
+}
+
+async fn download_direct(request: DownloadRequest<'_>) -> Result<Download, SourceAccessError> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(&request.settings.user_agent)
+        .build()
+        .map_err(|_| SourceAccessError::Unavailable)?;
+    let mut url = request.url.clone();
+    let mut authorization = request.authorization;
+    for _ in 0..=10 {
+        let mut get = client.get(url.clone());
+        if let Some(value) = authorization {
+            get = get.header(AUTHORIZATION, value);
+        }
+        let mut response = get
+            .send()
+            .await
+            .map_err(|_| SourceAccessError::Unavailable)?;
+        if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            let location = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or(SourceAccessError::Invalid)?;
+            let next = url.join(location).map_err(|_| SourceAccessError::Invalid)?;
+            if !matches!(next.scheme(), "http" | "https")
+                || !next.username().is_empty()
+                || next.password().is_some()
+                || (url.scheme() == "https" && next.scheme() != "https")
+            {
+                return Err(SourceAccessError::Invalid);
+            }
+            if url.origin() != next.origin() {
+                authorization = None;
+            }
+            url = next;
+            continue;
+        }
+        if !response.status().is_success() {
+            return Err(SourceAccessError::Unavailable);
+        }
+        if response
+            .content_length()
+            .is_some_and(|len| len > request.max_bytes as u64)
+        {
+            return Err(SourceAccessError::Invalid);
+        }
+        let header = |name| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let disposition = header(CONTENT_DISPOSITION.as_str());
+        let subscription_userinfo = header(SUBSCRIPTION_USERINFO_HEADER);
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| SourceAccessError::Unavailable)?
+        {
+            if chunk.len() > request.max_bytes - bytes.len() {
+                return Err(SourceAccessError::Invalid);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        return Ok(Download {
+            body: Box::new(io::Cursor::new(bytes)),
+            disposition,
+            subscription_userinfo,
+        });
+    }
+    Err(SourceAccessError::Invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    fn server(
+        serve: impl FnOnce(std::net::TcpStream, Vec<String>) + Send + 'static,
+    ) -> (Url, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let worker = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let headers = BufReader::new(&stream)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|line| !line.is_empty())
+                .collect();
+            serve(stream, headers);
+        });
+        (
+            Url::parse(&format!("http://{address}/source")).unwrap(),
+            worker,
+        )
+    }
+
+    fn fetch(
+        url: &Url,
+        settings: &DownloadSettings,
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<Download, SourceAccessError> {
+        NativeProfileIo::default().download(DownloadRequest {
+            url,
+            authorization: Some("Basic dGVzdA=="),
+            settings,
+            timeout,
+            max_bytes,
+        })
+    }
+
+    #[test]
+    fn cross_origin_redirect_removes_authorization_and_preserves_response_metadata() {
+        let (destination, second) = server(|mut stream, headers| {
+            assert!(
+                !headers
+                    .iter()
+                    .any(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+            );
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Disposition: attachment; filename=test\r\nSubscription-Userinfo: total=12\r\n\r\nyml").unwrap();
+        });
+        let (origin, first) = server(move |mut stream, headers| {
+            assert!(
+                headers
+                    .iter()
+                    .any(|line| line.eq_ignore_ascii_case("Authorization: Basic dGVzdA=="))
+            );
+            assert!(
+                headers
+                    .iter()
+                    .any(|line| line.eq_ignore_ascii_case("User-Agent: subscription-test"))
+            );
+            write!(
+                stream,
+                "HTTP/1.1 302 Found\r\nLocation: {destination}\r\nContent-Length: 0\r\n\r\n"
+            )
+            .unwrap();
+        });
+        let settings = DownloadSettings::direct("subscription-test".into());
+        let mut response = fetch(&origin, &settings, 3, Duration::from_secs(4)).unwrap();
+        assert_eq!(response.subscription_userinfo.as_deref(), Some("total=12"));
+        assert_eq!(
+            response.disposition.as_deref(),
+            Some("attachment; filename=test")
+        );
+        let mut body = Vec::new();
+        response.body.read_to_end(&mut body).unwrap();
+        assert_eq!(body, b"yml");
+        first.join().unwrap();
+        second.join().unwrap();
+    }
+
+    #[test]
+    fn body_limit_applies_without_content_length_and_deadline_includes_body_eof() {
+        let settings = DownloadSettings::direct("subscription-test".into());
+        let (url, worker) = server(|mut stream, _| {
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nyaml\r\n0\r\n\r\n"
+            )
+            .unwrap();
+        });
+        assert!(matches!(
+            fetch(&url, &settings, 3, Duration::from_secs(4)),
+            Err(SourceAccessError::Invalid)
+        ));
+        worker.join().unwrap();
+        let (url, worker) = server(|mut stream, _| {
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na").unwrap();
+            thread::sleep(Duration::from_millis(350));
+            let _ = stream.write_all(b"b");
+        });
+        assert!(matches!(
+            fetch(&url, &settings, 2, Duration::from_millis(200)),
+            Err(SourceAccessError::Unavailable)
+        ));
+        worker.join().unwrap();
+        let mut disabled = settings;
+        disabled.check_certificate = false;
+        assert!(matches!(
+            fetch(&url, &disabled, 2, Duration::from_secs(4)),
+            Err(SourceAccessError::Invalid)
+        ));
+    }
+}
