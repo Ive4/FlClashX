@@ -8,6 +8,10 @@ export default defineConfig(({ command, mode }) => ({
   plugins: [
     react(),
     tailwind(),
+    ...(command === 'serve' && mode === 'harmony-preview' ? [{
+      name: 'flclash-harmony-preview',
+      transformIndexHtml: (html: string) => html.replace('/src/main.tsx', '/src/harmony-preview.tsx'),
+    }] : []),
     ...(command === 'serve' && mode === 'e2e' ? [{
       name: 'flclash-e2e-entry',
       transformIndexHtml(html: string, context: { originalUrl?: string }) {

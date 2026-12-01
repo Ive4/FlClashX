@@ -1,0 +1,11 @@
+{
+  "identifier": "desktop-window-controls",
+  "description": "Allows the main desktop WebView to use the native window controls.",
+  "windows": ["main"],
+  "platforms": ["windows", "macOS"],
+  "permissions": [
+    "core:window:allow-set-decorations",
+    "core:window:allow-start-dragging",
+    "core:window:allow-close"
+  ]
+}

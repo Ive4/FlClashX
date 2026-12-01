@@ -203,6 +203,7 @@ button:not(:disabled) {
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior-y: contain;
+  scrollbar-width: none;
   scroll-padding-block: 5.5rem calc(var(--ios-bottom-space, 0px) + var(--ios-section-gap));
 }
 
@@ -272,6 +273,28 @@ button:not(:disabled) {
   min-width: 0;
   max-width: 100%;
   flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.app-frame[data-desktop-chrome] .page-header {
+  user-select: none;
+}
+
+.page-header-actions .dashboard-action[data-variant="icon"],
+.page-header-actions .desktop-close-window[data-variant="icon"] {
+  background: transparent;
+  color: var(--ios-muted);
+}
+
+.page-header-actions .dashboard-action:hover,
+.page-header-actions .dashboard-action:focus-visible {
+  color: var(--ios-accent-label);
+}
+
+.page-header-actions .desktop-close-window:hover,
+.page-header-actions .desktop-close-window:focus-visible {
+  color: var(--ios-red-label);
 }
 
 .ios-stack {

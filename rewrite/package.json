@@ -15,9 +15,11 @@
     "check:contract": "npm run generate:contract -- --check && npm run typecheck:contract && npm run test:contract",
     "tauri": "tauri",
     "dev": "vite --config ui/vite.config.ts",
+    "dev:harmony": "vite --config ui/vite.config.ts --mode harmony-preview",
     "build": "tsc --project ui/tsconfig.json && vite build --config ui/vite.config.ts",
     "build:desktop": "tauri build --no-bundle --config src-tauri/tauri.core.conf.json -- --locked",
-    "test:e2e": "playwright test --config ui/playwright.config.ts"
+    "test:e2e": "playwright test --config ui/playwright.config.ts",
+    "test:harmony": "playwright test --config ui/playwright.harmony.config.ts"
   },
   "dependencies": {
     "@radix-ui/react-slot": "1.2.4",

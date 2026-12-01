@@ -12,6 +12,7 @@ const executablePath = process.env.FLCLASH_CHROME_PATH
 
 export default defineConfig({
   testDir: './e2e',
+  testIgnore: '**/harmony-ui.spec.ts',
   outputDir: './test-results',
   expect: { timeout: 3_000 },
   reporter: 'list',

@@ -12,7 +12,7 @@
   "app": {
     "windows": [{ "label": "main", "title": "FlClashX", "width": 850, "height": 740, "create": false }],
     "security": {
-      "capabilities": ["main"]
+      "capabilities": ["main", "desktop-window-controls"]
     }
   },
   "bundle": {

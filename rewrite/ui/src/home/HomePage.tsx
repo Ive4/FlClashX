@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Globe, Plus, Shield, ShieldCheck } from 'lucide-react';
+import { Activity, ChevronDown, ChevronRight, Globe, Pencil, Plus, Shield, ShieldCheck } from 'lucide-react';
 import { memo, useState } from 'react';
 import { Link } from 'react-router';
 
@@ -14,6 +14,7 @@ import { PageTitle } from '../shell/AppShell';
 import type { RuntimeFeed } from '../shell/runtime-feed';
 import { useAppRead } from '../shell/use-app-read';
 import { connectionState } from './connection-state';
+import { DashboardLayout, readDashboardLayout, saveDashboardLayout, type DashboardCard } from './DashboardLayout';
 import { TrafficCard } from './TrafficCard';
 import type { ConnectionActions } from './use-connection';
 
@@ -172,6 +173,8 @@ export function HomePage({
   reconnect: ApplyReceipt | undefined; onTunReconnect: (receipt: ApplyReceipt | undefined) => void;
 }) {
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [layoutOpen, setLayoutOpen] = useState(false);
+  const [layout, setLayout] = useState(readDashboardLayout);
   const [profileReads, setProfileReads] = useState(0);
   const { snapshot, samples } = feed;
   const config = snapshot?.state.config;
@@ -201,22 +204,25 @@ export function HomePage({
     ? config.savedRevision !== appliedRevision
     : !!list?.enabledIds.length);
 
+  function updateLayout(cards: DashboardCard[]) {
+    saveDashboardLayout(cards);
+    setLayout(cards);
+    setLayoutOpen(false);
+  }
+
   return (
     <>
-      <PageTitle actions={snapshot && (
-        <Button
-          variant="outline"
-          className="subscription-capsule"
-          aria-label={primary ? `当前订阅，${profileLabel}` : profileLabel}
-          aria-haspopup="dialog"
-          aria-expanded={pickerOpen}
-          onClick={() => setPickerOpen(true)}
-        >
-          <StatusDot tone={config?.primaryProfile && enabled && core?.status === 'ready' ? 'success' : 'neutral'} />
-          <span className="min-w-0 truncate" title={profileLabel}>{profileLabel}</span>
-          <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
+      <PageTitle actions={<>
+        <Button variant="icon" className="dashboard-action" aria-label="编辑仪表盘" title="编辑仪表盘"
+          aria-haspopup="dialog" aria-expanded={layoutOpen} onClick={() => setLayoutOpen(true)}>
+          <Pencil className="size-5" aria-hidden="true" />
         </Button>
-      )}>FlClash</PageTitle>
+        <Button asChild variant="icon" className="dashboard-action">
+          <Link to="/records?feed=logs" aria-label="查看连接诊断" title="查看连接诊断">
+            <Activity className="size-5" aria-hidden="true" />
+          </Link>
+        </Button>
+      </>}>FlClash</PageTitle>
       <div className="ios-stack">
         {feed.kind === 'loading' && <Card className="px-4 py-3"><p role="status">正在读取运行状态</p></Card>}
         {feed.kind === 'offline' && (
@@ -229,6 +235,13 @@ export function HomePage({
         {snapshot && (
           <>
             <ConnectionCard snapshot={snapshot} connection={connection} enabled={enabled} />
+            <Button variant="outline" className="subscription-capsule justify-self-start"
+              aria-label={primary ? `当前订阅，${profileLabel}` : profileLabel}
+              aria-haspopup="dialog" aria-expanded={pickerOpen} onClick={() => setPickerOpen(true)}>
+              <StatusDot tone={config?.primaryProfile && enabled && core?.status === 'ready' ? 'success' : 'neutral'} />
+              <span className="min-w-0 truncate" title={profileLabel}>{profileLabel}</span>
+              <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
+            </Button>
             {(!!applyIssues || hasPendingDraft) && (
               <Card className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
                 <div className="py-1">
@@ -242,38 +255,41 @@ export function HomePage({
                 {!!applyIssues && <Button asChild variant="plain"><Link to="/home/connection">查看错误</Link></Button>}
               </Card>
             )}
-            <IosGroupedSection title="快捷控制">
-              <ModeTile client={client} mode={snapshot.state.core.mode} enabled={enabled && core?.status === 'ready'} />
-              <TunTile
-                key={snapshot.cursor.sessionId}
-                client={client}
-                session={snapshot.cursor.sessionId}
-                enabled={enabled}
-                supported={snapshot.capabilities.tun}
-                status={snapshot.state.takeover.tun}
-                reconnect={reconnect}
-                onReconnect={onTunReconnect}
-              />
-              <ExitRow
-                source={node?.group.sourceId}
-                group={node?.group.name}
-                name={node?.name}
-                fallback={core?.status === 'ready' ? unscopedExit[core.mode] : '暂无运行节点'}
-                delay={delay}
-              />
-            </IosGroupedSection>
-            <TrafficCard
-              key={`${session}:${config?.runningRevision}`}
-              traffic={snapshot.state.core.status === 'ready' ? snapshot.state.core.traffic : null}
-              samples={samples}
-            />
-            <RecentRecords result={recent} />
+            {layout.map((card) => {
+              if (card === 'traffic') return <TrafficCard
+                key={`traffic:${session}:${config?.runningRevision}`}
+                traffic={snapshot.state.core.status === 'ready' ? snapshot.state.core.traffic : null}
+                samples={samples}
+              />;
+              if (card === 'recent') return <RecentRecords key={card} result={recent} />;
+              return <IosGroupedSection key={card} title="快捷控制">
+                <ModeTile client={client} mode={snapshot.state.core.mode} enabled={enabled && core?.status === 'ready'} />
+                <TunTile
+                  key={snapshot.cursor.sessionId}
+                  client={client}
+                  session={snapshot.cursor.sessionId}
+                  enabled={enabled}
+                  supported={snapshot.capabilities.tun}
+                  status={snapshot.state.takeover.tun}
+                  reconnect={reconnect}
+                  onReconnect={onTunReconnect}
+                />
+                <ExitRow
+                  source={node?.group.sourceId}
+                  group={node?.group.name}
+                  name={node?.name}
+                  fallback={core?.status === 'ready' ? unscopedExit[core.mode] : '暂无运行节点'}
+                  delay={delay}
+                />
+              </IosGroupedSection>;
+            })}
           </>
         )}
       </div>
       {pickerOpen && <ProfilePicker key={session} client={client} list={list} config={config} enabled={enabled}
         onClose={() => setPickerOpen(false)} onSaved={() => setProfileReads((value) => value + 1)}
       />}
+      {layoutOpen && <DashboardLayout cards={layout} onSave={updateLayout} onClose={() => setLayoutOpen(false)} />}
     </>
   );
 }
