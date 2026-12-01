@@ -12,7 +12,7 @@ import { StatusDot } from '../components/ui/ios-grouped';
 import { IosSheet } from '../components/ui/ios-sheet';
 import { useContextPress } from '../components/ui/use-context-press';
 import { PageTitle } from '../shell/AppShell';
-import { errorMessage } from '../shell/errors';
+import { errorMessage, profileSourceError } from '../shell/errors';
 import { useAppRead } from '../shell/use-app-read';
 import { ProfilePicker, profileListRequest } from './ProfilePicker';
 
@@ -147,7 +147,7 @@ export const ProfilesPage = memo(function ProfilesPage({
       if (result.kind === 'profiles' && result.reply.kind === 'refresh') {
         const [issue] = result.reply.issues;
         const updated = result.reply.profiles.some((item) => item.id === id && item.draftRevision !== draftRevision);
-        const notice = issue ? { message: errorMessage(issue), error: true }
+        const notice = issue ? { message: profileSourceError(issue), error: true }
           : { message: updated ? '已更新' : '更新请求已处理' };
         setFeedback((current) => new Map([...current, [id, notice]]));
         refreshList();

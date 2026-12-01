@@ -369,3 +369,19 @@ test('keeps shared drawers within asymmetric landscape insets and above the keyb
     return !!box && box.x >= 46 && box.x + box.width <= 552 && box.y + box.height <= 291;
   }).toBe(true);
 });
+
+test('shows each age identity failure and retries the original import request', async ({ page }) => {
+  await page.goto('/profiles/import?fixture=ageImport');
+  await page.getByRole('textbox').fill('https://one.invalid/\nhttps://two.invalid/\nhttps://three.invalid/');
+  await page.getByRole('button', { name: '导入', exact: true }).click();
+  await expect(page.getByText('第 1 项：配置已可用')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(2);
+  await expect(page.getByRole('alert').nth(0)).toContainText('第 2 项');
+  await expect(page.getByRole('alert').nth(1)).toContainText('第 3 项');
+  await expect(page.getByRole('alert').nth(1)).toContainText('age 身份文件');
+  const request = await page.locator('html').getAttribute('data-import-request');
+  await page.getByRole('button', { name: '重试失败项' }).click();
+  await expect(page.getByText('第 3 项：配置已可用')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-import-request', request!);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});

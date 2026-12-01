@@ -90,7 +90,8 @@ export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boo
       switch (action.kind) {
         case 'import': return result.kind === 'import' && result.results.length === action.items.length;
         case 'refresh': return result.kind === 'refresh'
-          && result.profiles.every(({ id }) => action.ids.includes(id));
+          && (!action.ids.length || (result.profiles.every(({ id }) => action.ids.includes(id))
+            && result.issues.every(({ profile_id }) => profile_id === null || action.ids.includes(profile_id))));
         case 'saveDraft': return result.kind === 'saveDraft' && result.profile.id === action.id;
         case 'setEnabled': return result.kind === 'setEnabled'
           && result.list.enabledIds.length === action.ids.length

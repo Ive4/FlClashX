@@ -245,9 +245,11 @@ fn profile_command_retries_encrypted_slots_and_refreshes_using_the_persisted_ide
     });
     let listener = block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let url = format!("http://{}/subscription", listener.local_addr().unwrap());
+    let response_body = Arc::new(std::sync::Mutex::new(HYBRID));
     let unavailable = Arc::new(AtomicBool::new(false));
     let attempts = Arc::new(AtomicUsize::new(0));
     let server = spawn({
+        let response_body = response_body.clone();
         let unavailable = unavailable.clone();
         let attempts = attempts.clone();
         async move {
@@ -258,7 +260,7 @@ fn profile_command_retries_encrypted_slots_and_refreshes_using_the_persisted_ide
                 let (status, body) = if unavailable.load(Ordering::SeqCst) {
                     ("503 Unavailable", &[][..])
                 } else {
-                    ("200 OK", HYBRID)
+                    ("200 OK", *response_body.lock().unwrap())
                 };
                 let header = format!(
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -272,6 +274,16 @@ fn profile_command_retries_encrypted_slots_and_refreshes_using_the_persisted_ide
     let remote = json!({"kind":"url","url":url});
     let (app, window, service) = profile_window(home.path(), dialogs.clone());
     let selection = write(&window, 812, "native", json!({"kind":"selectFile"})).unwrap();
+    let profile_action = json!({"kind":"refresh","ids":[]});
+    assert_eq!(
+        write(&window, 812, "profiles", profile_action.clone()).unwrap_err()["code"],
+        "validation_failed"
+    );
+    write(&window, 820, "profiles", profile_action).unwrap();
+    assert_eq!(
+        write(&window, 820, "native", json!({"kind":"selectFile"})).unwrap_err()["code"],
+        "validation_failed"
+    );
     let grant = &selection["reply"]["grant"];
     assert!(grant.is_string());
     let import = json!({"kind":"import","items":[
@@ -345,6 +357,73 @@ fn profile_command_retries_encrypted_slots_and_refreshes_using_the_persisted_ide
         );
     }
     assert!(database.windows(HYBRID.len()).any(|piece| piece == HYBRID));
+    unavailable.store(false, Ordering::SeqCst);
+    *response_body.lock().unwrap() = CLASSIC;
+    let db = rusqlite::Connection::open(home.path().join("profiles.sqlite3")).unwrap();
+    let stored = |id: &Value| -> (Option<String>, Option<String>, Vec<u8>) {
+        db.query_row("SELECT p.age_credential, c.credential, c.original FROM profiles p JOIN current_profile_cache c ON c.profile_id = p.id WHERE p.id = ?1",
+            [id.as_str().unwrap()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap()
+    };
+    let before = stored(&profile["id"]);
+    dialogs.selections.lock().unwrap().extend([
+        (0, None),
+        (0, Some(ImportIdentity::Existing(classic.reference.clone()))),
+    ]);
+    let cancelled = write(&window, 816, "profiles", refresh.clone()).unwrap();
+    assert_eq!(cancelled["reply"]["issues"][0]["field"], "ageCredential");
+    assert_eq!(stored(&profile["id"]), before);
+    let repaired = write(&window, 816, "profiles", refresh.clone()).unwrap();
+    assert_eq!(repaired["reply"]["issues"], json!([]));
+    let expected = Some(serde_json::to_string(&classic.reference).unwrap());
+    assert_eq!(
+        stored(&profile["id"]),
+        (expected.clone(), expected, CLASSIC.to_vec())
+    );
+    assert_eq!(
+        write(&window, 816, "profiles", refresh.clone()).unwrap(),
+        repaired
+    );
+    classic.entry.delete_credential().unwrap();
+    let replacement = TestSecret::new(CLASSIC_IDENTITY);
+    dialogs.selections.lock().unwrap().push_back((
+        0,
+        Some(ImportIdentity::Existing(replacement.reference.clone())),
+    ));
+    assert_eq!(
+        write(&window, 817, "profiles", refresh).unwrap()["reply"]["issues"],
+        json!([])
+    );
+    *response_body.lock().unwrap() = b"mode: rule";
+    let plain = write(
+        &window,
+        818,
+        "profiles",
+        json!({"kind":"import","items":[{"kind":"url","url":format!("{url}/plain")}]}),
+    )
+    .unwrap();
+    let plain_id = &plain["reply"]["results"][0]["profile"]["id"];
+    assert_eq!(stored(plain_id), (None, None, b"mode: rule".to_vec()));
+    *response_body.lock().unwrap() = CLASSIC;
+    dialogs.selections.lock().unwrap().push_back((
+        0,
+        Some(ImportIdentity::Existing(replacement.reference.clone())),
+    ));
+    assert_eq!(
+        write(
+            &window,
+            819,
+            "profiles",
+            json!({"kind":"refresh","ids":[plain_id]})
+        )
+        .unwrap()["reply"]["issues"],
+        json!([])
+    );
+    let expected = Some(serde_json::to_string(&replacement.reference).unwrap());
+    assert_eq!(
+        stored(plain_id),
+        (expected.clone(), expected, CLASSIC.to_vec())
+    );
+    assert!(dialogs.selections.lock().unwrap().is_empty());
     block_on(service.shutdown()).unwrap();
     server.abort();
 }

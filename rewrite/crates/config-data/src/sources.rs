@@ -255,11 +255,6 @@ impl From<AppError> for FetchFailure {
 }
 
 impl ProfileStore {
-    pub(crate) fn fetch(&self, remote: &RemoteSubscription) -> Result<Candidate, FetchFailure> {
-        self.fetch_import(remote, None)
-            .map(|(candidate, _)| candidate)
-    }
-
     pub(crate) fn fetch_import(
         &self,
         remote: &RemoteSubscription,
@@ -299,17 +294,18 @@ impl ProfileStore {
         }
         let bytes = bounded_read(download.body, SourceAccessError::Unavailable, "download")?;
         let bytes = decompress(bytes)?;
-        let (credential, pending) =
-            self.import_identity(&bytes, remote.age_credential.as_ref(), select)?;
-        let mut remote = remote.clone();
-        remote.age_credential = credential;
-        let cache = self.validate_source(
+        let (cache, pending) = self.validate_with_identity(
             bytes,
             remote.age_credential.as_ref(),
+            select,
             None,
             false,
             Vec::new(),
         )?;
+        let mut remote = remote.clone();
+        if let Some(reference) = &cache.credential {
+            remote.age_credential = Some(reference.clone());
+        }
         let label = download
             .disposition
             .as_deref()
@@ -327,20 +323,15 @@ impl ProfileStore {
         ))
     }
 
-    pub(crate) fn import_identity(
+    fn select_identity(
         &self,
-        bytes: &[u8],
-        existing: Option<&CredentialRef>,
-        select: Option<IdentitySelector<'_>>,
-    ) -> Result<(Option<CredentialRef>, Option<PendingCredential<'_>>), AppError> {
-        let Some(select) = select.filter(|_| existing.is_none() && is_age(bytes)) else {
-            return Ok((existing.cloned(), None));
-        };
+        select: IdentitySelector<'_>,
+    ) -> Result<(CredentialRef, Option<PendingCredential<'_>>), AppError> {
         match select().map_err(|error| error.app_error("ageCredential"))? {
-            ImportIdentity::Existing(reference) => Ok((Some(reference), None)),
+            ImportIdentity::Existing(reference) => Ok((reference, None)),
             ImportIdentity::New(secret) => {
                 let pending = PendingCredential::store(&*self.io, &secret, "ageCredential")?;
-                Ok((Some(pending.reference().clone()), Some(pending)))
+                Ok((pending.reference().clone(), Some(pending)))
             }
         }
     }
@@ -381,23 +372,50 @@ impl ProfileStore {
         allow_empty: bool,
         resources: Vec<ResourceRef>,
     ) -> Result<ValidatedSource, AppError> {
+        self.validate_with_identity(original, credential, None, format, allow_empty, resources)
+            .map(|(cache, _)| cache)
+    }
+
+    pub(crate) fn validate_with_identity(
+        &self,
+        original: Vec<u8>,
+        credential: Option<&CredentialRef>,
+        select: Option<IdentitySelector<'_>>,
+        format: Option<ConfigFormat>,
+        allow_empty: bool,
+        resources: Vec<ResourceRef>,
+    ) -> Result<(ValidatedSource, Option<PendingCredential<'_>>), AppError> {
         check_size(original.len())?;
-        let decrypted;
-        let encrypted = is_age(&original);
-        let plain = if encrypted {
-            let reference = credential
-                .ok_or_else(|| SourceAccessError::PermissionDenied.app_error("ageCredential"))?;
-            let identity = self
-                .io
-                .age_identity(reference)
-                .map_err(|error| error.app_error("ageCredential"))?;
-            decrypted = (self.codec.decrypt_profile)(&original, &identity)
-                .map_err(|_| SourceAccessError::PermissionDenied.app_error("ageCredential"))?;
-            check_size(decrypted.len())?;
-            &decrypted
+        let mut credential = credential.cloned();
+        let mut pending = None;
+        let decrypted = if is_age(&original) {
+            let decrypt = |reference: Option<&CredentialRef>| {
+                let denied = || SourceAccessError::PermissionDenied.app_error("ageCredential");
+                let key = self
+                    .io
+                    .age_identity(reference.ok_or_else(denied)?)
+                    .map_err(|error| error.app_error("ageCredential"))?;
+                (self.codec.decrypt_profile)(&original, &key)
+                    .map(Zeroizing::new)
+                    .map_err(|_| denied())
+            };
+            let plaintext = match decrypt(credential.as_ref()) {
+                Ok(plaintext) => plaintext,
+                Err(error) => {
+                    let choose = select.ok_or(error)?;
+                    let (reference, entry) = self.select_identity(choose)?;
+                    credential = Some(reference);
+                    pending = entry;
+                    decrypt(credential.as_ref())?
+                }
+            };
+            check_size(plaintext.len())?;
+            Some(plaintext)
         } else {
-            &original
+            credential = None;
+            None
         };
+        let plain = decrypted.as_deref().unwrap_or(&original);
         let text = std::str::from_utf8(plain).map_err(|_| invalid("content"))?;
         let (document, content, format) = match format {
             Some(ConfigFormat::ProxyList) => (
@@ -421,16 +439,19 @@ impl ProfileStore {
         };
         let counts = ProfileCounts::from_document(&document, allow_empty)?;
         let hash = hex::encode(Sha256::digest(&original));
-        Ok(ValidatedSource {
-            original,
-            content,
-            format,
-            hash,
-            counts,
-            resources,
-            credential: credential.cloned().filter(|_| encrypted),
-            proxy_password: None,
-        })
+        Ok((
+            ValidatedSource {
+                original,
+                content,
+                format,
+                hash,
+                counts,
+                resources,
+                credential,
+                proxy_password: None,
+            },
+            pending,
+        ))
     }
 }
 

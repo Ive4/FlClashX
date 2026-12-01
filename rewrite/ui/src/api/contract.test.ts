@@ -543,3 +543,20 @@ test('correlates host acknowledgments, restore previews, and verified update rec
     code: 'validation_failed',
   });
 });
+
+
+test('accepts refresh-all results and rejects foreign profiles or issues for explicit refreshes', () => {
+  const request = (ids: string[]): WriteRequest => {
+    const request = { requestId: '00000000-0000-4000-8000-000000000001',
+      action: { kind: 'profiles', action: { kind: 'refresh', ids } } };
+    assert(isWriteRequest(request));
+    return request;
+  };
+  const reply = { kind: 'profiles', reply: { kind: 'refresh', profiles: [
+    { id: '21', label: 'Remote', format: 'yaml', draftRevision: '1' },
+  ], issues: [] } };
+  assert.deepEqual(parseWriteReply(request([]), reply), reply);
+  assert.throws(() => parseWriteReply(request(['22']), reply));
+  const issues = [{code:'permission_denied',field:'ageCredential',profile_id:'22',retryable:false}];
+  assert.throws(() => parseWriteReply(request(['21']), {...reply, reply:{...reply.reply, issues}}));
+});

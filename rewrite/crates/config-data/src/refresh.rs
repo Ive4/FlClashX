@@ -6,7 +6,7 @@ use crate::{
     },
     refresh_workers::{RefreshWorker, RefreshWorkers},
     requests::RequestBatch,
-    sources::FetchFailure,
+    sources::{FetchFailure, IdentitySelector, ImportIdentity, SourceAccessError},
 };
 use flclash_contracts::{
     config::ProfileSummary,
@@ -109,7 +109,7 @@ impl ProfileStore {
         } else {
             ids
         };
-        self.refresh_many(ids, RefreshMode::Manual, None)
+        self.refresh_many(ids, RefreshMode::Manual, None, None)
     }
 
     pub fn refresh_request(
@@ -117,13 +117,22 @@ impl ProfileStore {
         request: RequestId,
         ids: Vec<ProfileId>,
     ) -> Result<Vec<RefreshOutcome>, AppError> {
+        self.refresh_request_selecting_identity(request, ids, None)
+    }
+
+    pub fn refresh_request_selecting_identity(
+        &self,
+        request: RequestId,
+        ids: Vec<ProfileId>,
+        select: Option<&dyn Fn(usize) -> Result<ImportIdentity, SourceAccessError>>,
+    ) -> Result<Vec<RefreshOutcome>, AppError> {
         let batch = RequestBatch::bind(self, request, &("refresh/v1", &ids))?;
         let ids = if ids.is_empty() {
             batch.refresh_targets(self, self.refresh_ids(RefreshMode::Manual)?)?
         } else {
             ids
         };
-        self.refresh_many(ids, RefreshMode::Manual, Some(&batch))
+        self.refresh_many(ids, RefreshMode::Manual, Some(&batch), select)
     }
 
     /// Schedule on a blocking worker after the host finishes attaching.
@@ -132,12 +141,18 @@ impl ProfileStore {
             self.refresh_ids(RefreshMode::MissingEnabled)?,
             RefreshMode::MissingEnabled,
             None,
+            None,
         )
     }
 
     /// Schedule on each host poll. A failure leaves the source due at the next poll.
     pub fn refresh_due(&self) -> Result<Vec<RefreshOutcome>, AppError> {
-        self.refresh_many(self.refresh_ids(RefreshMode::Due)?, RefreshMode::Due, None)
+        self.refresh_many(
+            self.refresh_ids(RefreshMode::Due)?,
+            RefreshMode::Due,
+            None,
+            None,
+        )
     }
 
     fn refresh_ids(&self, mode: RefreshMode) -> Result<Vec<ProfileId>, AppError> {
@@ -170,6 +185,7 @@ impl ProfileStore {
         ids: Vec<ProfileId>,
         mode: RefreshMode,
         request: Option<&RequestBatch>,
+        select: Option<&dyn Fn(usize) -> Result<ImportIdentity, SourceAccessError>>,
     ) -> Result<Vec<RefreshOutcome>, AppError> {
         let mut completed: HashMap<ProfileId, RefreshOutcome> = HashMap::new();
         let mut outcomes = Vec::with_capacity(ids.len());
@@ -178,7 +194,15 @@ impl ProfileStore {
             let mut outcome = if let Some(previous) = completed.get(&id) {
                 previous.clone()
             } else {
-                let outcome = self.refresh_one(index, &id, mode, request, &mut worker)?;
+                let for_slot = select.map(|select| move || select(index));
+                let outcome = self.refresh_one(
+                    index,
+                    &id,
+                    mode,
+                    request,
+                    &mut worker,
+                    for_slot.as_ref().map(|select| select as IdentitySelector),
+                )?;
                 completed.insert(id, outcome.clone());
                 outcome
             };
@@ -195,6 +219,7 @@ impl ProfileStore {
         mode: RefreshMode,
         request: Option<&RequestBatch>,
         worker: &mut Option<RefreshWorker>,
+        select: Option<IdentitySelector<'_>>,
     ) -> Result<RefreshOutcome, AppError> {
         let number = match profile_number(id) {
             Ok(number) => number,
@@ -259,24 +284,30 @@ impl ProfileStore {
             Ok(attempt) => attempt,
             Err(outcome) => return Ok(outcome),
         };
-        let candidate = self.fetch(&attempt.remote);
-        self.write(|tx| {
+        let (candidate, pending) = match self.fetch_import(&attempt.remote, select) {
+            Ok((candidate, pending)) => (Ok(candidate), pending),
+            Err(error) => (Err(error), None),
+        };
+        let (outcome, retained) = self.write(|tx| {
             if let Some(batch) = request
                 && let Some(saved) = batch.result(tx, index)?
             {
-                return Ok(saved);
+                return Ok((saved, false));
             }
             let outcome = finish_refresh(tx, index, id, number, attempt.generation, candidate)?;
-            if let Some(batch) = request
-                && matches!(
-                    outcome.status,
-                    RefreshStatus::Updated | RefreshStatus::Unchanged
-                )
-            {
+            let retained = matches!(
+                outcome.status,
+                RefreshStatus::Updated | RefreshStatus::Unchanged
+            );
+            if retained && let Some(batch) = request {
                 batch.save(tx, index, &outcome)?;
             }
-            Ok(outcome)
-        })
+            Ok((outcome, retained))
+        })?;
+        if retained && let Some(entry) = pending {
+            entry.retain();
+        }
+        Ok(outcome)
     }
 }
 
@@ -398,11 +429,17 @@ fn finish_refresh(
             }
             db(tx.execute(
                 "UPDATE profiles SET last_success = ?1, usage = ?2, last_error = NULL,
-                    refresh_owner = NULL WHERE id = ?3",
+                    age_credential = ?4, refresh_owner = NULL WHERE id = ?3",
                 params![
                     now(),
                     candidate.usage.map(|usage| usage.to_string()),
-                    number
+                    number,
+                    candidate
+                        .remote
+                        .as_ref()
+                        .and_then(|remote| remote.age_credential.as_ref())
+                        .map(json_encode)
+                        .transpose()?
                 ],
             ))?;
             (

@@ -227,10 +227,16 @@ impl ProfileStore {
             .transpose()?;
         let mut credentials = Vec::new();
         let mut validate = |bytes: Vec<u8>, format, empty, resources| {
-            let (reference, pending) =
-                self.import_identity(&bytes, options.age_credential.as_ref(), select)?;
+            let (cache, pending) = self.validate_with_identity(
+                bytes,
+                options.age_credential.as_ref(),
+                select,
+                format,
+                empty,
+                resources,
+            )?;
             credentials.extend(pending);
-            self.validate_source(bytes, reference.as_ref(), format, empty, resources)
+            Ok::<_, AppError>(cache)
         };
         let (label, kind, cache) = match source {
             ImportSource::Remote(remote) => {

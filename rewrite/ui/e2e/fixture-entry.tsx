@@ -67,6 +67,7 @@ function initialSnapshot(): AppSnapshot {
     case 'ambiguous': return connected;
     case 'reconnect':
     case 'longLabels':
+    case 'ageImport':
     case 'filePending':
     case 'diagnostics':
     case 'uiErrors':
@@ -553,6 +554,15 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
     case 'runtime':
       return { kind: 'runtime', reply: await writeRuntime(requestId, action.action) };
     case 'profiles':
+      if (action.action.kind === 'import' && fixtureName === 'ageImport') {
+        const dataset = document.documentElement.dataset;
+        const retry = dataset.importRequest === requestId;
+        dataset.importRequest = requestId;
+        const profile = getProfile(hongKong.group.sourceId).summary;
+        return { kind: 'profiles', reply: { kind: 'import', results: action.action.items.map((_, index) =>
+          index === 0 || retry ? { kind: 'imported', profile } :
+            { kind: 'failed', error: { ...contractError('permission_denied'), field: 'ageCredential' } }) } };
+      }
       return { kind: 'profiles', reply: await writeProfiles(action.action) };
     case 'settings':
       return { kind: 'settings', reply: await writeSettings(action.action) };

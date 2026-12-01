@@ -68,8 +68,29 @@ type WriteResult = Result<WriteReply, AppError>;
 
 struct WriteEntry {
     id: RequestId,
-    action: WriteAction,
-    result: watch::Receiver<Option<WriteResult>>,
+    replay: WriteReplay,
+}
+
+enum WriteReplay {
+    Profile(Arc<()>),
+    Action {
+        action: WriteAction,
+        result: watch::Receiver<Option<WriteResult>>,
+    },
+}
+
+fn reserve_write(writes: &mut VecDeque<WriteEntry>) -> Result<(), AppError> {
+    if writes.len() >= REPLAY_LIMIT {
+        let finished = writes
+            .iter()
+            .position(|entry| match &entry.replay {
+                WriteReplay::Profile(guard) => Arc::strong_count(guard) == 1,
+                WriteReplay::Action { result, .. } => result.borrow().is_some(),
+            })
+            .ok_or_else(|| AppError::from(flclash_core_adapter::RpcError::Transport))?;
+        writes.remove(finished);
+    }
+    Ok(())
 }
 
 impl DesktopService {
@@ -156,6 +177,23 @@ impl DesktopService {
             .ok_or_else(|| AppError::new(ErrorCode::UnsupportedConfig))
     }
 
+    fn admit_profile_write(&self, id: &RequestId) -> Result<Arc<()>, AppError> {
+        let mut writes = self.0.writes.lock().unwrap();
+        if let Some(entry) = writes.iter().find(|entry| &entry.id == id) {
+            return match &entry.replay {
+                WriteReplay::Profile(guard) => Ok(guard.clone()),
+                WriteReplay::Action { .. } => Err(AppError::new(ErrorCode::ValidationFailed)),
+            };
+        }
+        reserve_write(&mut writes)?;
+        let guard = Arc::new(());
+        writes.push_back(WriteEntry {
+            id: id.clone(),
+            replay: WriteReplay::Profile(guard.clone()),
+        });
+        Ok(guard)
+    }
+
     pub async fn import_profiles_with_credentials(
         &self,
         request: RequestId,
@@ -163,9 +201,10 @@ impl DesktopService {
         credentials: Vec<Option<CredentialRef>>,
     ) -> Result<ProfileWriteReply, AppError> {
         let store = self.profiles()?;
+        let admission = self.admit_profile_write(&request)?;
         let permit = self.0.profile_writes.clone().lock_owned().await;
         blocking(move || {
-            let _permit = permit;
+            let _guards = (admission, permit);
             let options = credentials
                 .into_iter()
                 .map(|age_credential| ImportOptions {
@@ -187,9 +226,10 @@ impl DesktopService {
     async fn profile_write(&self, id: RequestId, action: ProfileAction) -> WriteResult {
         let store = self.profiles()?;
         let dialogs = self.0.dialogs.clone();
+        let admission = self.admit_profile_write(&id)?;
         let permit = self.0.profile_writes.clone().lock_owned().await;
         blocking(move || {
-            let _permit = permit;
+            let _guards = (admission, permit);
             let reply = match action {
                 ProfileAction::Import { items } => {
                     let outcomes = store.import_selecting_identity(id, items, &|index| {
@@ -200,7 +240,11 @@ impl DesktopService {
                     }
                 }
                 ProfileAction::Refresh { ids } => {
-                    RefreshOutcome::wire_reply(store.refresh_request(id, ids)?)
+                    RefreshOutcome::wire_reply(store.refresh_request_selecting_identity(
+                        id,
+                        ids,
+                        Some(&|index| dialogs.select_identity(index)),
+                    )?)
                 }
                 _ => return Err(AppError::new(ErrorCode::UnsupportedConfig)),
             };
@@ -308,7 +352,10 @@ impl AppCommandService for DesktopService {
     }
 
     async fn write(&self, request: WriteRequest) -> WriteResult {
-        if let WriteAction::Profiles { action } = request.action {
+        if let WriteAction::Profiles {
+            action: action @ (ProfileAction::Import { .. } | ProfileAction::Refresh { .. }),
+        } = request.action
+        {
             return self.profile_write(request.request_id, action).await;
         }
         let action = &request.action;
@@ -331,18 +378,15 @@ impl AppCommandService for DesktopService {
         let mut reply = {
             let mut writes = self.0.writes.lock().unwrap();
             if let Some(entry) = writes.iter().find(|entry| entry.id == request.request_id) {
-                if &entry.action != action {
-                    return Err(AppError::new(ErrorCode::ValidationFailed));
+                match &entry.replay {
+                    WriteReplay::Action {
+                        action: previous,
+                        result,
+                    } if previous == action => result.clone(),
+                    _ => return Err(AppError::new(ErrorCode::ValidationFailed)),
                 }
-                entry.result.clone()
             } else {
-                if writes.len() >= REPLAY_LIMIT {
-                    let first_finished = writes
-                        .iter()
-                        .position(|entry| entry.result.borrow().is_some())
-                        .ok_or_else(|| AppError::from(flclash_core_adapter::RpcError::Transport))?;
-                    writes.remove(first_finished);
-                }
+                reserve_write(&mut writes)?;
                 let service = self.0.clone();
                 let intent = match action {
                     WriteAction::Runtime {
@@ -368,8 +412,10 @@ impl AppCommandService for DesktopService {
                 let (sender, receiver) = watch::channel(None);
                 writes.push_back(WriteEntry {
                     id: request.request_id,
-                    action: action.clone(),
-                    result: receiver.clone(),
+                    replay: WriteReplay::Action {
+                        action: action.clone(),
+                        result: receiver.clone(),
+                    },
                 });
                 let live = service.host.live_core();
                 tokio::spawn(async move {

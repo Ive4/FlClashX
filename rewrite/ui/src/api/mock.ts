@@ -18,7 +18,7 @@ interface MockHandlers {
 
 interface RecordedWrite {
   actionKey: string;
-  receipt: Promise<WriteReply>;
+  receipt?: Promise<WriteReply>;
 }
 
 function actionKey(action: WriteRequest['action']): string {
@@ -61,15 +61,23 @@ export class MockAppClient implements AppClient {
     const recorded = this.#writes.get(original.requestId);
     if (recorded) {
       if (recorded.actionKey !== key) throw contractError('validation_failed');
-      return parseWriteReply(original, await recorded.receipt);
+      if (recorded.receipt) return parseWriteReply(original, await recorded.receipt);
     }
 
     const receipt = Promise.resolve().then(() => {
       if (!this.#handlers.write) throw contractError('unsupported_config');
       return this.#handlers.write(structuredClone(original));
     });
-    this.#writes.set(original.requestId, { actionKey: key, receipt });
-    return parseWriteReply(original, await receipt);
+    const entry: RecordedWrite = { actionKey: key, receipt };
+    this.#writes.set(original.requestId, entry);
+    const reply = parseWriteReply(original, await receipt);
+    if (reply.kind === 'profiles' && (
+      (reply.reply.kind === 'import' && reply.reply.results.some((slot) => slot.kind === 'failed'))
+      || (reply.reply.kind === 'refresh' && reply.reply.issues.length > 0)
+    )) {
+      delete entry.receipt;
+    }
+    return reply;
   }
 
   async subscribe(listener: (event: AppEvent) => void): Promise<() => void> {

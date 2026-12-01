@@ -33,7 +33,7 @@ impl ProfileDialogs for SystemProfileDialogs {
 
     fn select_identity(&self, index: usize) -> Result<ImportIdentity, SourceAccessError> {
         let path = rfd::FileDialog::new()
-            .set_title(format!("Select age identity for import item {}", index + 1))
+            .set_title(format!("Select age identity for item {}", index + 1))
             .pick_file()
             .ok_or(SourceAccessError::PermissionDenied)?;
         let file = File::open(path).map_err(|_| SourceAccessError::PermissionDenied)?;

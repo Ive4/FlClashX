@@ -23,6 +23,13 @@ export function errorMessage(error: unknown) {
   return isAppError(error) ? errorLabels[error.code] : '操作失败，请重试';
 }
 
+export function profileSourceError(error: unknown) {
+  if (isAppError(error) && error.code === 'permission_denied' && error.field === 'ageCredential') {
+    return '请重试，并在文件选择器中选择与此订阅匹配的 age 身份文件';
+  }
+  return errorMessage(error);
+}
+
 export function connectionPermission(field: string | null) {
   switch (field) {
     case 'systemProxy':
