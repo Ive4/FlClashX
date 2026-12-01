@@ -619,6 +619,19 @@ test('filters and exports diagnostics through the existing records commands', as
   await expect(page.getByRole('button', { name: '关闭连接', exact: true })).toHaveCount(0);
 });
 
+test('closes the log export sheet without a receipt when Save As is cancelled', async ({ page }) => {
+  await page.goto('/records?fixture=diagnostics&feed=logs&cancelLogs');
+  await page.getByRole('button', { name: '导出日志', exact: true }).click();
+  const sheet = page.getByRole('dialog', { name: '导出日志' });
+  await sheet.getByLabel('起始时间').fill('2026-11-29T00:00');
+  await sheet.getByLabel('结束时间').fill('2026-12-01T00:00');
+  await sheet.getByRole('button', { name: '导出', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-record-command', 'exportLogs');
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByText(/^已导出 /)).toHaveCount(0);
+});
+
 test('keeps shared drawers within asymmetric landscape insets and above the keyboard', async ({ page }) => {
   await page.setViewportSize({ width: 560, height: 390 });
   await page.goto('/home?fixture=connected');

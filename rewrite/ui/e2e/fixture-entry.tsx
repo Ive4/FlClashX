@@ -759,11 +759,15 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
 function writeRecords(action: RecordAction): RecordWriteReply {
   document.documentElement.dataset.recordCommand = action.kind;
   if (action.kind === 'exportLogs') {
+    document.documentElement.dataset.recordRange = JSON.stringify(action.range);
+    if (new URLSearchParams(location.search).has('cancelLogs')) {
+      return { kind: 'logExportCancelled' };
+    }
     const destination = '3a13cc57-91c5-4fc3-b56c-74ebb6c7910b';
     if (!isFileGrant(destination)) throw new Error('Invalid export grant fixture');
-    document.documentElement.dataset.recordRange = JSON.stringify(action.range);
     const rows = records.filter((row) => row.kind === 'log'
-      && row.observedAt >= action.range.from && row.observedAt <= action.range.until).length;
+      && Date.parse(row.observedAt) >= Date.parse(action.range.from)
+      && Date.parse(row.observedAt) < Date.parse(action.range.until)).length;
     return { kind: 'exportLogs', destination, rows };
   }
   if (action.kind === 'clearDns') {

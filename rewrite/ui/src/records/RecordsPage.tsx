@@ -54,6 +54,7 @@ function useRecordWrite(client: AppClient, enabled: boolean, onDone?: () => void
       const result = await client.write({ requestId: newRequestId(), action: { kind: 'records', action } });
       if (result.kind !== 'records') return false;
       const receipt = result.reply;
+      if (receipt.kind === 'logExportCancelled') return true;
       const message = receipt.kind === 'exportLogs' ? `已导出 ${receipt.rows} 条日志`
         : receipt.kind === 'dnsCleared' ? '已清空 DNS 记录' : '已关闭连接';
       setNotice({ message });

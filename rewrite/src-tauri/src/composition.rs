@@ -16,7 +16,7 @@ use flclash_contracts::{
     },
     model::{AppError, CredentialRef, ErrorCode, FileGrant, ProfileId, ProfileRevision, RequestId},
     ports::{CorePort, TakeoverRequirements},
-    records::{FeedCompleteness, RecordFeed, RecordsPage},
+    records::{FeedCompleteness, RecordFeed, RecordRange, RecordsPage},
     runtime::{AppEvent, AppSnapshot, Capabilities, CoreStatus, RuntimeDetail, RuntimePhase},
     wire::{
         BackupAction, BackupReply, NativeAction, NativeReply, ProfileAction, ProfileQuery,
@@ -38,6 +38,7 @@ use tokio::sync::{Semaphore, broadcast, watch};
 
 use crate::{
     AppCommandService,
+    diagnostics::{Diagnostic, Diagnostics, LOG_ID_PREFIX, RecordOperation},
     legacy_restore::LegacyRestores,
     profile_io::{NativeProfileIo, ProfileDialogs, SystemProfileDialogs},
     sidecar::{LeaseRpc, Sidecar, prepare_loopback, require_authored_sources},
@@ -67,6 +68,8 @@ struct Service {
     host: DesktopHost,
     core: Arc<Sidecar>,
     captures: Mutex<VecDeque<Capture>>,
+    diagnostics: Diagnostics,
+    log_export: Mutex<()>,
     writes: Mutex<VecDeque<WriteEntry>>,
     probes: Semaphore,
     script_previews: Arc<Semaphore>,
@@ -250,6 +253,10 @@ impl DesktopService {
         if let Some((saved, applied)) = profile_state {
             host.restore_profile_state(saved, applied);
         }
+        let diagnostics = Diagnostics::default();
+        diagnostics.record(Diagnostic::HostOpened { safe_mode });
+        let subscription = host.subscribe();
+        diagnostics.observe_phases(subscription.events, subscription.snapshot.state.phase);
         let scheduler = profiles
             .as_ref()
             .map(|store| SubscriptionScheduler::start(store.clone(), host.clone()));
@@ -257,6 +264,8 @@ impl DesktopService {
             host,
             core,
             captures: Mutex::default(),
+            diagnostics,
+            log_export: Mutex::default(),
             writes: Mutex::default(),
             probes: Semaphore::new(4),
             script_previews: Arc::new(Semaphore::new(1)),
@@ -341,13 +350,12 @@ impl DesktopService {
         }
         let store = self.profiles()?;
         let dialogs = self.0.dialogs.clone();
-        let host = self.0.host.clone();
-        let core = self.0.core.clone();
+        let service = self.0.clone();
         let admission = self.admit_profile_write(&id)?;
         let permit = self.0.profile_writes.clone().lock_owned().await;
         blocking(move || {
             let _guards = (admission, permit);
-            check_viewer(&host, viewer)?;
+            check_viewer(&service.host, viewer)?;
             let updates_selection = matches!(
                 action,
                 ProfileAction::SetEnabled { .. }
@@ -377,7 +385,7 @@ impl DesktopService {
                 } => store.save_draft_request(id, profile_id, expected, draft)?,
                 ProfileAction::SetEnabled { ids } => store.set_enabled_request(id, &ids)?,
                 ProfileAction::Apply { expected, revision } => ProfileWriteReply::Apply {
-                    receipt: apply_profile(&host, &store, &core, id, &expected, &revision)?,
+                    receipt: apply_profile(&service, &store, id, &expected, &revision)?,
                 },
                 ProfileAction::PreviewScript { .. } => {
                     unreachable!("preview has no draft transaction")
@@ -385,7 +393,7 @@ impl DesktopService {
             };
             if updates_selection {
                 let (saved, _) = store.profile_config_revisions()?;
-                host.publish_saved_profile_revision(saved);
+                service.host.publish_saved_profile_revision(saved);
             }
             Ok(WriteReply::Profiles { reply })
         })
@@ -512,9 +520,8 @@ async fn blocking<T: Send + 'static>(
 }
 
 fn apply_profile(
-    host: &DesktopHost,
+    service: &Service,
     store: &ProfileStore,
-    core: &Sidecar,
     id: RequestId,
     expected: &ProfileRevision,
     revision: &ProfileRevision,
@@ -522,6 +529,25 @@ fn apply_profile(
     if let Some(receipt) = store.profile_apply_receipt(&id, expected, revision)? {
         return Ok(receipt);
     }
+    let result =
+        apply_profile_candidate(&service.host, store, &service.core, id, expected, revision);
+    service.diagnostics.record(Diagnostic::ProfileApply(
+        result
+            .as_ref()
+            .map(|receipt| receipt.effect)
+            .map_err(|error| error.code),
+    ));
+    result
+}
+
+fn apply_profile_candidate(
+    host: &DesktopHost,
+    store: &ProfileStore,
+    core: &Sidecar,
+    id: RequestId,
+    expected: &ProfileRevision,
+    revision: &ProfileRevision,
+) -> Result<ApplyReceipt, AppError> {
     let pending = host.reserve_profile_apply(expected, revision)?;
     let (inputs, authored, needs_provider_payloads) = store.apply_candidate(
         revision,
@@ -875,6 +901,7 @@ impl DesktopService {
                 action: RecordAction::Close { .. }
                     | RecordAction::CloseAll {}
                     | RecordAction::ClearDns {}
+                    | RecordAction::ExportLogs { .. }
             }
         ) {
             return Err(AppError::new(ErrorCode::UnsupportedConfig));
@@ -927,6 +954,11 @@ impl DesktopService {
                 });
                 let live = service.host.live_core();
                 tokio::spawn(async move {
+                    let record_operation = match &request.action {
+                        WriteAction::Records { action } => RecordOperation::from_action(action)
+                            .map(|operation| (service.diagnostics.clone(), operation)),
+                        _ => None,
+                    };
                     let result = match connection {
                         Some(connection) => connection.await.map(|receipt| {
                             let receipt = receipt.into_bridge_receipt();
@@ -1015,11 +1047,22 @@ impl DesktopService {
                                 Err(AppError::new(ErrorCode::UnsupportedConfig))
                             }
                         }
-                        None => match live {
-                            Ok(live) => service.write_core(&live, request.action, viewer).await,
-                            Err(error) => Err(error),
+                        None => match request.action {
+                            WriteAction::Records {
+                                action: RecordAction::ExportLogs { range },
+                            } => service.clone().export_logs(range, viewer).await,
+                            action => match live {
+                                Ok(live) => service.write_core(&live, action, viewer).await,
+                                Err(error) => Err(error),
+                            },
                         },
                     };
+                    if let Some((diagnostics, operation)) = record_operation {
+                        diagnostics.record(Diagnostic::RecordOperation(
+                            operation,
+                            result.as_ref().map(|_| ()).map_err(|error| error.code),
+                        ));
+                    }
                     let _ = sender.send(Some(result));
                 });
                 receiver
@@ -1107,11 +1150,60 @@ impl Service {
         })
     }
 
+    async fn export_logs(
+        self: Arc<Self>,
+        range: RecordRange,
+        viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
+        blocking(move || {
+            let _slot = self
+                .log_export
+                .try_lock()
+                .map_err(|_| AppError::new(ErrorCode::PermissionDenied))?;
+            let authorize = || {
+                check_viewer(&self.host, viewer)?;
+                if self.host.is_closed() {
+                    return Err(AppError::new(ErrorCode::StaleSession));
+                }
+                Ok(())
+            };
+            authorize()?;
+            let export = self.diagnostics.export(&range)?;
+            let path = self.dialogs.select_log_export();
+            authorize()?;
+            let reply = match path {
+                Some(path) => RecordWriteReply::ExportLogs {
+                    rows: export.save(&path, authorize)?,
+                    destination: FileGrant(uuid::Uuid::new_v4()),
+                },
+                None => RecordWriteReply::LogExportCancelled {},
+            };
+            Ok(WriteReply::Records { reply })
+        })
+        .await
+    }
+
     async fn records(&self, request: RecordQuery) -> Result<ReadReply, AppError> {
+        let request = match request {
+            RecordQuery::Page { query } if query.feed == RecordFeed::Logs => {
+                return Ok(ReadReply::Records {
+                    reply: RecordReadReply::Page {
+                        page: self.diagnostics.page(query)?,
+                    },
+                });
+            }
+            RecordQuery::Detail { id } if id.starts_with(LOG_ID_PREFIX) => {
+                return Ok(ReadReply::Records {
+                    reply: RecordReadReply::Detail {
+                        row: self.diagnostics.detail(&id)?,
+                    },
+                });
+            }
+            request => request,
+        };
         if matches!(&request, RecordQuery::Page { query }
-            if query.feed == RecordFeed::Logs
-                || query.feed == RecordFeed::Dns
-                    && !matches!(self.host.snapshot().state.phase, RuntimePhase::Running {}))
+            if query.feed == RecordFeed::Dns
+                && !matches!(self.host.snapshot().state.phase, RuntimePhase::Running {}))
         {
             return Ok(ReadReply::Records {
                 reply: RecordReadReply::Page {

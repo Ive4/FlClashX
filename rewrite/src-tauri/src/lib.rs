@@ -2,6 +2,7 @@
 
 mod commands;
 mod composition;
+mod diagnostics;
 mod editor;
 mod legacy_restore;
 mod profile_io;

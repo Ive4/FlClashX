@@ -26,6 +26,9 @@ pub trait ProfileDialogs: Send + Sync {
         self.select_profile_file()
     }
     fn select_identity(&self, index: usize) -> Result<ImportIdentity, SourceAccessError>;
+    fn select_log_export(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 pub struct SystemProfileDialogs;
@@ -42,6 +45,14 @@ impl ProfileDialogs for SystemProfileDialogs {
             .set_title("选择 JavaScript 脚本")
             .add_filter("JavaScript", &["js"])
             .pick_file()
+    }
+
+    fn select_log_export(&self) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("导出诊断日志")
+            .set_file_name("FlClashX-diagnostics.jsonl")
+            .add_filter("JSON Lines", &["jsonl"])
+            .save_file()
     }
 
     fn select_identity(&self, index: usize) -> Result<ImportIdentity, SourceAccessError> {

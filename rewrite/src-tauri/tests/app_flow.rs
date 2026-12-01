@@ -1,5 +1,7 @@
 #![cfg(windows)]
 
+#[path = "app_flow/diagnostics.rs"]
+mod diagnostics;
 #[path = "app_flow/dns_records.rs"]
 mod dns_records;
 #[path = "app_flow/editor.rs"]

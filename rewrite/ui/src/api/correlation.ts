@@ -133,7 +133,7 @@ export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boo
         case 'close': return reply.reply.kind === 'closed' && reply.reply.id === action.id;
         case 'closeAll': return reply.reply.kind === 'closedAll';
         case 'clearDns': return reply.reply.kind === 'dnsCleared';
-        case 'exportLogs': return reply.reply.kind === 'exportLogs';
+        case 'exportLogs': return reply.reply.kind === 'exportLogs' || reply.reply.kind === 'logExportCancelled';
       }
     }
     case 'backup': {
