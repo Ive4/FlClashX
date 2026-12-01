@@ -1916,6 +1916,108 @@ fn page(window: &WebviewWindow<MockRuntime>, cursor: Value, limit: u16) -> Resul
     .map(|reply| reply["reply"]["page"].clone())
 }
 
+#[test]
+#[ignore = "requires the verified Core sidecar"]
+fn recent_connections_preserve_counts_and_snapshot_pagination_over_core_ipc() {
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = reservation.local_addr().unwrap();
+    let yaml = format!("mixed-port: {}\nrules: ['MATCH,DIRECT']\n", proxy.port());
+    let profile = home.path().join("profile.yaml");
+    std::fs::write(&profile, &yaml).unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: profile.clone(),
+        selections: Default::default(),
+    });
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    let connection = |request, running| {
+        write(
+            &window,
+            request,
+            "runtime",
+            json!({"kind":"setConnection","running":running}),
+        )
+        .unwrap()
+    };
+    let close =
+        |request, id: &Value| write(&window, request, "records", json!({"kind":"close","id":id}));
+    let recent = |cursor: Value, search: &str, limit: u16| {
+        read(
+            &window,
+            "records",
+            json!({"kind":"page","query":{
+                "feed":"recent","filters":{"search":search},"sort":"newest","cursor":cursor,"limit":limit,
+            }}),
+        )
+        .map(|reply| reply["reply"]["page"].clone())
+    };
+
+    drop(reservation);
+    connection(700, true);
+    let first = tunnel(proxy, target);
+    let second = tunnel(proxy, target);
+    let active = page(&window, Value::Null, 2).unwrap();
+    let active = active["rows"].as_array().unwrap();
+    assert_eq!(active.len(), 2);
+    for (index, row) in active.iter().enumerate() {
+        assert_eq!(
+            close(701 + index as u16, &row["id"]).unwrap()["reply"]["kind"],
+            "closed"
+        );
+    }
+    drop((first, second));
+
+    let search = target.to_string();
+    let captured = recent(Value::Null, &search, 1).unwrap();
+    assert_eq!(captured["completeness"], "complete");
+    let row = &captured["rows"][0];
+    assert_eq!(row["active"], false);
+    assert_eq!(row["uploaded"], "4");
+    assert_eq!(row["downloaded"], "4");
+    assert_eq!(row["destination"], search);
+    let id = &row["id"];
+    let original = active.iter().find(|row| row["id"] == *id).unwrap();
+    assert_eq!(row["observedAt"], original["observedAt"]);
+    let detail = read(&window, "records", json!({"kind":"detail","id":id})).unwrap();
+    assert_eq!(detail["reply"]["row"], *row);
+    assert_eq!(close(703, id).unwrap_err()["code"], "validation_failed");
+    let cursor = captured["cursor"].clone();
+    assert!(cursor.is_string());
+    assert_eq!(
+        page(&window, cursor.clone(), 1).unwrap_err()["field"],
+        "feed"
+    );
+    assert_eq!(
+        recent(cursor.clone(), "another-target", 1).unwrap_err()["field"],
+        "cursor"
+    );
+
+    let third = tunnel(proxy, target);
+    let third_id = page(&window, Value::Null, 1).unwrap()["rows"][0]["id"].clone();
+    close(704, &third_id).unwrap();
+    drop(third);
+    let continued = recent(cursor.clone(), &search, 1).unwrap();
+    assert_eq!(continued["cursor"], Value::Null);
+    assert_ne!(continued["rows"][0]["id"], *id);
+    assert_ne!(continued["rows"][0]["id"], third_id);
+    let refreshed = recent(Value::Null, &search, 3).unwrap();
+    let refreshed = refreshed["rows"].as_array().unwrap();
+    assert_eq!(refreshed.len(), 3);
+    assert!(refreshed.iter().any(|row| row["id"] == third_id));
+    assert_eq!(std::fs::read_to_string(profile).unwrap(), yaml);
+
+    connection(705, false);
+    assert_eq!(
+        recent(cursor, &search, 1).unwrap_err()["code"],
+        "stale_session"
+    );
+    block_on(service.shutdown()).unwrap();
+    echo.abort();
+}
+
 fn tunnel(proxy: SocketAddr, target: SocketAddr) -> TcpStream {
     let mut stream = TcpStream::connect_timeout(&proxy, WAIT).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
@@ -2185,10 +2287,8 @@ fn real_core_stays_owned_by_the_composed_host() {
         write(&window, 6, "records", json!({"kind":"close","id":id})).unwrap_err()["code"],
         "validation_failed"
     );
-    assert_eq!(
-        read(&window, "records", json!({"kind":"detail","id":id})).unwrap_err()["code"],
-        "validation_failed"
-    );
+    let closed = read(&window, "records", json!({"kind":"detail","id":id})).unwrap();
+    assert_eq!(closed["reply"]["row"]["active"], false);
     let continuation = page(&window, initial["cursor"].clone(), 1).unwrap();
     assert_ne!(continuation["rows"][0]["id"], id);
     assert_eq!(continuation["cursor"], Value::Null);

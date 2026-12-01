@@ -33,9 +33,22 @@ impl<'a> CoreRecords<'a> {
         Self { rpc, config }
     }
 
-    pub async fn capture_active(&self) -> Result<ActiveConnectionSnapshot, AppError> {
-        let (revision, reply) = self.call_current("getConnections", Value::Null).await?;
-        Ok(ActiveConnectionSnapshot::decode(revision.clone(), reply)?)
+    pub async fn capture_active(&self) -> Result<ConnectionSnapshot, AppError> {
+        self.capture(RecordFeed::Active, "getConnections").await
+    }
+
+    pub async fn capture_recent(&self) -> Result<ConnectionSnapshot, AppError> {
+        self.capture(RecordFeed::Recent, "getRecentConnections")
+            .await
+    }
+
+    async fn capture(
+        &self,
+        feed: RecordFeed,
+        method: &'static str,
+    ) -> Result<ConnectionSnapshot, AppError> {
+        let (revision, reply) = self.call_current(method, Value::Null).await?;
+        Ok(ConnectionSnapshot::decode(revision.clone(), feed, reply)?)
     }
 
     pub async fn apply_action(&self, action: RecordAction) -> Result<RecordWriteReply, AppError> {
@@ -110,17 +123,18 @@ impl<'a> CoreRecords<'a> {
 /// One capture. The host retains it for continuation and checks its revision
 /// and lease before serving a page or detail.
 #[derive(Debug)]
-pub struct ActiveConnectionSnapshot {
+pub struct ConnectionSnapshot {
     id: u64,
     revision: ProfileRevision,
+    feed: RecordFeed,
     upload_total: ByteCount,
     download_total: ByteCount,
     rows: Vec<CapturedConnection>,
     completeness: FeedCompleteness,
 }
 
-impl ActiveConnectionSnapshot {
-    fn decode(revision: ProfileRevision, reply: Value) -> Result<Self, RpcError> {
+impl ConnectionSnapshot {
+    fn decode(revision: ProfileRevision, feed: RecordFeed, reply: Value) -> Result<Self, RpcError> {
         let reply: ConnectionsReply =
             serde_json::from_value(reply).map_err(|_| RpcError::Protocol)?;
         let mut ids = HashSet::with_capacity(reply.connections.len());
@@ -144,6 +158,7 @@ impl ActiveConnectionSnapshot {
         Ok(Self {
             id: NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed),
             revision,
+            feed,
             upload_total: ByteCount(reply.upload_total.to_string()),
             download_total: ByteCount(reply.download_total.to_string()),
             rows,
@@ -153,6 +168,10 @@ impl ActiveConnectionSnapshot {
 
     pub fn revision(&self) -> &ProfileRevision {
         &self.revision
+    }
+
+    pub fn feed(&self) -> RecordFeed {
+        self.feed
     }
 
     pub fn owns_cursor(&self, cursor: &str) -> bool {
@@ -174,11 +193,11 @@ impl ActiveConnectionSnapshot {
         self.rows
             .iter()
             .find(|row| row.id == id)
-            .map(CapturedConnection::project)
+            .map(|row| row.project(self.feed == RecordFeed::Active))
     }
 
     pub fn page(&self, query: &RecordsQuery) -> Result<RecordsPage, AppError> {
-        if query.feed != RecordFeed::Active {
+        if query.feed != self.feed {
             return Err(AppError {
                 field: Some("feed".into()),
                 ..AppError::new(ErrorCode::UnsupportedConfig)
@@ -209,7 +228,7 @@ impl ActiveConnectionSnapshot {
         let rows = matching
             .by_ref()
             .take(usize::from(query.limit).min(MAX_PAGE_ROWS))
-            .map(|(_, row)| row.project())
+            .map(|(_, row)| row.project(self.feed == RecordFeed::Active))
             .collect();
         let cursor = matching
             .next()
@@ -297,7 +316,7 @@ impl CapturedConnection {
         }))
     }
 
-    fn project(&self) -> RecordRow {
+    fn project(&self, active: bool) -> RecordRow {
         RecordRow::Connection {
             id: self.id.clone(),
             observed_at: self.observed_at.clone(),
@@ -305,7 +324,7 @@ impl CapturedConnection {
             application_id: self.application_id.clone(),
             // Tracker chain labels lack the group and source identity a NodeRef needs.
             node: None,
-            active: true,
+            active,
             uploaded: self.uploaded.clone(),
             downloaded: self.downloaded.clone(),
         }

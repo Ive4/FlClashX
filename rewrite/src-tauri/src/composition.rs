@@ -27,7 +27,7 @@ use flclash_contracts::{
 };
 use flclash_core_adapter::{
     nodes::CoreNodes,
-    records::{ActiveConnectionSnapshot, CoreRecords},
+    records::{ConnectionSnapshot, CoreRecords},
 };
 use flclash_desktop_host::{
     AppliedProfileSource, AttachmentCredential, BackgroundHost, BootConfig, DesktopHost,
@@ -92,7 +92,7 @@ impl AppliedProfileSource for StoredProfiles {
 
 struct Capture {
     lease: LeaseIdentity,
-    snapshot: ActiveConnectionSnapshot,
+    snapshot: ConnectionSnapshot,
 }
 
 type WriteResult = Result<WriteReply, AppError>;
@@ -1008,7 +1008,8 @@ impl Service {
     }
 
     async fn records(&self, request: RecordQuery) -> Result<ReadReply, AppError> {
-        if matches!(&request, RecordQuery::Page { query } if query.feed != RecordFeed::Active) {
+        if matches!(&request, RecordQuery::Page { query } if !matches!(query.feed, RecordFeed::Active | RecordFeed::Recent))
+        {
             return Ok(ReadReply::Records {
                 reply: RecordReadReply::Page {
                     page: RecordsPage {
@@ -1042,17 +1043,27 @@ impl Service {
                         .page(query)
                         .map(|page| RecordReadReply::Page { page })
                 }),
-                RecordQuery::Detail { .. } => None,
+                RecordQuery::Detail { id } => captures
+                    .iter()
+                    .rev()
+                    .filter(|capture| capture.snapshot.feed() == RecordFeed::Recent)
+                    .find_map(|capture| capture.snapshot.detail(id))
+                    .map(|row| Ok(RecordReadReply::Detail { row })),
             }
         };
         let reply = match cached {
             Some(reply) => reply?,
             None => {
-                let result = CoreRecords::new(&rpc, config).capture_active().await;
-                self.ensure_current(&live, &rpc)?;
-                let snapshot = result?;
+                let records = CoreRecords::new(&rpc, config);
                 match request {
                     RecordQuery::Page { query } => {
+                        let result = if query.feed == RecordFeed::Recent {
+                            records.capture_recent().await
+                        } else {
+                            records.capture_active().await
+                        };
+                        self.ensure_current(&live, &rpc)?;
+                        let snapshot = result?;
                         let page = snapshot.page(&query)?;
                         let mut captures = self.captures.lock().unwrap();
                         if captures.len() == MAX_CAPTURES {
@@ -1064,11 +1075,21 @@ impl Service {
                         });
                         RecordReadReply::Page { page }
                     }
-                    RecordQuery::Detail { id } => RecordReadReply::Detail {
-                        row: snapshot
-                            .detail(&id)
-                            .ok_or_else(|| AppError::new(ErrorCode::ValidationFailed))?,
-                    },
+                    RecordQuery::Detail { id } => {
+                        let result = records.capture_active().await;
+                        self.ensure_current(&live, &rpc)?;
+                        let row = match result?.detail(&id) {
+                            Some(row) => row,
+                            None => {
+                                let recent = records.capture_recent().await;
+                                self.ensure_current(&live, &rpc)?;
+                                recent?
+                                    .detail(&id)
+                                    .ok_or_else(|| AppError::new(ErrorCode::ValidationFailed))?
+                            }
+                        };
+                        RecordReadReply::Detail { row }
+                    }
                 }
             }
         };

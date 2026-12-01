@@ -916,6 +916,10 @@ impl Core {
             if effective["mode"].is_null() {
                 effective["mode"] = json!("rule");
             }
+            if self.mode == RunMode::Ephemeral {
+                // Meow keeps a closed flow in its history ring only when notes are enabled.
+                effective["connection-notes"] = json!(true);
+            }
             extras::bind_rewrite_provider_files(&mut effective);
             effective[extras::REQUIRE_PROVIDER_PAYLOADS] = json!(true);
         }
@@ -1371,6 +1375,31 @@ impl Core {
                     }
                 }
                 Ok(result)
+            }
+            "getRecentConnections" if self.mode == RunMode::Ephemeral => {
+                let engine = self.active()?;
+                let stats = engine.state.tunnel.statistics();
+                let connections: Vec<_> = stats
+                    .recently_closed()
+                    .into_iter()
+                    .map(|connection| {
+                        let info = connection.info;
+                        json!({
+                            "id": info.id,
+                            "start": info.start,
+                            "upload": info.counters.upload_bytes(),
+                            "download": info.counters.download_bytes(),
+                            "metadata": {
+                                "host": info.metadata.host,
+                                "destinationIP": info.metadata.dst_ip,
+                                "destinationPort": info.metadata.dst_port.to_string(),
+                                "processPath": info.metadata.process_path,
+                            },
+                        })
+                    })
+                    .collect();
+                let (upload, download) = stats.snapshot();
+                Ok(json!({"uploadTotal":upload,"downloadTotal":download,"connections":connections}))
             }
             "getConnectionCount" => Ok(json!(
                 self.active()?
