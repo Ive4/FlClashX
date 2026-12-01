@@ -193,7 +193,7 @@ export function useProfileDocument({
           kind: 'matchingBracket', document: editor.document, version: editor.version, generation, offset,
         },
       });
-      if (!stillCurrent() || result.kind !== 'editor') return;
+      if (!stillCurrent() || result.kind !== 'editor' || element.value !== value) return;
       const matched = result.reply.offset;
       if (matched === null) {
         setFeedback({ kind: 'status', message: '未找到匹配括号' });
@@ -202,7 +202,7 @@ export function useProfileDocument({
       element.focus({ preventScroll: true });
       element.setSelectionRange(matched, matched + 1);
     } catch (reason) {
-      if (stillCurrent()) setFeedback({ kind: 'error', message: errorMessage(reason) });
+      if (stillCurrent() && element.value === value) setFeedback({ kind: 'error', message: errorMessage(reason) });
     }
   }
 
