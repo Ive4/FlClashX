@@ -144,6 +144,12 @@ pub enum ProfileAction {
         expected: ProfileRevision,
         draft: ProfileDraft,
     },
+    PreviewScript {
+        id: ProfileId,
+        expected: ProfileRevision,
+        grant: FileGrant,
+        content: String,
+    },
     SetEnabled {
         ids: Vec<ProfileId>,
     },
@@ -215,6 +221,7 @@ pub enum NativeAction {
     OpenPermission { capability: PermissionCapability },
     ScanQr {},
     SelectFile {},
+    SelectScriptFile {},
     PrepareClearData {},
     ConfirmClearData { token: ClearDataToken },
     Exit {},
@@ -325,12 +332,27 @@ pub enum ProfileWriteReply {
     SaveDraft {
         profile: ProfileSummary,
     },
+    PreviewScript {
+        id: ProfileId,
+        expected: ProfileRevision,
+        content: ScriptPreviewContent,
+    },
     SetEnabled {
         list: ProfileList,
     },
     Apply {
         receipt: ApplyReceipt,
     },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct ScriptPreviewContent(pub String);
+
+impl std::fmt::Debug for ScriptPreviewContent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ScriptPreviewContent(..)")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

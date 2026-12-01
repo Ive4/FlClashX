@@ -97,6 +97,8 @@ export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boo
           && (!action.ids.length || (result.profiles.every(({ id }) => action.ids.includes(id))
             && result.issues.every(({ profile_id }) => profile_id === null || action.ids.includes(profile_id))));
         case 'saveDraft': return result.kind === 'saveDraft' && result.profile.id === action.id;
+        case 'previewScript': return result.kind === 'previewScript'
+          && result.id === action.id && result.expected === action.expected;
         case 'setEnabled': return result.kind === 'setEnabled'
           && result.list.enabledIds.length === action.ids.length
           && result.list.enabledIds.every((id, index) => id === action.ids[index]);
@@ -156,7 +158,8 @@ export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boo
         case 'openPermission': return result.kind === 'permission'
           && result.capability === action.capability;
         case 'scanQr': return result.kind === 'qr';
-        case 'selectFile': return result.kind === 'file';
+        case 'selectFile':
+        case 'selectScriptFile': return result.kind === 'file';
         case 'prepareClearData': return result.kind === 'clearDataPrepared';
         case 'confirmClearData':
         case 'exit': return result.kind === 'ack' && result.receipt.requestId === requestId;

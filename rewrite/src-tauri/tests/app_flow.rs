@@ -2,6 +2,8 @@
 
 #[path = "app_flow/editor.rs"]
 mod editor;
+#[path = "app_flow/script.rs"]
+mod script;
 #[path = "app_flow/subscription_scheduler.rs"]
 mod subscription_scheduler;
 

@@ -47,6 +47,22 @@ export function profileSourceError(error: unknown) {
   return errorMessage(error);
 }
 
+export function profileScriptError(error: unknown) {
+  if (isAppError(error)) {
+    switch (error.field) {
+      case 'scriptFile': return '无法读取脚本，请重新选择不超过 1 MiB 的 UTF-8 JavaScript 文件';
+      case 'scriptSource': return '仅支持无资源引用的 URL 订阅或自定义 YAML';
+      case 'scriptProtected': return '受保护的订阅不能运行脚本';
+      case 'scriptInput': return '请提供有效的 YAML 配置';
+      case 'script': return 'JavaScript 执行失败，请检查脚本及 main 函数';
+      case 'scriptTimeout': return 'JavaScript 执行超时';
+      case 'scriptOutput': return '脚本结果未通过配置验证';
+      case 'scriptBusy': return '另一脚本正在运行，请稍后重试';
+    }
+  }
+  return errorMessage(error);
+}
+
 export function connectionPermission(field: string | null) {
   switch (field) {
     case 'systemProxy':

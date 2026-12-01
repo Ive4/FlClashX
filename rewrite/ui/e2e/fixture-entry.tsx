@@ -75,6 +75,8 @@ function initialSnapshot(): AppSnapshot {
     case 'filePending':
     case 'editorPending':
     case 'editorLarge':
+    case 'scriptPreview':
+    case 'scriptPending':
     case 'diagnostics':
     case 'uiErrors':
     case 'windowsShortcut':
@@ -553,6 +555,22 @@ async function writeProfiles(action: ProfileAction): Promise<ProfileWriteReply> 
       profiles.set(action.id, updated);
       return { kind: 'saveDraft', profile: updated.summary };
     }
+    case 'previewScript': {
+      if (!scriptGrants.delete(action.grant)) {
+        throw { ...contractError('validation_failed'), field: 'scriptFile' };
+      }
+      if (getProfile(action.id).summary.draftRevision !== action.expected) throw contractError('version_conflict');
+      if (fixtureName === 'scriptPending') {
+        dataset.scriptPreview = 'pending';
+        await new Promise<void>((resolve) => window.addEventListener('flclash:e2e:script', () => resolve(), { once: true }));
+        dataset.scriptPreview = 'complete';
+      }
+      if (action.content.includes('bad input')) {
+        throw { ...contractError('validation_failed'), field: 'scriptOutput' };
+      }
+      return { kind: 'previewScript', id: action.id, expected: action.expected,
+        content: action.content.replace('mode: rule', 'mode: direct') };
+    }
     case 'setEnabled': {
       dataset.profileTarget = action.ids[0] ?? '';
       if (new Set(action.ids).size !== action.ids.length || action.ids.some((id) => !profiles.has(id))) {
@@ -577,6 +595,8 @@ async function writeProfiles(action: ProfileAction): Promise<ProfileWriteReply> 
     }
   }
 }
+
+const scriptGrants = new Set<string>();
 
 function publishNetwork(state: RuntimeState, receipt: ApplyReceipt) {
   const { takeover } = state;
@@ -659,6 +679,12 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       throw contractError('unsupported_config');
     }
     case 'native':
+      if (action.action.kind === 'selectScriptFile' && (fixtureName === 'scriptPreview' || fixtureName === 'scriptPending')) {
+        const grant = crypto.randomUUID();
+        if (!isFileGrant(grant)) throw new Error('Invalid script grant fixture');
+        scriptGrants.add(grant);
+        return { kind: 'native', reply: { kind: 'file', grant } };
+      }
       if (action.action.kind === 'selectFile' && (fixtureName === 'filePending' || fixtureName === 'connected')) {
         const grant = '3a13cc57-91c5-4fc3-b56c-74ebb6c7910b';
         if (!isFileGrant(grant)) throw new Error('Invalid file grant fixture');

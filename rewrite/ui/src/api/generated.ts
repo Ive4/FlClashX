@@ -364,6 +364,12 @@ export type ProfileWriteReply =
       profile: ProfileSummary;
     }
   | {
+      content: string;
+      expected: ProfileRevision;
+      id: ProfileId;
+      kind: 'previewScript';
+    }
+  | {
       kind: 'setEnabled';
       list: ProfileList;
     }
@@ -550,6 +556,13 @@ export type ProfileAction =
       kind: 'saveDraft';
     }
   | {
+      content: string;
+      expected: ProfileRevision;
+      grant: FileGrant;
+      id: ProfileId;
+      kind: 'previewScript';
+    }
+  | {
       ids: ProfileId[];
       kind: 'setEnabled';
     }
@@ -643,6 +656,9 @@ export type NativeAction =
     }
   | {
       kind: 'selectFile';
+    }
+  | {
+      kind: 'selectScriptFile';
     }
   | {
       kind: 'prepareClearData';

@@ -1,5 +1,5 @@
 import { CloudDownload, Ellipsis, Layers3, Pencil, Plus } from 'lucide-react';
-import { memo, useMemo, useRef, useState, type FormEvent } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router';
 
 import { newRequestId, type AppClient } from '../api/bridge';
@@ -12,7 +12,7 @@ import { StatusDot } from '../components/ui/ios-grouped';
 import { IosSheet } from '../components/ui/ios-sheet';
 import { useContextPress } from '../components/ui/use-context-press';
 import { PageTitle } from '../shell/AppShell';
-import { errorMessage, profileSourceError } from '../shell/errors';
+import { errorMessage, profileScriptError, profileSourceError } from '../shell/errors';
 import { useAppRead } from '../shell/use-app-read';
 import { ProfilePicker, profileListRequest } from './ProfilePicker';
 import { wellFormedProfileText } from './profile-edit';
@@ -26,7 +26,19 @@ function EditForm({
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState<string>();
+  const script = useRef<symbol | null>(null);
+  const editGeneration = useRef(0);
+  const [scriptPending, setScriptPending] = useState(false);
+  const [scriptStatus, setScriptStatus] = useState<Feedback>();
   const editor = useProfileDocument({ client, detail, enabled, subscriber });
+  const canRunScript = detail.draft.format === 'yaml' && detail.draft.resources.length === 0
+    && !detail.issues.some((issue) => issue.field === 'ageCredential');
+
+  useLayoutEffect(() => {
+    setScriptPending(false);
+    setScriptStatus(undefined);
+    return () => { script.current = null; };
+  }, [client, detail.summary.id, detail.summary.draftRevision, enabled, subscriber]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -39,6 +51,7 @@ function EditForm({
       return;
     }
     busy.current = true;
+    editGeneration.current++;
     editor.cancelMatch();
     setPending(true);
     setError(undefined);
@@ -62,6 +75,47 @@ function EditForm({
     }
   }
 
+  async function runScript() {
+    const textarea = editor.textarea.current;
+    if (!textarea || !enabled || !canRunScript || busy.current || script.current) return;
+    const original = textarea.value;
+    if (!original.trim()) {
+      setScriptStatus({ message: '请填写配置内容', error: true });
+      return;
+    }
+    const operation = Symbol();
+    const generation = editGeneration.current;
+    const current = () => script.current === operation && editGeneration.current === generation
+      && textarea.value === original;
+    script.current = operation;
+    setScriptPending(true);
+    setScriptStatus(undefined);
+    try {
+      const selected = await client.write({
+        requestId: newRequestId(), action: { kind: 'native', action: { kind: 'selectScriptFile' } },
+      });
+      if (!current() || selected.kind !== 'native' || selected.reply.kind !== 'file' || !selected.reply.grant) return;
+      const result = await client.write({
+        requestId: newRequestId(),
+        action: { kind: 'profiles', action: {
+          kind: 'previewScript', id: detail.summary.id, expected: detail.summary.draftRevision,
+          grant: selected.reply.grant, content: wellFormedProfileText(original),
+        } },
+      });
+      if (!current() || result.kind !== 'profiles' || result.reply.kind !== 'previewScript') return;
+      textarea.value = result.reply.content;
+      editor.changed(textarea.value);
+      setScriptStatus({ message: '脚本结果已载入，请检查后保存草稿' });
+    } catch (reason) {
+      if (current()) setScriptStatus({ message: profileScriptError(reason), error: true });
+    } finally {
+      if (script.current === operation) {
+        script.current = null;
+        setScriptPending(false);
+      }
+    }
+  }
+
   return (
     <form className="space-y-3" onSubmit={(event) => void submit(event)}>
       <label className="block space-y-1">
@@ -79,7 +133,11 @@ function EditForm({
           disabled={!enabled || pending}
           spellCheck={false}
           autoComplete="off"
-          onChange={(event) => editor.changed(event.currentTarget.value)}
+          onChange={(event) => {
+            editGeneration.current++;
+            setScriptStatus(undefined);
+            editor.changed(event.currentTarget.value);
+          }}
           required
         />
       </label>
@@ -87,9 +145,13 @@ function EditForm({
       {error && <p className="text-error" role="alert">{error}</p>}
       {editor.feedback && <p className={editor.feedback.kind === 'error' ? 'text-error' : 'ios-detail'}
         role={editor.feedback.kind === 'error' ? 'alert' : 'status'}>{editor.feedback.message}</p>}
-      <div className="flex justify-between gap-2">
+      {scriptStatus && <p className={scriptStatus.error ? 'text-error' : 'ios-detail'}
+        role={scriptStatus.error ? 'alert' : 'status'}>{scriptStatus.message}</p>}
+      <div className="flex flex-wrap justify-between gap-2">
         <Button type="button" variant="outline" disabled={!enabled || pending || !editor.ready}
           onClick={() => void editor.findBracket()}>跳转到匹配括号</Button>
+        {canRunScript && <Button type="button" variant="outline" disabled={!enabled || pending || scriptPending}
+          onClick={() => void runScript()}>{scriptPending ? '正在运行脚本' : '运行 JavaScript'}</Button>}
         <Button type="submit" disabled={!enabled || pending}>{pending ? '正在保存' : '保存'}</Button>
       </div>
     </form>

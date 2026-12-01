@@ -348,6 +348,46 @@ test('matches current textarea text when changes arrive without an input event',
   await expect.poll(selection).toEqual([latest.indexOf(']'), latest.indexOf(']') + 1]);
 });
 
+test('previews a script result in the editor and saves only after confirmation', async ({ page }) => {
+  await page.goto('/profiles?fixture=scriptPreview');
+  const edit = page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ });
+  await edit.click();
+  const dialog = page.getByRole('dialog', { name: '编辑订阅' });
+  const editor = dialog.getByRole('textbox', { name: '配置内容' });
+  const run = dialog.getByRole('button', { name: '运行 JavaScript' });
+  await editor.fill('bad input');
+  await run.click();
+  await expect(dialog.getByRole('alert')).toHaveText('脚本结果未通过配置验证');
+  await expect(editor).toHaveValue('bad input');
+  await editor.fill('mode: rule\n');
+  await run.click();
+  await expect(editor).toHaveValue('mode: direct\n');
+  await expect(dialog.getByRole('status')).toHaveText('脚本结果已载入，请检查后保存草稿');
+  await dialog.getByRole('button', { name: '关闭' }).click();
+  await edit.click();
+  await expect(editor).toHaveValue('mode: rule\n');
+  await run.click();
+  await expect(editor).toHaveValue('mode: direct\n');
+  await dialog.getByRole('button', { name: '保存' }).click();
+  await expect(dialog).toHaveCount(0);
+  await edit.click();
+  await expect(editor).toHaveValue('mode: direct\n');
+});
+
+test('keeps a newer textarea edit when an earlier script preview completes', async ({ page }) => {
+  await page.goto('/profiles?fixture=scriptPending');
+  await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ }).click();
+  const dialog = page.getByRole('dialog', { name: '编辑订阅' });
+  const editor = dialog.getByRole('textbox', { name: '配置内容' });
+  await dialog.getByRole('button', { name: '运行 JavaScript' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-script-preview', 'pending');
+  await editor.fill('mode: global\n');
+  await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:script')));
+  await expect(dialog.getByRole('button', { name: '运行 JavaScript' })).toBeEnabled();
+  await expect(editor).toHaveValue('mode: global\n');
+  await expect(dialog.getByText('脚本结果已载入，请检查后保存草稿')).toHaveCount(0);
+});
+
 test('matches a bracket after streaming a large seed and edit through the worker', async ({ page }) => {
   await page.addInitScript(() => {
     const post = Worker.prototype.postMessage;

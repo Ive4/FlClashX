@@ -180,6 +180,10 @@ impl ProfileCodec {
             .map_err(|_| SourceAccessError::PermissionDenied.app_error("ageCredential"))
     }
 
+    pub(crate) fn parse_yaml(&self, text: &str) -> anyhow::Result<Value> {
+        (self.parse_document)(text)
+    }
+
     pub(crate) fn proxy_document(&self, text: &str) -> Result<Value, AppError> {
         let mut proxies = (self.decode_links)(text).map_err(|_| invalid("content"))?;
         if proxies.is_empty() {
@@ -219,7 +223,7 @@ pub struct ProfileCounts {
 }
 
 impl ProfileCounts {
-    fn from_document(document: &Value, allow_empty: bool) -> Result<Self, AppError> {
+    pub(crate) fn from_document(document: &Value, allow_empty: bool) -> Result<Self, AppError> {
         let root = document.as_object().ok_or_else(|| invalid("content"))?;
         if root.is_empty() && !allow_empty {
             return Err(invalid("content"));
@@ -451,7 +455,7 @@ impl ProfileStore {
             _ if allow_empty && text.trim_start_matches('\u{feff}').trim().is_empty() => {
                 (json!({}), text.to_owned(), ConfigFormat::Yaml)
             }
-            _ => match (self.codec.parse_document)(text) {
+            _ => match self.codec.parse_yaml(text) {
                 Ok(document) if document.is_object() => {
                     (document, text.to_owned(), ConfigFormat::Yaml)
                 }

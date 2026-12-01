@@ -11,6 +11,7 @@ mod profiles;
 mod refresh;
 mod refresh_workers;
 mod requests;
+mod script_draft;
 mod sources;
 mod subscription_settings;
 use meow_common::subscription_userinfo;

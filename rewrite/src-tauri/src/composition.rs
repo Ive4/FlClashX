@@ -14,15 +14,15 @@ use flclash_contracts::{
         ApplicationRoute, ApplicationRules, ConfigFormat, ConfigSource, ConnectionShortcutStatus,
         ImportItem, ProfileInputs,
     },
-    model::{AppError, CredentialRef, ErrorCode, ProfileId, ProfileRevision, RequestId},
+    model::{AppError, CredentialRef, ErrorCode, FileGrant, ProfileId, ProfileRevision, RequestId},
     ports::TakeoverRequirements,
     records::{FeedCompleteness, RecordFeed, RecordsPage},
     runtime::{AppEvent, AppSnapshot, Capabilities, RuntimeDetail, RuntimePhase},
     wire::{
         BackupAction, BackupReply, NativeAction, NativeReply, ProfileAction, ProfileQuery,
         ProfileReadReply, ProfileWriteReply, ReadReply, ReadRequest, RecordAction, RecordQuery,
-        RecordReadReply, RuntimeAction, RuntimeWriteReply, SettingsAction, SettingsWriteReply,
-        WriteAction, WriteReply, WriteRequest,
+        RecordReadReply, RuntimeAction, RuntimeWriteReply, ScriptPreviewContent, SettingsAction,
+        SettingsWriteReply, WriteAction, WriteReply, WriteRequest,
     },
 };
 use flclash_core_adapter::{
@@ -68,6 +68,7 @@ struct Service {
     captures: Mutex<VecDeque<Capture>>,
     writes: Mutex<VecDeque<WriteEntry>>,
     probes: Semaphore,
+    script_previews: Arc<Semaphore>,
     profiles: Option<Arc<ProfileStore>>,
     scheduler: Option<SubscriptionScheduler>,
     profile_io: Arc<NativeProfileIo>,
@@ -257,6 +258,7 @@ impl DesktopService {
             captures: Mutex::default(),
             writes: Mutex::default(),
             probes: Semaphore::new(4),
+            script_previews: Arc::new(Semaphore::new(1)),
             profiles,
             scheduler,
             profile_io,
@@ -325,6 +327,17 @@ impl DesktopService {
         action: ProfileAction,
         viewer: Option<AttachmentCredential>,
     ) -> WriteResult {
+        if let ProfileAction::PreviewScript {
+            id,
+            expected,
+            grant,
+            content,
+        } = action
+        {
+            return self
+                .preview_script(id, expected, grant, content, viewer)
+                .await;
+        }
         let store = self.profiles()?;
         let dialogs = self.0.dialogs.clone();
         let host = self.0.host.clone();
@@ -365,6 +378,9 @@ impl DesktopService {
                 ProfileAction::Apply { expected, revision } => ProfileWriteReply::Apply {
                     receipt: apply_stopped_profile(&host, &store, &core, id, &expected, &revision)?,
                 },
+                ProfileAction::PreviewScript { .. } => {
+                    unreachable!("preview has no draft transaction")
+                }
             };
             if updates_selection {
                 let (saved, _) = store.profile_config_revisions()?;
@@ -389,6 +405,77 @@ impl DesktopService {
 
     pub fn is_safe_mode(&self) -> bool {
         self.0.host.is_safe_mode()
+    }
+
+    async fn preview_script(
+        &self,
+        id: ProfileId,
+        expected: ProfileRevision,
+        grant: FileGrant,
+        content: String,
+        viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
+        self.0.require_regular_host()?;
+        let store = self.profiles()?;
+        let permit = self
+            .0
+            .script_previews
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| AppError {
+                field: Some("scriptBusy".into()),
+                retryable: true,
+                ..AppError::new(ErrorCode::NetworkUnavailable)
+            })?;
+        let service = self.0.clone();
+        blocking(move || {
+            let _permit = permit;
+            check_viewer(&service.host, viewer)?;
+            service.require_regular_host()?;
+            let script = service.profile_io.take_script(&grant, viewer)?;
+            let source =
+                store.transform_script_draft(id.clone(), expected.clone(), &content, &script)?;
+            check_viewer(&service.host, viewer)?;
+            service.require_regular_host()?;
+            let content = ScriptPreviewContent(source.content.clone());
+            let inputs = ProfileInputs {
+                base_revision: expected.clone(),
+                enabled_ids: vec![id.clone()],
+                sources: vec![source],
+                overrides: Default::default(),
+                application_rules: profile_rules(),
+            };
+            tokio::runtime::Handle::current()
+                .block_on(
+                    service
+                        .core
+                        .validate_stopped_profile(inputs, std::slice::from_ref(&id)),
+                )
+                .map_err(|error| {
+                    if matches!(
+                        error.code,
+                        ErrorCode::UnsupportedConfig | ErrorCode::ValidationFailed
+                    ) {
+                        return AppError {
+                            field: Some("scriptOutput".into()),
+                            profile_id: Some(id.clone()),
+                            ..AppError::new(error.code)
+                        };
+                    }
+                    error
+                })?;
+            check_viewer(&service.host, viewer)?;
+            service.require_regular_host()?;
+            store.ensure_script_draft(&id, &expected)?;
+            Ok(WriteReply::Profiles {
+                reply: ProfileWriteReply::PreviewScript {
+                    id,
+                    expected,
+                    content,
+                },
+            })
+        })
+        .await
     }
 
     pub fn background(&self) -> BackgroundHost {
@@ -589,7 +676,7 @@ impl DesktopService {
             WriteAction::Backup {
                 action: BackupAction::Preview { .. }
             } | WriteAction::Native {
-                action: NativeAction::SelectFile {}
+                action: NativeAction::SelectFile {} | NativeAction::SelectScriptFile {}
             }
         );
         if needs_regular_host {
@@ -681,7 +768,9 @@ impl DesktopService {
             } | WriteAction::Backup {
                 action: BackupAction::Preview { .. }
             } | WriteAction::Native {
-                action: NativeAction::Exit {} | NativeAction::SelectFile {}
+                action: NativeAction::Exit {}
+                    | NativeAction::SelectFile {}
+                    | NativeAction::SelectScriptFile {}
             } | WriteAction::Records {
                 action: RecordAction::Close { .. }
                     | RecordAction::CloseAll {}
@@ -755,19 +844,37 @@ impl DesktopService {
                             request.action,
                             WriteAction::Native {
                                 action: NativeAction::SelectFile {}
+                                    | NativeAction::SelectScriptFile {}
                             }
                         ) =>
                         {
                             blocking(move || {
                                 check_viewer(&service.host, viewer)?;
                                 service.require_regular_host()?;
-                                let selected = service.dialogs.select_profile_file();
+                                let script = matches!(
+                                    request.action,
+                                    WriteAction::Native {
+                                        action: NativeAction::SelectScriptFile {}
+                                    }
+                                );
+                                let selected = if script {
+                                    service.dialogs.select_script_file()
+                                } else {
+                                    service.dialogs.select_profile_file()
+                                };
                                 check_viewer(&service.host, viewer)?;
                                 service.require_regular_host()?;
                                 let grant = selected
-                                    .map(|path| service.profile_io.grant(path))
-                                    .transpose()
-                                    .map_err(|_| AppError::new(ErrorCode::PermissionDenied))?;
+                                    .map(|path| {
+                                        if script {
+                                            service.profile_io.grant_script(path, viewer)
+                                        } else {
+                                            service.profile_io.grant(path).map_err(|_| {
+                                                AppError::new(ErrorCode::PermissionDenied)
+                                            })
+                                        }
+                                    })
+                                    .transpose()?;
                                 Ok(WriteReply::Native {
                                     reply: NativeReply::File { grant },
                                 })
