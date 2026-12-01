@@ -18,7 +18,7 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
-meow-common = { git = "https://github.com/Ive4/meow-rs.git", rev = "6f1e781120b746b425d096e7d35127d6be998b1d" }
+meow-common = { git = "https://github.com/Ive4/meow-rs.git", rev = "c4c454e9fea59f3b9aba938c6d73a2d20e61d297" }
 async-trait = "=0.1.92"
 schemars = "=1.2.3"
 serde = { version = "=1.0.229", features = ["derive"] }

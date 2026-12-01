@@ -427,7 +427,7 @@ impl Core {
                 let mut local = definition.clone();
                 local.provider_type = "file".into();
                 local.path = Some(
-                    extras::provider_path(self, &state.document["proxy-providers"][name], name)?
+                    extras::provider_path(self, &effective["proxy-providers"][name], name)?
                         .to_string_lossy()
                         .into(),
                 );
@@ -1583,11 +1583,22 @@ impl Core {
                 let group = protocol::field(a, "group-name")?;
                 self.test_delay(a, Some(group)).await
             }
-            "getExternalProviders"
-            | "getExternalProvider"
-            | "updateExternalProvider"
-            | "sideLoadExternalProvider" => extras::providers(self, &call.method, a).await,
-            "getProxyDefinition" => extras::proxy_definition(self, protocol::string(a)?).await,
+            "getExternalProviders" | "getExternalProvider" => {
+                let state = self.state.lock().await;
+                let name = if call.method == "getExternalProvider" {
+                    Some(protocol::string(a)?)
+                } else {
+                    None
+                };
+                extras::provider_records(self, &state.document, name).await
+            }
+            "updateExternalProvider" | "sideLoadExternalProvider" => {
+                extras::providers(self, &call.method, a).await
+            }
+            "getProxyDefinition" => {
+                let state = self.state.lock().await;
+                extras::proxy_definition(self, &state.document, protocol::string(a)?)
+            }
             "clearEffect" => {
                 extras::clear_effect(self, a).await?;
                 Ok(json!(""))

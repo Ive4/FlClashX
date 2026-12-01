@@ -284,20 +284,21 @@ async fn remote_provider_payload_is_loaded_when_reload_returns() {
     server.abort();
 }
 
+fn encrypted(identity: &age::x25519::Identity, text: &str) -> Vec<u8> {
+    use std::io::Write;
+
+    let recipient = identity.to_public();
+    let engine =
+        age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+            .unwrap();
+    let mut writer = engine.wrap_output(Vec::new()).unwrap();
+    writer.write_all(text.as_bytes()).unwrap();
+    writer.finish().unwrap()
+}
+
 #[tokio::test]
 async fn age_provider_opens_file_and_http_and_reuses_ciphertext_after_failed_refresh() {
     use age::secrecy::ExposeSecret;
-    use std::io::Write;
-
-    fn encrypted(identity: &age::x25519::Identity, text: &str) -> Vec<u8> {
-        let recipient = identity.to_public();
-        let engine =
-            age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
-                .unwrap();
-        let mut writer = engine.wrap_output(Vec::new()).unwrap();
-        writer.write_all(text.as_bytes()).unwrap();
-        writer.finish().unwrap()
-    }
 
     let room = tempfile::tempdir().unwrap();
     let identity = age::x25519::Identity::generate();
@@ -482,4 +483,327 @@ async fn rejected_http_provider_revision_leaves_no_candidate_cache() {
     drop(guard);
     core.shutdown().await;
     server.abort();
+}
+
+#[tokio::test]
+async fn malformed_managed_http_cache_can_be_rebuilt() {
+    let home = tempfile::tempdir().unwrap();
+    let core = initialized(home.path()).await;
+    let (address, task) = peer("proxies: [{name: fresh, type: direct}]\n", Some("review")).await;
+    let yaml = format!(
+        "global-ua: review\nproxy-providers: {{feed: {{type: http, url: 'http://{address}/feed', interval: 3600}}}}\nrules: ['MATCH,DIRECT']"
+    );
+    let compiled = compile(&core, json!([{"id":"1","yaml":yaml}])).await;
+    let path = home.path().join(
+        compiled["result"]["document"]["proxy-providers"]["flclash-1-feed"]["path"]
+            .as_str()
+            .unwrap(),
+    );
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"proxies: [").unwrap();
+
+    let reply = activate(&core, None, "1", &compiled).await;
+    assert_eq!(reply["result"]["runningRevision"], "1", "{reply}");
+    let provider = call(&core, "getExternalProvider", json!("flclash-1-feed")).await;
+    let committed_path = Path::new(provider["result"]["path"].as_str().unwrap());
+    assert_ne!(committed_path, path);
+    assert_eq!(std::fs::read(&path).unwrap(), b"proxies: [");
+    let persisted = std::fs::read(committed_path).unwrap();
+    core.shutdown().await;
+    task.abort();
+    assert_eq!(persisted, b"proxies: [{name: fresh, type: direct}]\n");
+    let core = initialized(home.path()).await;
+    let recovered = call(&core, "setupConfig", json!({"rewrite":{"recover":true}})).await;
+    assert_eq!(recovered["result"], true, "{recovered}");
+    let provider = call(&core, "getExternalProvider", json!("flclash-1-feed")).await;
+    assert_eq!(provider["result"]["path"], json!(committed_path));
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn malformed_managed_http_rule_cache_can_be_rebuilt() {
+    let home = tempfile::tempdir().unwrap();
+    let core = initialized(home.path()).await;
+    let payload = "payload: [fresh.example]";
+    let (address, task) = peer(payload, None).await;
+    let yaml = format!(
+        "rule-providers: {{feed: {{type: http, behavior: domain, url: 'http://{address}/feed', interval: 3600}}}}\nrules: ['RULE-SET,feed,REJECT', 'MATCH,DIRECT']"
+    );
+    let compiled = compile(&core, json!([{"id":"1","yaml":yaml}])).await;
+    let path = home.path().join(
+        compiled["result"]["document"]["rule-providers"]["flclash-1-feed"]["path"]
+            .as_str()
+            .unwrap(),
+    );
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"payload: [").unwrap();
+
+    let reply = activate(&core, None, "1", &compiled).await;
+    assert_eq!(reply["result"]["runningRevision"], "1", "{reply}");
+    let provider = call(&core, "getExternalProvider", json!("flclash-1-feed")).await;
+    assert_eq!(provider["result"]["count"], 1, "{provider}");
+    let active = Path::new(provider["result"]["path"].as_str().unwrap());
+    assert_ne!(active, path);
+    assert_eq!(std::fs::read_to_string(active).unwrap(), payload);
+    assert_eq!(std::fs::read(&path).unwrap(), b"payload: [");
+    core.shutdown().await;
+    task.abort();
+}
+
+#[tokio::test]
+async fn provider_read_path_matches_the_committed_payload() {
+    let home = tempfile::tempdir().unwrap();
+    let core = initialized(home.path()).await;
+    let source = home.path().join("nodes.yaml");
+    let before = "proxies: [{name: original, type: socks5, server: 127.0.0.1, port: 1080}]\n";
+    std::fs::write(&source, before).unwrap();
+    let compiled = compile(&core, json!([{"id":"1","yaml":"proxy-providers: {feed: {type: file, path: nodes.yaml}}\nrules: ['MATCH,DIRECT']"}])).await;
+    assert_eq!(
+        activate(&core, None, "1", &compiled).await["result"]["runningRevision"],
+        "1"
+    );
+    std::fs::write(
+        &source,
+        "proxies: [{name: original, type: socks5, server: 127.0.0.1, port: 1081}]\n",
+    )
+    .unwrap();
+    let provider = call(&core, "getExternalProvider", json!("flclash-1-feed")).await;
+    let reported_path = provider["result"]["path"].as_str().unwrap();
+    let reported_payload = std::fs::read_to_string(reported_path).unwrap();
+    let definition = call(&core, "getProxyDefinition", json!("flclash-1-original")).await;
+    core.shutdown().await;
+    assert_eq!(provider["result"]["count"], 1, "{provider}");
+    assert_eq!(reported_payload, before, "{provider}");
+    assert_eq!(definition["result"]["name"], "flclash-1-original");
+    assert_eq!(definition["result"]["port"], 1080);
+}
+
+async fn connect_peer(node: &'static str, hops: usize) -> (std::net::SocketAddr, JoinHandle<()>) {
+    use tokio::net::{TcpListener, TcpStream};
+    async fn headers(socket: &mut TcpStream) -> Option<String> {
+        let mut data = Vec::new();
+        while !data.ends_with(b"\r\n\r\n") && data.len() < 8192 {
+            data.push(socket.read_u8().await.ok()?);
+        }
+        String::from_utf8(data).ok()
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        'connections: while let Ok((mut socket, _)) = listener.accept().await {
+            for _ in 0..hops {
+                if !headers(&mut socket)
+                    .await
+                    .is_some_and(|h| h.starts_with("CONNECT "))
+                {
+                    continue 'connections;
+                }
+                if socket
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await
+                    .is_err()
+                {
+                    continue 'connections;
+                }
+            }
+            if !headers(&mut socket)
+                .await
+                .is_some_and(|h| h.starts_with("GET "))
+            {
+                continue;
+            }
+            let body = format!(
+                "proxies: [{{name: {node}, type: socks5, server: 127.0.0.1, port: 1080}}]\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+    (address, task)
+}
+
+#[tokio::test]
+async fn a_changed_file_backed_download_route_does_not_reuse_its_old_egress_cache() {
+    use tokio::time::{Duration, timeout};
+    let home = tempfile::tempdir().unwrap();
+    let core = initialized(home.path()).await;
+    let (first, first_task) = connect_peer("through-a", 1).await;
+    let (second, second_task) = connect_peer("through-b", 1).await;
+    let route_file = home.path().join("hop.yaml");
+    let write_hop = |port| {
+        std::fs::write(
+            &route_file,
+            format!("proxies: [{{name: hop, type: http, server: 127.0.0.1, port: {port}}}]\n"),
+        )
+        .unwrap();
+    };
+    write_hop(first.port());
+    let yaml = "proxy-providers:\n  hops: {type: file, path: hop.yaml}\n  feed: {type: http, proxy: front, interval: 3600, url: 'http://127.0.0.1:1/feed'}\nproxy-groups:\n  - {name: front, type: select, use: [hops]}\n  - {name: exit, type: select, use: [feed]}\nrules: ['MATCH,exit']";
+    let compiled = compile(&core, json!([{"id":"1","yaml":yaml}])).await;
+    let starting = timeout(
+        Duration::from_secs(7),
+        activate(&core, None, "1", &compiled),
+    )
+    .await
+    .unwrap();
+    assert_eq!(starting["result"]["runningRevision"], "1", "{starting}");
+    let before = call(&core, "getProxies", Value::Null).await;
+
+    write_hop(second.port());
+    let second = timeout(
+        Duration::from_secs(7),
+        activate(&core, Some("1"), "2", &compiled),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second["result"]["runningRevision"], "2", "{second}");
+    let after = call(&core, "getProxies", Value::Null).await;
+    let active = call(&core, "getExternalProvider", json!("flclash-1-feed")).await;
+
+    write_hop(first.port());
+    let mut mode = compiled["result"]["document"].clone();
+    mode["mode"] = json!("global");
+    let change = call(
+        &core,
+        "updateConfig",
+        json!({"rewrite":{"expected":"2","revision":"3","document":mode}}),
+    )
+    .await;
+    assert_eq!(change["result"]["effect"], "liveUpdate", "{change}");
+    let after_mode = call(&core, "getExternalProvider", json!("flclash-1-feed")).await;
+    assert_eq!(after_mode["result"]["path"], active["result"]["path"]);
+    first_task.abort();
+    second_task.abort();
+    core.shutdown().await;
+
+    let core = initialized(home.path()).await;
+    let recovered = call(&core, "setupConfig", json!({"rewrite":{"recover":true}})).await;
+    assert_eq!(recovered["result"], true, "{recovered}");
+    let after_recovery = call(&core, "getProxies", Value::Null).await;
+    core.shutdown().await;
+
+    let exit = |report: &Value| report["result"]["proxies"]["flclash-1-exit"]["all"].clone();
+    assert_eq!(
+        exit(&before),
+        json!(["flclash-1-through-a"]),
+        "before={before}"
+    );
+    assert_eq!(
+        exit(&after),
+        json!(["flclash-1-through-b"]),
+        "after={after}"
+    );
+    assert_eq!(exit(&after_recovery), json!(["flclash-1-through-b"]));
+}
+
+#[tokio::test]
+async fn a_file_provider_nodes_dialer_uses_the_current_front_provider_payload() {
+    check_provider_node_dialer(FileDialerCase::Plain).await;
+}
+
+#[tokio::test]
+async fn an_encrypted_file_provider_nodes_dialer_uses_the_current_front_provider_payload() {
+    check_provider_node_dialer(FileDialerCase::Age).await;
+}
+
+#[tokio::test]
+async fn an_empty_override_keeps_the_cleared_node_dialer_out_of_the_cache_identity() {
+    check_provider_node_dialer(FileDialerCase::OverrideClears).await;
+}
+
+enum FileDialerCase {
+    Plain,
+    Age,
+    OverrideClears,
+}
+
+async fn check_provider_node_dialer(case: FileDialerCase) {
+    use age::secrecy::ExposeSecret;
+    use tokio::time::{Duration, timeout};
+
+    let home = tempfile::tempdir().unwrap();
+    let core = initialized(home.path()).await;
+    let cleared = matches!(case, FileDialerCase::OverrideClears);
+    let (first, first_task) = connect_peer("through-a", if cleared { 1 } else { 2 }).await;
+    let (second, second_task) = connect_peer("through-b", 2).await;
+    let write_front = |port| {
+        std::fs::write(
+            home.path().join("front.yaml"),
+            format!(
+                "proxies: [{{name: front-hop, type: http, server: 127.0.0.1, port: {port}}}]\n"
+            ),
+        )
+        .unwrap();
+    };
+    let middle_port = if cleared { first.port() } else { 1 };
+    let payload = format!(
+        "proxies: [{{name: middle-hop, type: http, server: 127.0.0.1, port: {middle_port}, dialer-proxy: front}}]\n"
+    );
+    let mut middle = json!({"type":"file","path":"middle.yaml"});
+    let bytes = match case {
+        FileDialerCase::Plain => payload.into_bytes(),
+        FileDialerCase::Age => {
+            let identity = age::x25519::Identity::generate();
+            middle["age-secret-key"] = json!(identity.to_string().expose_secret());
+            encrypted(&identity, &payload)
+        }
+        FileDialerCase::OverrideClears => {
+            middle["override"] = json!({"dialer-proxy":""});
+            payload.into_bytes()
+        }
+    };
+    std::fs::write(home.path().join("middle.yaml"), bytes).unwrap();
+    write_front(first.port());
+    let yaml = format!(
+        r#"
+proxy-providers:
+  front-file: {{type: file, path: front.yaml}}
+  middle-file: {middle}
+  feed: {{type: http, proxy: middle, interval: 3600, url: 'http://127.0.0.1:1/feed'}}
+proxy-groups:
+  - {{name: front, type: select, use: [front-file]}}
+  - {{name: middle, type: select, use: [middle-file]}}
+  - {{name: exit, type: select, use: [feed]}}
+rules: ['MATCH,exit']
+"#
+    );
+    let compiled = compile(&core, json!([{"id":"1","yaml":yaml}])).await;
+    let second_node = if cleared {
+        "flclash-1-through-a"
+    } else {
+        "flclash-1-through-b"
+    };
+    for (previous, next, node) in [
+        (None, "1", "flclash-1-through-a"),
+        (Some("1"), "2", second_node),
+    ] {
+        let activation = timeout(
+            Duration::from_secs(7),
+            activate(&core, previous, next, &compiled),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            activation["result"]["runningRevision"], next,
+            "{activation}"
+        );
+        let report = call(&core, "getProxies", Value::Null).await;
+        assert_eq!(
+            report["result"]["proxies"]["flclash-1-exit"]["all"],
+            json!([node]),
+            "{report}"
+        );
+        if next == "1" {
+            write_front(second.port());
+            if cleared {
+                first_task.abort();
+            }
+        }
+    }
+    first_task.abort();
+    second_task.abort();
+    core.shutdown().await;
 }

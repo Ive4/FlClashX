@@ -94,18 +94,18 @@ hickory-proto = "0.26"
 tokio-boring = "5"
 
 [patch.crates-io]
-meow-anytls = { git = "https://github.com/Ive4/meow-rs.git", rev = "6f1e781120b746b425d096e7d35127d6be998b1d" }
-meow-api = { git = "https://github.com/Ive4/meow-rs.git", rev = "6f1e781120b746b425d096e7d35127d6be998b1d" }
-meow-common = { git = "https://github.com/Ive4/meow-rs.git", rev = "6f1e781120b746b425d096e7d35127d6be998b1d" }
-meow-config = { git = "https://github.com/Ive4/meow-rs.git", rev = "6f1e781120b746b425d096e7d35127d6be998b1d" }
-meow-dns = { git = "https://github.com/Ive4/meow-rs.git", rev = "6f1e781120b746b425d096e7d35127d6be998b1d" }
-meow-listener = { git = "https://github.com/Ive4/meow-rs.git", rev = "6f1e781120b746b425d096e7d35127d6be998b1d" }
-meow-lwip = { git = "https://github.com/Ive4/meow-rs.git", rev = "6f1e781120b746b425d096e7d35127d6be998b1d" }
-meow-proxy = { git = "https://github.com/Ive4/meow-rs.git", rev = "6f1e781120b746b425d096e7d35127d6be998b1d" }
-meow-rules = { git = "https://github.com/Ive4/meow-rs.git", rev = "6f1e781120b746b425d096e7d35127d6be998b1d" }
-meow-transport = { git = "https://github.com/Ive4/meow-rs.git", rev = "6f1e781120b746b425d096e7d35127d6be998b1d" }
-meow-trie = { git = "https://github.com/Ive4/meow-rs.git", rev = "6f1e781120b746b425d096e7d35127d6be998b1d" }
-meow-tunnel = { git = "https://github.com/Ive4/meow-rs.git", rev = "6f1e781120b746b425d096e7d35127d6be998b1d" }
+meow-anytls = { git = "https://github.com/Ive4/meow-rs.git", rev = "c4c454e9fea59f3b9aba938c6d73a2d20e61d297" }
+meow-api = { git = "https://github.com/Ive4/meow-rs.git", rev = "c4c454e9fea59f3b9aba938c6d73a2d20e61d297" }
+meow-common = { git = "https://github.com/Ive4/meow-rs.git", rev = "c4c454e9fea59f3b9aba938c6d73a2d20e61d297" }
+meow-config = { git = "https://github.com/Ive4/meow-rs.git", rev = "c4c454e9fea59f3b9aba938c6d73a2d20e61d297" }
+meow-dns = { git = "https://github.com/Ive4/meow-rs.git", rev = "c4c454e9fea59f3b9aba938c6d73a2d20e61d297" }
+meow-listener = { git = "https://github.com/Ive4/meow-rs.git", rev = "c4c454e9fea59f3b9aba938c6d73a2d20e61d297" }
+meow-lwip = { git = "https://github.com/Ive4/meow-rs.git", rev = "c4c454e9fea59f3b9aba938c6d73a2d20e61d297" }
+meow-proxy = { git = "https://github.com/Ive4/meow-rs.git", rev = "c4c454e9fea59f3b9aba938c6d73a2d20e61d297" }
+meow-rules = { git = "https://github.com/Ive4/meow-rs.git", rev = "c4c454e9fea59f3b9aba938c6d73a2d20e61d297" }
+meow-transport = { git = "https://github.com/Ive4/meow-rs.git", rev = "c4c454e9fea59f3b9aba938c6d73a2d20e61d297" }
+meow-trie = { git = "https://github.com/Ive4/meow-rs.git", rev = "c4c454e9fea59f3b9aba938c6d73a2d20e61d297" }
+meow-tunnel = { git = "https://github.com/Ive4/meow-rs.git", rev = "c4c454e9fea59f3b9aba938c6d73a2d20e61d297" }
 
 [profile.release]
 lto = "thin"

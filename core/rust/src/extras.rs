@@ -10,7 +10,7 @@ use meow_rules::{ParserContext, mrs_parser};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs::File,
     io::{Cursor, ErrorKind, Read},
     path::{Component, Path, PathBuf},
@@ -579,8 +579,11 @@ pub fn decrypt(arguments: &Value) -> protocol::Result<String> {
     String::from_utf8(plain).map_err(|error| MethodError::new("core_error", error))
 }
 
-pub async fn proxy_definition(core: &Core, name: &str) -> protocol::Result<Value> {
-    let document = core.document().await;
+pub(crate) fn proxy_definition(
+    core: &Core,
+    document: &Value,
+    name: &str,
+) -> protocol::Result<Value> {
     if let Some(proxy) = document["proxies"].as_array().and_then(|proxies| {
         proxies
             .iter()
@@ -599,7 +602,8 @@ pub async fn proxy_definition(core: &Core, name: &str) -> protocol::Result<Value
         let Some(original_name) = name.strip_prefix(prefix) else {
             continue;
         };
-        let bytes = profile::read_bytes(&provider_path(core, mapping, &provider.name)?)?;
+        let path = active_provider_path(core, document, "proxy-providers", &provider.name)?;
+        let bytes = profile::read_bytes(&path)?;
         let payload = parse_proxy_provider(mapping, &bytes)?;
         if let Some(proxy) = payload["proxies"].as_array().and_then(|proxies| {
             proxies
@@ -635,6 +639,18 @@ pub fn provider_path(core: &Core, mapping: &Value, name: &str) -> protocol::Resu
     };
     contained(&home, &path)?;
     Ok(path)
+}
+
+fn active_provider_path(
+    core: &Core,
+    document: &Value,
+    section: &str,
+    name: &str,
+) -> protocol::Result<PathBuf> {
+    if let Some(path) = document[REWRITE_PROVIDER_FILES][section].get(name) {
+        return provider_path(core, &json!({"path":path}), name);
+    }
+    provider_path(core, &document[section][name], name)
 }
 
 fn contained(root: &Path, path: &Path) -> protocol::Result<()> {
@@ -716,54 +732,68 @@ fn update_error(name: &str, error: impl ToString) -> MethodError {
     result
 }
 
+pub(crate) async fn provider_records(
+    core: &Core,
+    document: &Value,
+    name: Option<&str>,
+) -> protocol::Result<Value> {
+    let engine = core.active()?;
+    let proxies = engine.api("GET", "/providers/proxies", Value::Null).await?;
+    let rules = engine.api("GET", "/providers/rules", Value::Null).await?;
+    let mut list = Vec::new();
+    for (kind, data, section) in [
+        ("Proxy", proxies, "proxy-providers"),
+        ("Rule", rules, "rule-providers"),
+    ] {
+        if let Some(providers) = data["providers"].as_object() {
+            for (name, provider) in providers {
+                let vehicle = match document[section][name]["type"].as_str() {
+                    Some("http") => "HTTP",
+                    Some("file") => "File",
+                    _ => continue,
+                };
+                let count = provider["proxies"]
+                    .as_array()
+                    .map(Vec::len)
+                    .or_else(|| provider["ruleCount"].as_u64().map(|v| v as usize))
+                    .unwrap_or(0);
+                list.push(json!({
+                    "name": name,
+                    "type": kind,
+                    "vehicle-type": vehicle,
+                    "count": count,
+                    "path": active_provider_path(core, document, section, name)?,
+                    "update-at": provider["updatedAt"].as_str().unwrap_or("0001-01-01T00:00:00Z"),
+                    "subscription-info": provider["subscriptionInfo"],
+                }));
+            }
+        }
+    }
+    list.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    Ok(match name {
+        Some(name) => list
+            .into_iter()
+            .find(|provider| provider["name"] == name)
+            .unwrap_or(Value::Null),
+        None => json!(list),
+    })
+}
+
 pub async fn providers(core: &Core, method: &str, arguments: &Value) -> protocol::Result<Value> {
     let engine = core.active()?;
     let document = core.document().await;
-    if matches!(method, "getExternalProviders" | "getExternalProvider") {
-        let proxies = engine.api("GET", "/providers/proxies", Value::Null).await?;
-        let rules = engine.api("GET", "/providers/rules", Value::Null).await?;
-        let mut list = Vec::new();
-        for (kind, data, key) in [
-            ("Proxy", proxies, "proxy-providers"),
-            ("Rule", rules, "rule-providers"),
-        ] {
-            if let Some(providers) = data["providers"].as_object() {
-                for (name, provider) in providers {
-                    let mapping = &document[key][name];
-                    if !matches!(mapping["type"].as_str(), Some("file" | "http")) {
-                        continue;
-                    }
-                    let count = provider["proxies"]
-                        .as_array()
-                        .map(Vec::len)
-                        .or_else(|| provider["ruleCount"].as_u64().map(|v| v as usize))
-                        .unwrap_or(0);
-                    list.push(json!({"name":name,"type":kind,"vehicle-type":if mapping["type"]=="http"{"HTTP"}else{"File"},"count":count,"path":provider_path(core,mapping,name)?,"update-at":provider["updatedAt"].as_str().unwrap_or("0001-01-01T00:00:00Z"),"subscription-info":provider["subscriptionInfo"]}));
-                }
-            }
-        }
-        list.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-        return if method == "getExternalProvider" {
-            let name = protocol::string(arguments)?;
-            Ok(list
-                .into_iter()
-                .find(|p| p["name"] == name)
-                .unwrap_or(Value::Null))
-        } else {
-            Ok(json!(list))
-        };
-    }
     let name = if method == "sideLoadExternalProvider" {
         protocol::field(arguments, "providerName")?
     } else {
         protocol::string(arguments)?
     };
     let rule = document["rule-providers"].get(name).is_some();
-    let mapping = if rule {
-        &document["rule-providers"][name]
+    let section = if rule {
+        "rule-providers"
     } else {
-        &document["proxy-providers"][name]
+        "proxy-providers"
     };
+    let mapping = &document[section][name];
     if !matches!(mapping["type"].as_str(), Some("file" | "http")) {
         return Err(provider_error(
             "provider_not_found",
@@ -772,11 +802,6 @@ pub async fn providers(core: &Core, method: &str, arguments: &Value) -> protocol
         ));
     }
     if document.get(REWRITE_PROVIDER_FILES).is_some() && mapping["type"] == "file" {
-        let section = if rule {
-            "rule-providers"
-        } else {
-            "proxy-providers"
-        };
         return Err(annotate_provider(
             MethodError::new(
                 "unsupported_config",
@@ -822,7 +847,7 @@ pub async fn providers(core: &Core, method: &str, arguments: &Value) -> protocol
         let text = protocol::field(arguments, "data")?;
         validate_provider_payload(mapping, text.as_bytes(), rule)
             .map_err(|e| provider_error("provider_update_error", name, e))?;
-        let path = provider_path(core, mapping, name)?;
+        let path = active_provider_path(core, &document, section, name)?;
         let old = std::fs::read(&path).ok();
         profile::StagedFile::bytes(&path, text.as_bytes())?.commit()?;
         if let Err(error) = core.reload_provider(name, rule).await {
@@ -1063,6 +1088,50 @@ impl CandidateProvider<'_> {
         self.mapping["type"] == "http"
     }
 
+    fn rebind_http_cache(
+        &mut self,
+        core: &Core,
+        files: &mut Value,
+        identity: impl serde::Serialize,
+    ) -> protocol::Result<()> {
+        let bytes = serde_json::to_vec(&identity).map_err(anyhow::Error::from)?;
+        let hash = hex::encode(Sha256::digest(bytes));
+        let path = json!(format!("providers/rewrite/{hash}.yaml"));
+        self.path = provider_path(core, &json!({"path":path}), self.name)
+            .map_err(|error| annotate_provider(error, self.section, self.name))?;
+        files[self.section][self.name] = path;
+        Ok(())
+    }
+
+    fn repair_http_cache(
+        &mut self,
+        core: &Core,
+        files: &mut Value,
+        malformed: &[u8],
+    ) -> protocol::Result<()> {
+        let name = self
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let digest = hex::encode(Sha256::digest(malformed));
+        self.rebind_http_cache(core, files, ("invalid-cache", name, digest))
+    }
+
+    fn download_route<'a>(&'a self, raw: &'a raw::RawConfig) -> Option<&'a str> {
+        self.mapping["proxy"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                if self.is_rule() {
+                    raw.proxies.as_deref()?.first()?["name"].as_str()
+                } else {
+                    None
+                }
+            })
+            .map(str::trim)
+            .filter(|name| !name.eq_ignore_ascii_case("DIRECT"))
+    }
+
     fn read_payload(&self, path: &Path) -> Result<Vec<u8>> {
         if !self.is_http() {
             return profile::read_bytes(path);
@@ -1078,6 +1147,35 @@ impl CandidateProvider<'_> {
             self.check_payload_size(MAX_HTTP_PROVIDER_CACHE_BYTES + 1)?;
         }
         Ok(bytes)
+    }
+
+    async fn fetch(
+        &self,
+        routes: &meow_config::CandidateProviderRoutes,
+        raw: &raw::RawConfig,
+    ) -> protocol::Result<Vec<u8>> {
+        let (proxy, headers) = if self.is_rule() {
+            let definition = &raw.rule_providers.as_ref().unwrap()[self.name];
+            (
+                routes.rule_provider_proxy(raw, definition),
+                definition.header.as_ref(),
+            )
+        } else {
+            let definition = &raw.proxy_providers.as_ref().unwrap()[self.name];
+            (
+                routes.download_proxy(definition.proxy.as_deref()),
+                definition.header.as_ref(),
+            )
+        };
+        let proxy = proxy.map_err(|error| self.error(error))?;
+        let headers = headers.map(raw::flatten_header_map).unwrap_or_default();
+        let url = protocol::field(self.mapping, "url")
+            .map_err(|error| annotate_provider(error, self.section, self.name))?;
+        meow_config::internal_http::fetch(url, proxy.as_ref(), &headers)
+            .await
+            .map_err(|error| {
+                annotate_provider(update_error(self.name, error), self.section, self.name)
+            })
     }
 
     fn payload_matches(&self, path: &Path, bytes: &[u8]) -> Result<bool> {
@@ -1174,16 +1272,15 @@ pub(crate) async fn stage_rewrite_providers(
         &serde_saphyr::to_string(&effective).map_err(anyhow::Error::from)?,
     )?;
     let routes = meow_config::CandidateProviderRoutes::build(&raw, &home)?;
-    let mut new_caches = Vec::new();
-    let mut files = json!({});
+    let (mut http_providers, file_providers): (Vec<_>, Vec<_>) =
+        providers.into_iter().partition(CandidateProvider::is_http);
     let mut rules = meow_config::rule_provider::PrefetchedPayloads::new();
-    let mut pending = Vec::new();
     let preserve_files = document.get(REWRITE_PROVIDER_FILES).is_some();
-    for provider in &providers {
-        if provider.is_http() && !provider.path.exists() {
-            pending.push(provider);
-            continue;
-        }
+    let mut files = document
+        .get(REWRITE_PROVIDER_FILES)
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    for provider in &file_providers {
         let bytes = provider
             .read_payload(&provider.path)
             .map_err(|error| provider.error(error))?;
@@ -1200,30 +1297,72 @@ pub(crate) async fn stage_rewrite_providers(
             );
             let target = provider_path(core, &json!({"path":relative}), provider.name)
                 .map_err(|error| annotate_provider(error, provider.section, provider.name))?;
+            stage
+                .materialize(provider, target, &bytes)
+                .map_err(|error| provider.error(error))?;
             files[provider.section][provider.name] = json!(relative);
-            new_caches.push((provider, target, bytes));
         }
     }
+    let mut pending = Vec::new();
+    let mut cached_rules = HashMap::new();
+    for (index, provider) in http_providers.iter_mut().enumerate() {
+        if let Some(route) = provider.download_route(&raw).filter(|_| !preserve_files) {
+            let inputs = download_route_providers(&raw, &routes, route)
+                .into_iter()
+                .filter_map(|name| {
+                    let snapshot = files["proxy-providers"].get(name)?;
+                    Some((name, &effective["proxy-providers"][name], snapshot))
+                })
+                .collect::<Vec<_>>();
+            if !inputs.is_empty() {
+                let identity =
+                    serde_json::to_value(("file-route", &provider.mapping["path"], inputs))
+                        .map_err(anyhow::Error::from)?;
+                provider.rebind_http_cache(core, &mut files, identity)?;
+            }
+        }
+        let mut cache_hit = false;
+        for _ in 0..2 {
+            if !provider.path.exists() {
+                break;
+            }
+            let bytes = provider
+                .read_payload(&provider.path)
+                .map_err(|error| provider.error(error))?;
+            if seed_candidate_provider(&routes, &mut rules, provider, &bytes)
+                .await
+                .is_ok()
+            {
+                if provider.is_rule() {
+                    cached_rules.insert(provider.name, index);
+                }
+                cache_hit = true;
+                break;
+            }
+            provider.repair_http_cache(core, &mut files, &bytes)?;
+        }
+        if !cache_hit {
+            pending.push(index);
+        }
+    }
+    let mut new_caches = Vec::new();
     while !pending.is_empty() {
         let unloaded: HashSet<_> = pending
             .iter()
+            .map(|&index| &http_providers[index])
             .filter(|provider| !provider.is_rule())
             .map(|provider| provider.name)
             .collect();
-        let index = pending.iter().position(|provider| {
-            let egress = provider.mapping["proxy"]
-                .as_str()
-                .filter(|name| !name.is_empty())
-                .or_else(|| {
-                    provider
-                        .is_rule()
-                        .then(|| raw.proxies.as_deref()?.first()?["name"].as_str())
-                        .flatten()
-                });
-            !egress.is_some_and(|name| depends_on_unloaded_provider(&raw, name.trim(), &unloaded))
+        let index = pending.iter().position(|&index| {
+            let provider = &http_providers[index];
+            !provider.download_route(&raw).is_some_and(|name| {
+                download_route_providers(&raw, &routes, name)
+                    .iter()
+                    .any(|name| unloaded.contains(name))
+            })
         });
         let Some(index) = index else {
-            let blocked = pending[0];
+            let blocked = &http_providers[pending[0]];
             return Err(annotate_provider(
                 MethodError::new(
                     "unsupported_config",
@@ -1233,54 +1372,69 @@ pub(crate) async fn stage_rewrite_providers(
                 blocked.name,
             ));
         };
-        let provider = pending.remove(index);
-        let (proxy, headers) = if provider.is_rule() {
-            let definition = &raw.rule_providers.as_ref().unwrap()[provider.name];
-            (
-                routes.rule_provider_proxy(&raw, definition),
-                definition.header.as_ref(),
-            )
-        } else {
-            let definition = &raw.proxy_providers.as_ref().unwrap()[provider.name];
-            (
-                routes.download_proxy(definition.proxy.as_deref()),
-                definition.header.as_ref(),
-            )
-        };
-        let proxy = proxy.map_err(|error| provider.error(error))?;
-        let headers = headers.map(raw::flatten_header_map).unwrap_or_default();
-        let url = protocol::field(provider.mapping, "url")
-            .map_err(|error| annotate_provider(error, provider.section, provider.name))?;
-        let bytes = meow_config::internal_http::fetch(url, proxy.as_ref(), &headers)
-            .await
-            .map_err(|error| {
-                annotate_provider(
-                    update_error(provider.name, error),
-                    provider.section,
-                    provider.name,
-                )
-            })?;
+        let index = pending.remove(index);
+        let provider = &http_providers[index];
+        let bytes = provider.fetch(&routes, &raw).await?;
         seed_candidate_provider(&routes, &mut rules, provider, &bytes).await?;
-        new_caches.push((provider, provider.path.clone(), bytes));
+        new_caches.push((index, bytes));
     }
-    if !rules.is_empty() {
-        let rules = Arc::new(rules);
+    let mut rules = Arc::new(rules);
+    while !rules.is_empty() {
         let context = routes
             .rule_provider_context(&raw, Arc::clone(&rules))
             .await?;
+        let mut rejected = None;
+        let mut repairs = Vec::new();
         for (name, bytes) in rules.iter() {
-            let provider = providers
+            let definition = &raw.rule_providers.as_ref().unwrap()[name];
+            let Err(error) =
+                meow_config::validate_candidate_rule_provider(definition, bytes, &context)
+            else {
+                continue;
+            };
+            if let Some(index) = cached_rules.remove(name) {
+                repairs.push((index, bytes));
+                continue;
+            }
+            let provider = file_providers
                 .iter()
+                .chain(http_providers.iter())
                 .find(|provider| provider.is_rule() && provider.name == name)
                 .unwrap();
-            let definition = &raw.rule_providers.as_ref().unwrap()[name];
-            meow_config::validate_candidate_rule_provider(definition, bytes, &context)
-                .map_err(|error| provider.error(error))?;
+            rejected.get_or_insert_with(|| provider.error(error));
+        }
+        if repairs.is_empty() {
+            if let Some(error) = rejected {
+                return Err(error);
+            }
+            break;
+        }
+        let repaired = repairs
+            .into_iter()
+            .map(|(index, malformed)| {
+                http_providers[index].repair_http_cache(core, &mut files, malformed)?;
+                Ok(index)
+            })
+            .collect::<protocol::Result<Vec<_>>>()?;
+        let rules = Arc::get_mut(&mut rules).context("Provider validation retained payloads")?;
+        for index in repaired {
+            let provider = &http_providers[index];
+            let bytes = if provider.path.exists() {
+                provider
+                    .read_payload(&provider.path)
+                    .map_err(|error| provider.error(error))?
+            } else {
+                let fetched = provider.fetch(&routes, &raw).await?;
+                new_caches.push((index, fetched.clone()));
+                fetched
+            };
+            rules.insert(provider.name.to_owned(), bytes);
         }
     }
-    for (provider, path, bytes) in new_caches {
+    for (index, bytes) in new_caches {
+        let provider = &http_providers[index];
         stage
-            .materialize(provider, path, &bytes)
+            .materialize(provider, provider.path.clone(), &bytes)
             .map_err(|error| provider.error(error))?;
     }
     if files.as_object().is_some_and(|files| !files.is_empty()) {
@@ -1313,16 +1467,21 @@ fn managed_http_cache(path: &Value) -> bool {
         .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-fn depends_on_unloaded_provider(
-    raw: &raw::RawConfig,
-    name: &str,
-    unloaded: &HashSet<&str>,
-) -> bool {
+fn download_route_providers<'a>(
+    raw: &'a raw::RawConfig,
+    routes: &meow_config::CandidateProviderRoutes,
+    name: &'a str,
+) -> BTreeSet<&'a str> {
+    let mut providers = BTreeSet::new();
     let mut visited = HashSet::new();
     let mut names = vec![name];
+    let mut parsed = Vec::new();
     while let Some(name) = names.pop() {
         if !visited.insert(name) {
             continue;
+        }
+        if let Ok(Some(proxy)) = routes.download_proxy(Some(name)) {
+            parsed.push(proxy);
         }
         if let Some(group) = raw
             .proxy_groups
@@ -1330,15 +1489,39 @@ fn depends_on_unloaded_provider(
             .flatten()
             .find(|group| group.name == name)
         {
-            if group
-                .use_providers
-                .iter()
-                .flatten()
-                .any(|name| unloaded.contains(name.as_str()))
-            {
-                return true;
+            for provider in group.use_providers.iter().flatten().map(String::as_str) {
+                if !providers.insert(provider) {
+                    continue;
+                }
+                if let Some(definition) = raw
+                    .proxy_providers
+                    .as_ref()
+                    .and_then(|map| map.get(provider))
+                {
+                    let front = definition
+                        .override_
+                        .as_ref()
+                        .and_then(|map| map.get("dialer-proxy"))
+                        .and_then(Value::as_str)
+                        .or(definition.dialer_proxy.as_deref());
+                    names.extend(front.map(str::trim));
+                }
             }
             names.extend(group.proxies.iter().flatten().map(String::as_str));
+            names.extend(group.empty_fallback.as_deref());
+        } else if name == "GLOBAL" {
+            names.extend(
+                raw.proxy_groups
+                    .iter()
+                    .flatten()
+                    .map(|group| group.name.as_str()),
+            );
+            names.extend(
+                raw.proxies
+                    .iter()
+                    .flatten()
+                    .filter_map(|proxy| proxy["name"].as_str()),
+            );
         }
         if let Some(proxy) = raw
             .proxies
@@ -1346,10 +1529,37 @@ fn depends_on_unloaded_provider(
             .flatten()
             .find(|proxy| proxy["name"] == name)
         {
-            names.extend(proxy["dialer-proxy"].as_str());
+            names.extend(proxy["dialer-proxy"].as_str().map(str::trim));
         }
     }
-    false
+    // Parsed node handles carry the effective dialer after filtering and overrides.
+    let mut visited = HashSet::new();
+    while let Some(proxy) = parsed.pop() {
+        if !visited.insert(Arc::as_ptr(&proxy).cast::<()>()) {
+            continue;
+        }
+        let groups = proxy
+            .app_route_source_options()
+            .into_iter()
+            .flat_map(|options| &options.providers);
+        let node = proxy
+            .app_route_node()
+            .and_then(|node| node.provider.as_ref());
+        for provider in groups.chain(node) {
+            if let Some((name, _)) = raw
+                .proxy_providers
+                .as_ref()
+                .and_then(|providers| providers.get_key_value(provider.as_str()))
+            {
+                providers.insert(name.as_str());
+            }
+        }
+        if let Some((_, Some(dialer))) = proxy.app_route_dialer() {
+            parsed.push(dialer);
+        }
+        parsed.extend(proxy.member_proxies().into_iter().flatten());
+    }
+    providers
 }
 
 pub async fn clear_effect(core: &Core, arguments: &Value) -> protocol::Result<()> {
