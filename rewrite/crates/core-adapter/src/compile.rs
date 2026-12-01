@@ -20,6 +20,7 @@ struct BuildReply {
 pub(crate) async fn prepare(
     rpc: &impl CoreRpc,
     inputs: ProfileInputs,
+    provider_user_agent: Option<&str>,
 ) -> Result<PreparedConfig, AppError> {
     let Some(primary_profile) = inputs.enabled_ids.first().cloned() else {
         return Err(error(ErrorCode::ValidationFailed, "enabledIds"));
@@ -65,7 +66,10 @@ pub(crate) async fn prepare(
         return Err(issues.remove(0));
     }
 
-    let overrides = overrides(inputs.overrides)?;
+    let mut overrides = overrides(inputs.overrides)?;
+    if let Some(agent) = provider_user_agent {
+        overrides["global-ua"] = agent.into();
+    }
     let reply = rpc
         .call(
             "buildProfile",

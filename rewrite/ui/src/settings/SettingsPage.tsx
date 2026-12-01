@@ -98,6 +98,7 @@ function SubscriptionDownloadSettings({
             />
           </label>
           {!valid && <p role="alert" className="ios-detail text-error">请输入 1 到 512 个可打印的 ASCII 字符。</p>}
+          <p className="ios-detail">保存后用于订阅下载，并在下次应用配置或启动连接时用于未单独设置 User-Agent 的 Core Provider。</p>
           <label className="block space-y-2">
             <span className="font-medium">User-Agent 预设</span>
             <select

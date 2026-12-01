@@ -41,7 +41,7 @@ use crate::{
     diagnostics::{Diagnostic, Diagnostics, LOG_ID_PREFIX, RecordOperation},
     legacy_restore::LegacyRestores,
     profile_io::{NativeProfileIo, ProfileDialogs, SystemProfileDialogs},
-    sidecar::{LeaseRpc, Sidecar, prepare_loopback, require_authored_sources},
+    sidecar::{LeaseRpc, Sidecar, require_authored_sources},
     subscription_scheduler::SubscriptionScheduler,
 };
 
@@ -227,7 +227,7 @@ impl DesktopService {
             .map(|store| Arc::new(StoredProfiles(store)) as Arc<dyn AppliedProfileSource>);
         let runtime_home = home.join("core");
         fs::create_dir_all(&runtime_home)?;
-        let core = Arc::new(Sidecar::new(executable, runtime_home));
+        let core = Arc::new(Sidecar::new(executable, runtime_home, profiles.clone()));
         let host = DesktopHost::new_with_profile_source(
             BootConfig {
                 primary,
@@ -688,7 +688,7 @@ async fn apply_running_profile(
     let rpc = core.rpc(Some(live.lease.pid)).await?;
     let client = RustCoreClient::new(rpc.clone());
     let fault = || host.observe(HostStateEvent::CoreDisconnected(live.lease.clone()));
-    let candidate = match prepare_loopback(rpc.clone(), inputs).await {
+    let candidate = match core.prepare_loopback(rpc.clone(), inputs).await {
         Ok(candidate) => candidate,
         Err(error) => {
             if rpc.disconnected() {

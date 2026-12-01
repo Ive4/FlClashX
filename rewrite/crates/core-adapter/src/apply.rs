@@ -18,6 +18,15 @@ impl<R: CoreRpc> RustCoreClient<R> {
         Self { rpc }
     }
 
+    /// Apply the host's User-Agent before the Core calculates Provider cache identities.
+    pub async fn prepare_with_provider_user_agent(
+        &self,
+        inputs: ProfileInputs,
+        user_agent: &str,
+    ) -> Result<PreparedConfig, AppError> {
+        compile::prepare(&self.rpc, inputs, Some(user_agent)).await
+    }
+
     /// Recover the last committed config after the host initializes a new Core.
     pub async fn recover(&self) -> Result<CoreSnapshot, AppError> {
         let recovered = self
@@ -114,7 +123,7 @@ struct CommitReply {
 #[async_trait]
 impl<R: CoreRpc> CorePort for RustCoreClient<R> {
     async fn prepare(&self, inputs: ProfileInputs) -> Result<PreparedConfig, AppError> {
-        compile::prepare(&self.rpc, inputs).await
+        compile::prepare(&self.rpc, inputs, None).await
     }
 
     async fn activate(

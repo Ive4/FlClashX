@@ -10,6 +10,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flclash_config_data::ProfileStore;
 use flclash_contracts::{
     config::{ApplyReceipt, ProfileInputs},
     model::{AppError, ErrorCode, ProfileId, ProfileRevision},
@@ -46,15 +47,21 @@ type ActiveChild = Arc<Mutex<Option<(u32, Ready)>>>;
 pub(crate) struct Sidecar {
     executable: PathBuf,
     home: PathBuf,
+    profiles: Option<Arc<ProfileStore>>,
     child: ActiveChild,
     pub(crate) mutations: AsyncMutex<()>,
 }
 
 impl Sidecar {
-    pub(crate) fn new(executable: PathBuf, home: PathBuf) -> Self {
+    pub(crate) fn new(
+        executable: PathBuf,
+        home: PathBuf,
+        profiles: Option<Arc<ProfileStore>>,
+    ) -> Self {
         Self {
             executable,
             home,
+            profiles,
             child: Arc::default(),
             mutations: AsyncMutex::new(()),
         }
@@ -101,7 +108,7 @@ impl Sidecar {
         let pid = child.id().ok_or(RpcError::Transport)?;
         let result = async {
             let rpc = connect_ephemeral(endpoint, pid, validation_home.path()).await?;
-            let candidate = prepare_loopback(rpc.clone(), inputs).await?;
+            let candidate = self.prepare_loopback(rpc.clone(), inputs).await?;
             require_authored_sources(&candidate, authored)?;
             let document: Value = serde_json::from_str(&candidate.compiled_content)
                 .map_err(|_| RpcError::Protocol)?;
@@ -331,48 +338,62 @@ impl Endpoint {
     }
 }
 
-pub(crate) async fn prepare_loopback(
-    rpc: LeaseRpc,
-    mut inputs: ProfileInputs,
-) -> Result<PreparedConfig, AppError> {
-    inputs.overrides.allow_lan = Some(false);
-    let mut prepared = RustCoreClient::new(rpc).prepare(inputs).await?;
-    let mut document: serde_json::Map<String, Value> =
-        serde_json::from_str(&prepared.compiled_content).map_err(|_| RpcError::Protocol)?;
-    for key in [
-        "external-controller",
-        "external-controller-tls",
-        "external-controller-unix",
-        "external-controller-pipe",
-        "listeners",
-        "redir-port",
-        "tproxy-port",
-        "port",
-        "socks-port",
-    ] {
-        document.remove(key);
+impl Sidecar {
+    pub(crate) async fn prepare_loopback(
+        &self,
+        rpc: LeaseRpc,
+        mut inputs: ProfileInputs,
+    ) -> Result<PreparedConfig, AppError> {
+        let user_agent = match &self.profiles {
+            Some(profiles) => {
+                let profiles = profiles.clone();
+                tokio::task::spawn_blocking(move || profiles.subscription_user_agent())
+                    .await
+                    .map_err(|_| RpcError::Transport)??
+            }
+            None => Default::default(),
+        };
+        inputs.overrides.allow_lan = Some(false);
+        let mut prepared = RustCoreClient::new(rpc)
+            .prepare_with_provider_user_agent(inputs, user_agent.header_value())
+            .await?;
+        let mut document: serde_json::Map<String, Value> =
+            serde_json::from_str(&prepared.compiled_content).map_err(|_| RpcError::Protocol)?;
+        for key in [
+            "external-controller",
+            "external-controller-tls",
+            "external-controller-unix",
+            "external-controller-pipe",
+            "listeners",
+            "redir-port",
+            "tproxy-port",
+            "port",
+            "socks-port",
+        ] {
+            document.remove(key);
+        }
+        document.insert("bind-address".into(), json!("127.0.0.1"));
+        document.insert("tun".into(), json!({"enable":false}));
+        if let Some(dns) = document.get_mut("dns").and_then(Value::as_object_mut) {
+            dns.remove("listen");
+        }
+        if document
+            .get("mixed-port")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            == 0
+        {
+            document.insert("mixed-port".into(), json!(7890));
+        }
+        prepared.compiled_content = Value::Object(document).to_string();
+        Ok(prepared)
     }
-    document.insert("bind-address".into(), json!("127.0.0.1"));
-    document.insert("tun".into(), json!({"enable":false}));
-    if let Some(dns) = document.get_mut("dns").and_then(Value::as_object_mut) {
-        dns.remove("listen");
-    }
-    if document
-        .get("mixed-port")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        == 0
-    {
-        document.insert("mixed-port".into(), json!(7890));
-    }
-    prepared.compiled_content = Value::Object(document).to_string();
-    Ok(prepared)
 }
 
 #[async_trait]
 impl CorePort for Sidecar {
     async fn prepare(&self, inputs: ProfileInputs) -> Result<PreparedConfig, AppError> {
-        prepare_loopback(self.rpc(None).await?, inputs).await
+        self.prepare_loopback(self.rpc(None).await?, inputs).await
     }
 
     async fn activate(

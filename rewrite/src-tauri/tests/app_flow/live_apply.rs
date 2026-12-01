@@ -2,6 +2,147 @@ use super::*;
 
 #[test]
 #[ignore = "requires the verified packaged Core sidecar"]
+fn shared_user_agent_reaches_core_providers_on_start_live_apply_and_restart() {
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().join("unused-profile"),
+        selections: Default::default(),
+    });
+    let mixed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = mixed.local_addr().unwrap().port();
+    drop(mixed);
+
+    let origin = block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let address = origin.local_addr().unwrap();
+    let (headers, observed) = mpsc::channel();
+    let server = spawn(async move {
+        while let Ok((mut stream, _)) = origin.accept().await {
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+                assert!(request.len() < 8192);
+            }
+            let request = std::str::from_utf8(&request).unwrap();
+            let mut lines = request.lines();
+            let path = lines.next().unwrap().split_whitespace().nth(1).unwrap();
+            let agent = lines
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("user-agent")
+                        .then_some(value.trim())
+                })
+                .unwrap();
+            if headers.send((path.to_owned(), agent.to_owned())).is_err() {
+                break;
+            }
+            let body = if path == "/rules" {
+                "fixture.test\n"
+            } else {
+                "proxies: [{name: remote, type: socks5, server: 127.0.0.1, port: 1080}]\n"
+            };
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    let document = |path| {
+        format!(
+            "mixed-port: {port}\nglobal-ua: Authored/1\n\
+             proxy-providers:\n  fixture: {{type: http, url: 'http://{address}/{path}', interval: 3600}}\n\
+             rule-providers:\n  explicit: {{type: http, behavior: domain, format: text, url: 'http://{address}/rules', interval: 3600, header: {{uSeR-aGeNt: [Per-Provider/1]}}}}\n\
+             rules: ['RULE-SET,explicit,DIRECT', 'MATCH,DIRECT']\n"
+        )
+    };
+    let boot = document("boot");
+    let local = home.path().join("profile.yaml");
+    std::fs::write(&local, &boot).unwrap();
+    let (app, window, service) =
+        profile_window_with_core(home.path(), core.clone(), dialogs.clone());
+    let config =
+        || invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap()["state"]["config"].clone();
+    let save_agent = |request, agent| {
+        let settings = read(&window, "settings", json!({"kind":"get"})).unwrap();
+        let expected = settings["settings"]["revision"].clone();
+        write(&window, request, "settings", json!({
+            "kind":"save","expected":expected,"patch":{"network":{"subscriptionUserAgent":agent}}
+        })).unwrap();
+    };
+    let custom = |value| json!({"kind":"custom","value":value});
+    let start = json!({"kind":"setConnection","running":true});
+    save_agent(1330, custom("Shared/1"));
+    write(&window, 1331, "runtime", start.clone()).unwrap();
+
+    let mut boot_headers = std::collections::BTreeMap::new();
+    while boot_headers.len() < 2 {
+        let (path, agent) = observed
+            .recv_timeout(WAIT)
+            .expect("initial Provider requests");
+        boot_headers.insert(path, agent);
+    }
+    assert_eq!(boot_headers["/boot"], "Shared/1");
+    assert_eq!(boot_headers["/rules"], "Per-Provider/1");
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), boot);
+
+    let live = document("live");
+    let imported = write(
+        &window,
+        1332,
+        "profiles",
+        json!({
+            "kind":"import","items":[{"kind":"text","content":live}]
+        }),
+    )
+    .unwrap();
+    let id = &imported["reply"]["results"][0]["profile"]["id"];
+    write(
+        &window,
+        1333,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[id]}),
+    )
+    .unwrap();
+    save_agent(1334, custom("Shared/2"));
+    let revision = config();
+    write(&window, 1335, "profiles", json!({
+        "kind":"apply","expected":revision["runningRevision"],"revision":revision["savedRevision"]
+    })).unwrap();
+    let expect_live = |expected| loop {
+        let (path, agent) = observed.recv_timeout(WAIT).expect("live Provider request");
+        if path == "/live" {
+            assert_eq!(agent, expected);
+            break;
+        }
+    };
+    expect_live("Shared/2");
+    let detail = read(&window, "profiles", json!({"kind":"detail","id":id})).unwrap();
+    assert_eq!(detail["reply"]["detail"]["draft"]["content"], live);
+
+    save_agent(1336, json!({"kind":"default"}));
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+    while observed.try_recv().is_ok() {}
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    let settings = read(&window, "settings", json!({"kind":"get"})).unwrap();
+    assert_eq!(
+        settings["settings"]["network"]["subscriptionUserAgent"]["kind"],
+        "default"
+    );
+    write(&window, 1337, "runtime", start).unwrap();
+    expect_live("FlClashX");
+    assert_eq!(
+        read(&window, "profiles", json!({"kind":"detail","id":id})).unwrap(),
+        detail
+    );
+    block_on(service.shutdown()).unwrap();
+    server.abort();
+}
+
+#[test]
+#[ignore = "requires the verified packaged Core sidecar"]
 fn live_apply_commits_new_relay_and_rolls_back_a_failed_receipt() {
     let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
     let home = tempfile::tempdir().unwrap();
