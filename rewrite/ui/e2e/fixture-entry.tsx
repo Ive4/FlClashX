@@ -4,7 +4,7 @@ import scenarios from '../../fixtures/v1/scenarios.json';
 import { contractError, parseEvent, parseSnapshot } from '../src/api/bridge';
 import type {
   ActiveConfig, AppSnapshot, ApplyReceipt, GroupRef, ImportItem, ImportResult, IntentDisposition, NodeRef, NodeSummary,
-  EditorAction, EditorDocumentId, EditorWriteReply,
+  EditorAction, EditorDocumentId, EditorQuery, EditorWriteReply,
   ProfileAction, ProfileDetail, ProfileDraft, ProfileId, ProfileRevision, ProfileSummary, ProfileWriteReply, ReadReply,
   RecordAction, RecordWriteReply,
   ReadRequest, RecordRow, RuntimeAction, RuntimeDelta, RuntimeState, RuntimeWriteReply, SettingsAction, SettingsState,
@@ -157,7 +157,9 @@ function getProfile(id: ProfileId): ProfileDetail {
   return profile;
 }
 
-const editorDocuments = new Map<EditorDocumentId, { text: string; version: number; generation: number }>();
+const editorDocuments = new Map<EditorDocumentId, {
+  original: string; text: string; version: number; generations: Map<EditorQuery['kind'], number>;
+}>();
 let pausedEditorQuery = false;
 
 function writeEditor(requestId: WriteRequest['requestId'], action: EditorAction): EditorWriteReply {
@@ -166,9 +168,8 @@ function writeEditor(requestId: WriteRequest['requestId'], action: EditorAction)
       const profile = getProfile(action.id);
       if (profile.summary.draftRevision !== action.expected) throw contractError('version_conflict');
       if (!isEditorDocumentId(requestId)) throw contractError('validation_failed');
-      editorDocuments.set(requestId, {
-        text: profile.draft.content.replace(/\r\n?/g, '\n'), version: 0, generation: 0,
-      });
+      const text = profile.draft.content.replace(/\r\n?/g, '\n');
+      editorDocuments.set(requestId, { original: text, text, version: 0, generations: new Map() });
       return { kind: 'opened', document: requestId, version: 0 };
     }
     case 'replace': {
@@ -291,14 +292,14 @@ async function read(request: ReadRequest): Promise<ReadReply> {
       };
     }
     case 'editor': {
-      if (request.query.kind !== 'matchingBracket') throw contractError('unsupported_config');
-      const { document: handle, version, generation, offset } = request.query;
+      const { query } = request;
+      const { document: handle, version, generation } = query;
       const editor = editorDocuments.get(handle);
       if (!editor) throw contractError('stale_session');
       if (version !== editor.version) throw contractError('version_conflict');
-      if (generation <= editor.generation) throw contractError('stale_session');
-      editor.generation = generation;
-      const match = matchingBracket(editor.text, offset);
+      if (generation <= (editor.generations.get(query.kind) ?? 0)) throw contractError('stale_session');
+      editor.generations.set(query.kind, generation);
+      const text = editor.text;
       if (fixtureName === 'editorPending' && !pausedEditorQuery) {
         pausedEditorQuery = true;
         document.documentElement.dataset.pendingEditor = handle;
@@ -307,7 +308,40 @@ async function read(request: ReadRequest): Promise<ReadReply> {
         });
         document.documentElement.dataset.returnedEditor = handle;
       }
-      return { kind: 'editor', reply: { kind: 'matchingBracket', document: handle, version, generation, offset: match } };
+      const stamp = { document: handle, version, generation };
+      if (query.kind === 'matchingBracket') {
+        return { kind: 'editor', reply: { kind: query.kind, ...stamp, offset: matchingBracket(text, query.offset) } };
+      }
+      if (query.kind === 'wordCompletions') {
+        const words = [...new Set(text.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? [])]
+          .filter((word) => word.startsWith(query.prefix)).sort();
+        return { kind: 'editor', reply: { kind: query.kind, ...stamp, words } };
+      }
+      if (query.kind === 'folds' || query.kind === 'guides') {
+        const lines = text.split('\n');
+        const folds = lines.slice(query.firstLine, query.firstLine + query.lineCount).flatMap((line, offset) => {
+          if (!line.trimEnd().endsWith(':')) return [];
+          const indent = line.length - line.trimStart().length;
+          const startLine = query.firstLine + offset;
+          let endLine = startLine;
+          for (const next of lines.slice(startLine + 1)) {
+            if (next.length - next.trimStart().length <= indent) break;
+            endLine++;
+          }
+          return endLine === startLine ? [] : [{ startLine, endLine, indent }];
+        });
+        if (query.kind === 'guides') {
+          const guides = folds.map(({ startLine, endLine, indent }) => ({
+            startLine, endLine: endLine + 1, indentLevel: Math.floor(indent / Math.max(query.tabSize, 1)), leadingSpaces: indent,
+          }));
+          return { kind: 'editor', reply: { kind: query.kind, ...stamp, guides } };
+        }
+        return { kind: 'editor', reply: { kind: query.kind, ...stamp,
+          folds: folds.map(({ startLine, endLine }) => ({ startLine, endLine })),
+        } };
+      }
+      const same = text.slice(0, query.start) + query.text + text.slice(query.end) === editor.original;
+      return { kind: 'editor', reply: { kind: query.kind, ...stamp, same } };
     }
     case 'records': {
       const { query } = request;

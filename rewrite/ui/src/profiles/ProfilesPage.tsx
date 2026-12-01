@@ -40,7 +40,10 @@ function EditForm({
     setScriptPending(undefined);
     setScriptStatus(undefined);
     setSavedScriptRevision(detail.savedScriptRevision);
-    return () => { script.current = null; };
+    return () => {
+      script.current = null;
+      editGeneration.current++;
+    };
   }, [client, detail.summary.id, detail.summary.draftRevision, detail.savedScriptRevision, enabled, subscriber]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -54,11 +57,17 @@ function EditForm({
       return;
     }
     busy.current = true;
-    editGeneration.current++;
-    editor.cancelMatch();
+    const submitted = ++editGeneration.current;
+    editor.cancelQuery();
     setPending(true);
     setError(undefined);
     try {
+      const unchanged = label === detail.draft.label && detail.issues.length === 0 && await editor.sameAsOpen(content);
+      if (submitted !== editGeneration.current) return;
+      if (unchanged) {
+        onSaved();
+        return;
+      }
       const reply = await client.write({
         requestId: newRequestId(),
         action: {
@@ -69,7 +78,7 @@ function EditForm({
           },
         },
       });
-      if (reply.kind === 'profiles' && reply.reply.kind === 'saveDraft') onSaved();
+      if (submitted === editGeneration.current && reply.kind === 'profiles' && reply.reply.kind === 'saveDraft') onSaved();
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
@@ -151,6 +160,7 @@ function EditForm({
           disabled={!enabled || pending}
           spellCheck={false}
           autoComplete="off"
+          onSelect={editor.checkSelection}
           onChange={(event) => {
             editGeneration.current++;
             setScriptStatus(undefined);
@@ -167,7 +177,13 @@ function EditForm({
         role={scriptStatus.error ? 'alert' : 'status'}>{scriptStatus.message}</p>}
       <div className="flex flex-wrap justify-between gap-2">
         <Button type="button" variant="outline" disabled={!enabled || pending || !editor.ready}
-          onClick={() => void editor.findBracket()}>跳转到匹配括号</Button>
+          onClick={() => void editor.queryIndex('matchingBracket')}>跳转到匹配括号</Button>
+        {detail.draft.format === 'yaml' && <>
+          <Button type="button" variant="outline" disabled={!enabled || pending || !editor.ready}
+            aria-expanded={editor.index?.kind === 'words'} onClick={() => void editor.queryIndex('wordCompletions')}>词语补全</Button>
+          <Button type="button" variant="outline" disabled={!enabled || pending || !editor.ready}
+            aria-expanded={editor.index?.kind === 'blocks'} onClick={() => void editor.queryIndex('folds')}>结构导航</Button>
+        </>}
         {canRunScript && <>
           <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
             onClick={() => void handleScript('file')}>{scriptPending === 'file' ? '正在运行脚本' : '运行 JavaScript'}</Button>
@@ -178,6 +194,28 @@ function EditForm({
         </>}
         <Button type="submit" disabled={!enabled || pending}>{pending ? '正在保存' : '保存'}</Button>
       </div>
+      {editor.index?.kind === 'words' && (
+        <ul aria-label="可补全的词" className="flex list-none flex-wrap gap-2 p-0">
+          {editor.index.options.map((word) => <li key={word}>
+            <Button type="button" variant="plain" disabled={!enabled || pending} onClick={() => {
+              if (editor.insertWord(word)) {
+                editGeneration.current++;
+                setScriptStatus(undefined);
+              }
+            }}>{word}</Button>
+          </li>)}
+        </ul>
+      )}
+      {editor.index?.kind === 'blocks' && (
+        <ul aria-label="结构区块" className="flex list-none flex-wrap gap-2 p-0">
+          {editor.index.options.map(({ startLine, endLine, offset, indentLevel }) => <li key={startLine}>
+            <Button type="button" variant="plain" disabled={!enabled || pending}
+              onClick={() => editor.jumpToBlock(offset)}>
+              第 {startLine + 1}–{endLine + 1} 行{indentLevel > 0 && ` · 缩进 ${indentLevel} 层`}
+            </Button>
+          </li>)}
+        </ul>
+      )}
     </form>
   );
 }

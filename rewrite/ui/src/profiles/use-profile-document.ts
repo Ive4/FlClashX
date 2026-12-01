@@ -1,10 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 
 import { contractError, newRequestId, type AppClient } from '../api/bridge';
-import type { EditorDocumentId, ProfileDetail } from '../api/generated';
+import type { EditorDocumentId, EditorQuery, ProfileDetail } from '../api/generated';
 import { isEditorDocumentId } from '../api/generated.validators';
 import { errorMessage } from '../shell/errors';
-import type { ProfileDiffReply, ProfileDiffRequest, ProfilePatch } from './profile-edit';
+import { completionAt, type ProfileDiffReply, type ProfileDiffRequest, type ProfilePatch } from './profile-edit';
 
 const CHUNK_UTF16_UNITS = 4 * 1024 * 1024;
 
@@ -22,9 +22,15 @@ type EditorLifetime = {
 };
 
 type Feedback = { kind: 'error' | 'status'; message: string };
+type IndexOptions = { current: () => boolean } & (
+  | { kind: 'words'; options: string[]; start: number; end: number }
+  | { kind: 'blocks'; options: { startLine: number; endLine: number; offset: number; indentLevel: number }[] }
+);
 
 function createProfileDiff(seed: string) {
   let worker: Worker | undefined;
+  let disposed = false;
+  let queue: Promise<void> = Promise.resolve();
   let pending: { resolve: (reply: ProfileDiffReply) => void; reject: (reason: unknown) => void } | undefined;
 
   function stop(reason: unknown) {
@@ -53,33 +59,52 @@ function createProfileDiff(seed: string) {
     return exchange(target, { kind });
   }
 
+  async function startWorker() {
+    if (disposed) throw contractError('stale_session');
+    if (worker) return worker;
+    const opened = new Worker(new URL('./profile-edit.worker.ts', import.meta.url), { type: 'module' });
+    worker = opened;
+    opened.onmessage = ({ data }: MessageEvent<ProfileDiffReply>) => {
+      if (worker !== opened) return;
+      pending?.resolve(data);
+      pending = undefined;
+    };
+    const failed = () => {
+      if (worker === opened) stop(contractError('unsupported_config'));
+    };
+    opened.onerror = failed;
+    opened.onmessageerror = failed;
+    await transfer(opened, 'seed', seed);
+    return opened;
+  }
+
+  function run<T>(operation: () => Promise<T>): Promise<T> {
+    const result = queue.then(operation);
+    queue = result.then(() => {}, () => {});
+    return result;
+  }
+
   return {
-    async change(text: string): Promise<ProfilePatch> {
-      let target = worker;
-      if (!target) {
-        const opened = new Worker(new URL('./profile-edit.worker.ts', import.meta.url), { type: 'module' });
-        target = worker = opened;
-        opened.onmessage = ({ data }: MessageEvent<ProfileDiffReply>) => {
-          if (worker !== opened) return;
-          pending?.resolve(data);
-          pending = undefined;
-        };
-        const failed = () => {
-          if (worker === opened) stop(contractError('unsupported_config'));
-        };
-        opened.onerror = failed;
-        opened.onmessageerror = failed;
-        await transfer(opened, 'seed', seed);
-      }
-      const reply = await transfer(target, 'change', text);
-      if (reply.kind !== 'patch') throw contractError('validation_failed');
-      return reply.patch;
+    change(text: string): Promise<ProfilePatch> {
+      return run(async () => {
+        const reply = await transfer(await startWorker(), 'change', text);
+        if (reply.kind !== 'patch') throw contractError('validation_failed');
+        return reply.patch;
+      });
+    },
+    lineWindow(offset: number) {
+      return run(async () => {
+        const reply = await exchange(await startWorker(), { kind: 'lineWindow', offset });
+        if (reply.kind !== 'lineWindow') throw contractError('validation_failed');
+        return reply;
+      });
     },
     commit(text: string) {
       seed = text;
       worker?.postMessage({ kind: 'commit' } satisfies ProfileDiffRequest);
     },
     dispose() {
+      disposed = true;
       stop(contractError('stale_session'));
     },
   };
@@ -108,6 +133,14 @@ function synchronize(editor: EditorLifetime): Promise<void> {
   return editor.syncing;
 }
 
+async function readIndex(client: AppClient, query: EditorQuery) {
+  const result = await client.read({ kind: 'editor', query });
+  if (result.kind !== 'editor') return undefined;
+  const reply = result.reply;
+  return reply.kind === query.kind && reply.document === query.document
+    && reply.version === query.version && reply.generation === query.generation ? reply : undefined;
+}
+
 export function useProfileDocument({
   client, detail, enabled, subscriber,
 }: { client: AppClient; detail: ProfileDetail; enabled: boolean; subscriber: number }) {
@@ -116,12 +149,14 @@ export function useProfileDocument({
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const [ready, setReady] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>();
+  const [index, setIndex] = useState<IndexOptions>();
   const { id, draftRevision } = detail.summary;
   const seed = detail.draft.content;
 
   useLayoutEffect(() => {
     setReady(false);
     setFeedback(undefined);
+    setIndex(undefined);
     if (!enabled) return;
     const requestId = newRequestId();
     if (!isEditorDocumentId(requestId)) return;
@@ -156,7 +191,7 @@ export function useProfileDocument({
     const editor = lifetime.current;
     if (!editor) return;
     editor.latest = value;
-    cancelMatch();
+    cancelQuery();
     setFeedback(undefined);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => {
@@ -166,46 +201,115 @@ export function useProfileDocument({
     }, 40);
   }
 
-  function cancelMatch() {
+  function cancelQuery() {
     if (lifetime.current) lifetime.current.generation++;
+    setIndex(undefined);
   }
 
-  async function findBracket() {
+  async function queryIndex(kind: 'matchingBracket' | 'wordCompletions' | 'folds') {
     const element = textarea.current;
     const editor = lifetime.current;
     if (!element || !editor || !ready) return;
     const { selectionStart, selectionEnd, value } = element;
     editor.latest = value;
     const generation = ++editor.generation;
-    const stillCurrent = () => !editor.disposed && editor.generation === generation
+    const matchesCaret = () => !editor.disposed && editor.generation === generation && element.value === value
       && element.selectionStart === selectionStart && element.selectionEnd === selectionEnd;
-    const atCursor = value[selectionStart];
-    const beforeCursor = value[selectionStart - 1];
-    const offset = atCursor && '{}[]()'.includes(atCursor) ? selectionStart
-      : beforeCursor && '{}[]()'.includes(beforeCursor) ? selectionStart - 1 : selectionStart;
 
+    setIndex(undefined);
     setFeedback(undefined);
+    const word = kind === 'wordCompletions' && selectionStart === selectionEnd
+      ? completionAt(value, selectionStart) : undefined;
+    if (kind === 'wordCompletions' && !word) {
+      setFeedback({ kind: 'status', message: '光标前没有可补全的词' });
+      return;
+    }
     try {
       await synchronize(editor);
-      if (!stillCurrent()) return;
-      const result = await client.read({
-        kind: 'editor', query: {
-          kind: 'matchingBracket', document: editor.document, version: editor.version, generation, offset,
-        },
-      });
-      if (!stillCurrent() || result.kind !== 'editor' || result.reply.kind !== 'matchingBracket'
-        || element.value !== value) return;
-      const matched = result.reply.offset;
-      if (matched === null) {
-        setFeedback({ kind: 'status', message: '未找到匹配括号' });
-        return;
+      if (!matchesCaret()) return;
+      const stamp = { document: editor.document, version: editor.version, generation };
+      const current = () => matchesCaret() && editor.version === stamp.version;
+      const lines = kind === 'folds' ? await editor.diff.lineWindow(selectionStart) : undefined;
+      if (!current()) return;
+      let query: EditorQuery;
+      if (lines) {
+        query = { kind: 'folds', ...stamp, firstLine: lines.firstLine, lineCount: lines.offsets.length, tabSize: 2 };
+      } else if (word) {
+        query = { kind: 'wordCompletions', ...stamp, prefix: word.prefix };
+      } else {
+        const atCursor = value[selectionStart];
+        const beforeCursor = value[selectionStart - 1];
+        const offset = atCursor && '{}[]()'.includes(atCursor) ? selectionStart
+          : beforeCursor && '{}[]()'.includes(beforeCursor) ? selectionStart - 1 : selectionStart;
+        query = { kind: 'matchingBracket', ...stamp, offset };
       }
-      element.focus({ preventScroll: true });
-      element.setSelectionRange(matched, matched + 1);
+      const reply = await readIndex(client, query);
+      if (!reply || !current()) return;
+      if (reply.kind === 'wordCompletions' && word) {
+        const options = reply.words.filter((item) => item !== word.prefix && item.startsWith(word.prefix)).slice(0, 12);
+        if (options.length) setIndex({ kind: 'words', options, current, start: word.start, end: word.end });
+        else setFeedback({ kind: 'status', message: '没有可补全的词' });
+      } else if (reply.kind === 'folds' && query.kind === 'folds' && lines) {
+        const guideReply = reply.folds.length
+          ? await readIndex(client, { ...query, kind: 'guides' }).catch(() => undefined) : undefined;
+        if (!current()) return;
+        const levels = new Map(guideReply?.kind === 'guides'
+          ? guideReply.guides.map((guide) => [guide.startLine, guide.indentLevel]) : []);
+        const options = reply.folds.flatMap(({ startLine, endLine }) => {
+          const offset = lines.offsets[startLine - lines.firstLine];
+          return offset === undefined ? [] : [{ startLine, endLine, offset, indentLevel: levels.get(startLine) ?? 0 }];
+        });
+        if (options.length) setIndex({ kind: 'blocks', options, current });
+        else setFeedback({ kind: 'status', message: '光标附近没有结构区块' });
+      } else if (reply.kind === 'matchingBracket') {
+        if (reply.offset === null) setFeedback({ kind: 'status', message: '未找到匹配括号' });
+        else {
+          element.focus({ preventScroll: true });
+          element.setSelectionRange(reply.offset, reply.offset + 1);
+        }
+      }
     } catch (reason) {
-      if (stillCurrent() && element.value === value) setFeedback({ kind: 'error', message: errorMessage(reason) });
+      if (matchesCaret()) setFeedback({ kind: 'error', message: errorMessage(reason) });
     }
   }
 
-  return { textarea, ready, feedback, changed, cancelMatch, findBracket };
+  async function sameAsOpen(text: string): Promise<boolean> {
+    const editor = lifetime.current;
+    if (!editor || !ready) return false;
+    editor.latest = text;
+    const generation = ++editor.generation;
+    const current = () => !editor.disposed && editor.generation === generation && editor.latest === text;
+    try {
+      await synchronize(editor);
+      if (!current()) return false;
+      const { document, version } = editor;
+      const reply = await readIndex(client, { kind: 'sameText', document, version, generation, start: 0, end: 0, text: '' });
+      return current() && editor.version === version && reply?.kind === 'sameText' && reply.same;
+    } catch {
+      return false;
+    }
+  }
+
+  function insertWord(word: string): boolean {
+    const element = textarea.current;
+    if (!element || index?.kind !== 'words' || !index.current() || !index.options.includes(word)) return false;
+    element.focus({ preventScroll: true });
+    element.setRangeText(word, index.start, index.end, 'end');
+    changed(element.value);
+    return true;
+  }
+
+  function jumpToBlock(offset: number) {
+    const element = textarea.current;
+    if (!element || index?.kind !== 'blocks' || !index.current()) return;
+    element.focus({ preventScroll: true });
+    element.setSelectionRange(offset, offset);
+    cancelQuery();
+  }
+
+  function checkSelection() {
+    if (index && !index.current()) cancelQuery();
+  }
+
+  return { textarea, ready, feedback, index, changed, cancelQuery, checkSelection, queryIndex, insertWord, jumpToBlock, sameAsOpen };
 }

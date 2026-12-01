@@ -1,4 +1,4 @@
-import { wellFormedProfileText, type ProfileDiffReply, type ProfileDiffRequest, type ProfilePatch } from './profile-edit';
+import { wellFormedProfileText, type ProfileDiffReply, type ProfileDiffRequest, type ProfileLineWindow, type ProfilePatch } from './profile-edit';
 
 function splitsPair(text: string, index: number): boolean {
   const next = text.charCodeAt(index);
@@ -27,6 +27,24 @@ let previous = '';
 let candidate = '';
 const chunks: string[] = [];
 
+function lineWindow(text: string, offset: number): ProfileLineWindow {
+  let current = 0;
+  let line = 0;
+  const offsets: number[] = [];
+  for (let end = text.indexOf('\n'); end >= 0 && end < offset; end = text.indexOf('\n', current)) {
+    offsets.push(current);
+    if (offsets.length > 8) offsets.shift();
+    current = end + 1;
+    line++;
+  }
+  const firstLine = line - offsets.length;
+  offsets.push(current);
+  for (let end = text.indexOf('\n', current); end >= 0 && offsets.length < 40; end = text.indexOf('\n', end + 1)) {
+    offsets.push(end + 1);
+  }
+  return { firstLine, offsets };
+}
+
 function finishText() {
   const text = chunks.join('');
   chunks.length = 0;
@@ -53,6 +71,9 @@ globalThis.onmessage = ({ data }: MessageEvent<ProfileDiffRequest>) => {
       break;
     case 'commit':
       previous = candidate;
+      break;
+    case 'lineWindow':
+      reply({ kind: 'lineWindow', ...lineWindow(previous, data.offset) });
       break;
   }
 };
