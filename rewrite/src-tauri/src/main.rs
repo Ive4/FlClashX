@@ -25,7 +25,7 @@ struct RuntimeHost {
 struct Startup {
     home: LockedHome,
     #[cfg(windows)]
-    activation: windows_activation::Listener,
+    activation: Option<windows_activation::Listener>,
 }
 
 fn main() -> std::process::ExitCode {
@@ -80,17 +80,18 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(windows)]
             {
                 windows_tray::setup(app.handle())?;
-                let handle = app.handle().clone();
-                let mut listener = startup.activation;
-                let worker = tauri::async_runtime::spawn(async move {
-                    if let Err(error) = listener
-                        .serve(|reply| windows_tray::activate(&handle, reply))
-                        .await
-                    {
-                        eprintln!("Repeat-launch listener stopped: {error}");
-                    }
-                });
-                *app.state::<RuntimeHost>().activation.lock().unwrap() = Some(worker);
+                if let Some(mut listener) = startup.activation {
+                    let handle = app.handle().clone();
+                    let worker = tauri::async_runtime::spawn(async move {
+                        if let Err(error) = listener
+                            .serve(|reply| windows_tray::activate(&handle, reply))
+                            .await
+                        {
+                            eprintln!("Repeat-launch listener stopped: {error}");
+                        }
+                    });
+                    *app.state::<RuntimeHost>().activation.lock().unwrap() = Some(worker);
+                }
             }
             #[cfg(not(windows))]
             tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
@@ -114,7 +115,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
     };
     #[cfg(windows)]
     let activation =
-        tauri::async_runtime::block_on(async { windows_activation::Listener::bind(&home) })?;
+        tauri::async_runtime::block_on(async { windows_activation::Listener::optional(&home) });
     app.manage(Mutex::new(Some(Startup {
         home,
         #[cfg(windows)]

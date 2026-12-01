@@ -160,11 +160,10 @@ impl Shell {
                 if self.background.authorizes_viewer(session.credential)
                     && let Some(window) = app.get_webview_window("main")
                 {
-                    return window
-                        .unminimize()
-                        .and_then(|_| window.show())
-                        .and_then(|_| window.set_focus())
-                        .is_ok();
+                    if window.unminimize().and_then(|_| window.show()).is_err() {
+                        return false;
+                    }
+                    return focus_visible(&window);
                 }
                 return false;
             }
@@ -229,7 +228,7 @@ impl Shell {
                 let credential = session.credential;
                 self.viewer = Viewer::Open(session);
                 self.readiness.opened(credential);
-                self.complete_activation(window.set_focus().is_ok());
+                self.complete_activation(focus_visible(&window));
             }
             Err(error) => {
                 eprintln!("Cannot reopen main window: {error}");
@@ -312,6 +311,11 @@ impl Shell {
             eprintln!("Cannot refresh notification menu: {error}");
         }
     }
+}
+
+fn focus_visible(window: &WebviewWindow) -> bool {
+    let _ = window.set_focus();
+    matches!(window.is_visible(), Ok(true)) && matches!(window.is_minimized(), Ok(false))
 }
 
 pub(super) fn activate(app: &AppHandle, reply: tokio::sync::oneshot::Sender<bool>) {

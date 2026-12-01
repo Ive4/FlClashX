@@ -27,7 +27,10 @@ use windows_sys::Win32::{
         },
         GetTokenInformation, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
     },
-    Storage::FileSystem::{FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_READ},
+    Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE,
+        FILE_SHARE_READ, GetFileInformationByHandle,
+    },
     System::{
         Pipes::{
             GetNamedPipeClientSessionId, GetNamedPipeServerProcessId, GetNamedPipeServerSessionId,
@@ -64,8 +67,21 @@ fn session_id() -> io::Result<u32> {
     Ok(session)
 }
 
-fn pipe_name(id: Uuid) -> String {
-    format!(r"\\.\pipe\FlClashX.Show.v1.{id}")
+fn home_identity(home: &Path) -> io::Result<String> {
+    let directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(home)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    checked(unsafe { GetFileInformationByHandle(directory.as_raw_handle(), &mut info) })?;
+    Ok(format!(
+        "{:08x}{:08x}{:08x}",
+        info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
+    ))
+}
+
+fn pipe_name(home: &str, id: Uuid) -> String {
+    format!(r"\\.\pipe\FlClashX.Show.v1.{home}.{id}")
 }
 
 fn user_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
@@ -123,10 +139,16 @@ fn user_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
 }
 
 impl Listener {
+    pub(super) fn optional(owner: &flclash_tauri::LockedHome) -> Option<Self> {
+        Self::bind(owner)
+            .map_err(|error| eprintln!("Repeat launch unavailable: {error}"))
+            .ok()
+    }
+
     pub(super) fn bind(owner: &flclash_tauri::LockedHome) -> io::Result<Self> {
         let session = session_id()?;
         let id = Uuid::new_v4();
-        let name = pipe_name(id);
+        let name = pipe_name(&home_identity(owner.path())?, id);
         let pipe = user_pipe(&name, true)?;
         let mut registration = OpenOptions::new()
             .write(true)
@@ -194,38 +216,58 @@ pub(super) async fn activate(home: &Path, diagnostic: bool) -> io::Result<()> {
             "The data directory is already in use; diagnostic launch requires a stopped host",
         ));
     }
+    timeout(DEADLINE, request_show(home)).await.map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "The existing host did not confirm showing its window",
+        )
+    })?
+}
+
+async fn request_show(home: &Path) -> io::Result<()> {
     let session = session_id()?;
-    timeout(DEADLINE, async {
-        let (mut pipe, pid) = loop {
-            let mut record = [0; 24];
-            let found = File::open(home.join(ENDPOINT)).and_then(|mut file| file.read_exact(&mut record));
-            match found {
-                Ok(()) => {
-                    let peer_session = u32::from_le_bytes(record[4..8].try_into().unwrap());
-                    if peer_session != session { return Err(io::ErrorKind::PermissionDenied.into()); }
-                    let pid = u32::from_le_bytes(record[..4].try_into().unwrap());
-                    let id = Uuid::from_bytes(record[8..].try_into().unwrap());
-                    match ClientOptions::new().open(pipe_name(id)) {
-                        Ok(pipe) => break (pipe, pid),
-                        Err(error) if matches!(error.raw_os_error(), Some(code) if code == ERROR_FILE_NOT_FOUND as i32 || code == ERROR_PIPE_BUSY as i32) => {}
-                        Err(error) => return Err(error),
-                    }
+    let identity = home_identity(home)?;
+    let (mut pipe, pid) = loop {
+        let mut record = [0; 24];
+        let found =
+            File::open(home.join(ENDPOINT)).and_then(|mut file| file.read_exact(&mut record));
+        match found {
+            Ok(()) => {
+                let peer_session = u32::from_le_bytes(record[4..8].try_into().unwrap());
+                if peer_session != session {
+                    return Err(io::ErrorKind::PermissionDenied.into());
                 }
-                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::UnexpectedEof) => {}
-                Err(error) => return Err(error),
+                let pid = u32::from_le_bytes(record[..4].try_into().unwrap());
+                let id = Uuid::from_bytes(record[8..].try_into().unwrap());
+                match ClientOptions::new().open(pipe_name(&identity, id)) {
+                    Ok(pipe) => break (pipe, pid),
+                    Err(error) if matches!(error.raw_os_error(), Some(code) if code == ERROR_FILE_NOT_FOUND as i32 || code == ERROR_PIPE_BUSY as i32) =>
+                        {}
+                    Err(error) => return Err(error),
+                }
             }
-            sleep(Duration::from_millis(50)).await;
-        };
-        let mut server_pid = 0;
-        let mut server_session = 0;
-        checked(unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server_pid) })?;
-        checked(unsafe { GetNamedPipeServerSessionId(pipe.as_raw_handle(), &mut server_session) })?;
-        if server_session != session || server_pid != pid { return Err(io::ErrorKind::PermissionDenied.into()); }
-        unsafe { AllowSetForegroundWindow(pid) };
-        pipe.write_u8(SHOW).await?;
-        if pipe.read_u8().await? != SHOWN { return Err(io::Error::other("The existing window could not be shown")); }
-        Ok(())
-    }).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "The existing host did not confirm showing its window"))?
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::UnexpectedEof
+                ) => {}
+            Err(error) => return Err(error),
+        }
+        sleep(Duration::from_millis(50)).await;
+    };
+    let mut server_pid = 0;
+    let mut server_session = 0;
+    checked(unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut server_pid) })?;
+    checked(unsafe { GetNamedPipeServerSessionId(pipe.as_raw_handle(), &mut server_session) })?;
+    if server_session != session || server_pid != pid {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    unsafe { AllowSetForegroundWindow(pid) };
+    pipe.write_u8(SHOW).await?;
+    if pipe.read_u8().await? != SHOWN {
+        return Err(io::Error::other("The existing window could not be shown"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -233,6 +275,42 @@ mod tests {
     use super::*;
     use flclash_tauri::{DesktopService, HomeAdmission, LockedHome};
     use tokio::sync::mpsc;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_existing_marker_preserves_its_contents_and_never_shows_another_home() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let HomeAdmission::Owned(first_owner) = LockedHome::acquire(first.path()).unwrap() else {
+            panic!("first")
+        };
+        let HomeAdmission::Owned(second_owner) = LockedHome::acquire(second.path()).unwrap() else {
+            panic!("second")
+        };
+        let mut source = Listener::bind(&first_owner).unwrap();
+        let (calls, mut unexpected) = mpsc::unbounded_channel();
+        let worker = tokio::spawn(async move {
+            source
+                .serve(|reply| {
+                    let _ = calls.send(());
+                    let _ = reply.send(true);
+                })
+                .await
+        });
+        let marker = std::fs::read(first.path().join(ENDPOINT)).unwrap();
+        std::fs::write(second.path().join(ENDPOINT), &marker).unwrap();
+        assert!(Listener::optional(&second_owner).is_none());
+        let service =
+            DesktopService::open_owned(second.path().join("unused-core"), second_owner, false)
+                .unwrap();
+        assert_eq!(std::fs::read(second.path().join(ENDPOINT)).unwrap(), marker);
+        assert_eq!(
+            activate(second.path(), false).await.unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert!(unexpected.try_recv().is_err());
+        service.shutdown().await.unwrap();
+        worker.abort();
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_lost_owner_cannot_acknowledge_or_create_a_profile_store() {
