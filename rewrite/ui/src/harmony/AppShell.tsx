@@ -5,7 +5,7 @@ import { createContext, type MouseEvent, type ReactNode, useContext, useEffect, 
 import { Link, useLocation } from 'react-router';
 
 import { Button } from './components/button';
-import { BottomNavigation } from './BottomNavigation';
+import { BottomNavigation } from '../shell/BottomNavigation';
 
 const DesktopWindowContext = createContext<TauriWindow | null>(null);
 

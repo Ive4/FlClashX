@@ -1,4 +1,5 @@
 @import "tailwindcss" source(none);
+@import '../shell/dock.css';
 @source "../";
 
 :root {
@@ -208,7 +209,8 @@ button:not(:disabled) {
 }
 
 .app-frame[data-navigation] {
-  --ios-bottom-space: calc(var(--ios-tab-height) + var(--ios-safe-bottom) + var(--ios-hairline));
+  --ios-dock-edge: max(10px, var(--ios-safe-bottom));
+  --ios-bottom-space: calc(var(--ios-tab-height) + var(--ios-dock-edge) + 10px);
 }
 
 .page-width {
@@ -301,36 +303,6 @@ button:not(:disabled) {
   display: grid;
   gap: var(--ios-section-gap);
   min-width: 0;
-}
-
-.bottom-bar {
-  grid-column: 1;
-  grid-row: 3;
-  z-index: 3;
-  border-block-start: var(--ios-hairline) solid var(--ios-separator);
-  padding-bottom: var(--ios-safe-bottom);
-  --ios-material-color: var(--ios-tab);
-}
-
-.bottom-tab {
-  display: flex;
-  min-width: 0;
-  min-height: var(--ios-tab-height);
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: 3px;
-  padding: 4px;
-  color: var(--ios-muted);
-  font-size: 0.6875rem;
-  line-height: 1.2;
-  text-align: center;
-  cursor: pointer;
-}
-
-.bottom-tab[aria-current="page"] {
-  color: var(--ios-accent-label);
-  font-weight: 650;
 }
 
 .ios-card {

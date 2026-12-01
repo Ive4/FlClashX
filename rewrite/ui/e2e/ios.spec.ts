@@ -29,7 +29,7 @@ test('shares the centered glass tab bar and comfortable hit areas across window 
   const main = page.getByRole('main');
   const navigation = page.getByRole('navigation', { name: '主导航' });
   const tabs = navigation.getByRole('link');
-  const expected = ['概览', '代理', '配置', '设置'];
+  const expected = ['仪表盘', '代理', '配置', '设置'];
   await expect(heading).toBeVisible();
   await expect(tabs).toHaveText(expected);
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(242, 242, 247)');
@@ -149,7 +149,7 @@ test('requests a mode change through the host and confirms a TUN reconnect separ
   const reconnect = page.getByRole('dialog', { name: '重新连接' });
   await reconnect.getByRole('button', { name: '稍后' }).click();
   await page.getByRole('link', { name: '设置', exact: true }).click();
-  await page.getByRole('link', { name: '概览', exact: true }).click();
+  await page.getByRole('link', { name: '仪表盘', exact: true }).click();
   await expect(tun).toBeChecked();
   await page.getByRole('button', { name: '重新连接', exact: true }).click();
   await reconnect.getByRole('button', { name: '重新连接', exact: true }).click();
@@ -541,7 +541,7 @@ test('reflects a saved appearance setting and can return to system mode', async 
   await page.goto('/settings/appearance?fixture=connected');
   await page.getByRole('button', { name: '深色', exact: true }).click();
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
-  await nav.getByRole('link', { name: '概览', exact: true }).click();
+  await nav.getByRole('link', { name: '仪表盘', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'FlClash', exact: true })).toBeVisible();
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
   await nav.getByRole('link', { name: '设置', exact: true }).click();
@@ -551,7 +551,7 @@ test('reflects a saved appearance setting and can return to system mode', async 
 });
 
 test('checks four pages at phone and desktop widths in both themes and long names at 200% text', async ({ page }) => {
-  const tabs = ['概览', '代理', '配置', '设置'];
+  const tabs = ['仪表盘', '代理', '配置', '设置'];
   const filenames = ['overview', 'proxies', 'profiles', 'settings'];
   const nav = page.getByRole('navigation', { name: '主导航' });
   const main = page.getByRole('main');
@@ -578,7 +578,7 @@ test('checks four pages at phone and desktop widths in both themes and long name
           page.getByRole('heading', { name: '日志与诊断' }),
         ][index];
         if (content) await expect(content).toBeVisible();
-        if (label === '概览' && color === 'light' && size.width === 390) {
+        if (label === '仪表盘' && color === 'light' && size.width === 390) {
           await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:traffic')));
           await expect(page.getByRole('img', { name: '近期下载与上传速率' })).toBeVisible();
         }

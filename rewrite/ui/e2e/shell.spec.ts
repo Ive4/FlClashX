@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { join } from 'node:path';
 
-const navItems = ['概览', '代理', '配置', '设置'];
+const navItems = ['仪表盘', '代理', '配置', '设置'];
 const designSize = { width: 440, height: 956 };
 const shortSize = { width: 320, height: 640 };
 const desktopSize = { width: 1280, height: 800 };
@@ -36,10 +36,10 @@ test.describe('after first launch', () => {
       await openHome(page, 'connected');
       const mainNav = page.getByRole('navigation', { name: '主导航' });
       await expect(mainNav.getByRole('link')).toHaveText(navItems);
-      await expect(mainNav.getByRole('link', { name: '概览' })).toHaveAttribute('aria-current', 'page');
+      await expect(mainNav.getByRole('link', { name: '仪表盘' })).toHaveAttribute('aria-current', 'page');
       await expect(mainNav).toBeInViewport();
 
-      await mainNav.getByRole('link', { name: '概览' }).focus();
+      await mainNav.getByRole('link', { name: '仪表盘' }).focus();
       for (const name of navItems.slice(1)) {
         await page.keyboard.press('Tab');
         const currentLink = mainNav.getByRole('link', { name });
@@ -52,7 +52,7 @@ test.describe('after first launch', () => {
         await expect(mainNav).toBeInViewport();
       }
 
-      await mainNav.getByRole('link', { name: '概览' }).click();
+      await mainNav.getByRole('link', { name: '仪表盘' }).click();
       const currentNode = page.getByRole('link', { name: /已选节点.*自动选择.*香港 01/ });
       await currentNode.focus();
       await page.keyboard.press('Enter');
@@ -320,7 +320,7 @@ test.describe('after first launch', () => {
     await page.setViewportSize({ width: 360, height: 640 });
     await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(scroll);
     const nav = page.getByRole('navigation', { name: '主导航' });
-    await expect(nav.getByRole('link', { name: '概览' })).toHaveAttribute('aria-current', 'page');
+    await expect(nav.getByRole('link', { name: '仪表盘' })).toHaveAttribute('aria-current', 'page');
     await expect(nav).toBeInViewport();
   });
 
