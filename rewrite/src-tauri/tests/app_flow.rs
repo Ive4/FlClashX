@@ -2130,6 +2130,162 @@ fn recent_connections_respect_explicitly_disabled_notes_over_core_ipc() {
     echo.abort();
 }
 
+#[test]
+#[ignore = "requires the verified Core sidecar"]
+fn recent_connections_retain_rejected_tcp_and_udp_dials() {
+    use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+    use std::time::Instant;
+
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let broken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let broken_addr = broken.local_addr().unwrap();
+    broken.set_nonblocking(true).unwrap();
+    let rejected = spawn(async move {
+        let broken = tokio::net::TcpListener::from_std(broken).unwrap();
+        tokio::time::timeout(WAIT, async {
+            let mut commands = Vec::new();
+            for _ in 0..2 {
+                let (mut connection, _) = broken.accept().await.unwrap();
+                let mut greeting = [0; 2];
+                connection.read_exact(&mut greeting).await.unwrap();
+                assert_eq!(greeting[0], 5);
+                let mut methods = [0; 255];
+                connection
+                    .read_exact(&mut methods[..usize::from(greeting[1])])
+                    .await
+                    .unwrap();
+                connection.write_all(&[5, 0]).await.unwrap();
+
+                let mut request = [0; 10];
+                connection.read_exact(&mut request).await.unwrap();
+                assert_eq!(request[0], 5);
+                assert_eq!(request[3], 1, "fixture requests IPv4 addresses");
+                commands.push(request[1]);
+                connection
+                    .write_all(&[5, 1, 0, 1, 0, 0, 0, 0, 0, 0])
+                    .await
+                    .unwrap();
+            }
+            commands
+        })
+        .await
+        .unwrap()
+    });
+    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mixed = reservation.local_addr().unwrap();
+    let profile = home.path().join("profile.yaml");
+    std::fs::write(
+        &profile,
+        format!(
+            "mixed-port: {}\nconnection-notes: true\nproxies: [{{name: Broken, type: socks5, server: 127.0.0.1, port: {}, udp: true}}]\nrules: ['MATCH,Broken']\n",
+            mixed.port(), broken_addr.port()
+        ),
+    ).unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: profile,
+        selections: Default::default(),
+    });
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    drop(reservation);
+    write(
+        &window,
+        7200,
+        "runtime",
+        json!({"kind":"setConnection","running":true}),
+    )
+    .unwrap();
+
+    let socks_request = |command: u8, endpoint: SocketAddrV4| {
+        let mut control = TcpStream::connect_timeout(&mixed, WAIT).unwrap();
+        control.set_read_timeout(Some(WAIT)).unwrap();
+        control.set_write_timeout(Some(WAIT)).unwrap();
+        control.write_all(&[5, 1, 0]).unwrap();
+        let mut greeting = [0; 2];
+        control.read_exact(&mut greeting).unwrap();
+        assert_eq!(greeting, [5, 0]);
+        let [a, b, c, d] = endpoint.ip().octets();
+        let [hi, lo] = endpoint.port().to_be_bytes();
+        control
+            .write_all(&[5, command, 0, 1, a, b, c, d, hi, lo])
+            .unwrap();
+        let mut reply = [0; 10];
+        control.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply[..4], &[5, 0, 0, 1]);
+        let ip = Ipv4Addr::new(reply[4], reply[5], reply[6], reply[7]);
+        let ip = if ip.is_unspecified() {
+            Ipv4Addr::LOCALHOST
+        } else {
+            ip
+        };
+        (
+            control,
+            SocketAddrV4::new(ip, u16::from_be_bytes([reply[8], reply[9]])),
+        )
+    };
+    let tcp_target = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 31001);
+    let udp_target = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 31002);
+    let (tcp, _) = socks_request(1, tcp_target);
+    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let SocketAddr::V4(udp_source) = udp.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let (association, relay) = socks_request(3, udp_source);
+    let [hi, lo] = udp_target.port().to_be_bytes();
+    udp.send_to(&[0, 0, 0, 1, 127, 0, 0, 1, hi, lo, b'x'], relay)
+        .unwrap();
+    let mut commands = block_on(rejected).unwrap();
+    commands.sort_unstable();
+    assert_eq!(commands, [1, 3]);
+
+    for (index, (target, protocol)) in [(tcp_target, "tcp"), (udp_target, "udp")]
+        .into_iter()
+        .enumerate()
+    {
+        let destination = target.to_string();
+        let deadline = Instant::now() + WAIT;
+        let captured = loop {
+            let page = read(&window, "records", json!({"kind":"page","query":{
+                "feed":"recent","filters":{"search":destination},"sort":"newest","cursor":null,"limit":10,
+            }})).unwrap();
+            let rows = page["reply"]["page"]["rows"].as_array().unwrap();
+            if let [row] = rows.as_slice() {
+                break row.clone();
+            }
+            assert!(
+                rows.is_empty() && Instant::now() < deadline,
+                "missing or duplicate {protocol} history for {destination}: {rows:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(captured["destination"], destination);
+        assert_eq!(captured["active"], false);
+        assert_eq!(captured["uploaded"], "0");
+        assert_eq!(captured["downloaded"], "0");
+        let id = &captured["id"];
+        let mut headers = tauri::http::HeaderMap::new();
+        headers.insert("x-flclash-record-network", "1".parse().unwrap());
+        let detail = invoke_with_headers(
+            &window,
+            READ_COMMAND,
+            json!({"request":{"kind":"records","query":{"kind":"detail","id":id}}}),
+            headers,
+        )
+        .unwrap();
+        assert_eq!(detail["reply"]["row"], captured);
+        assert_eq!(detail["reply"]["network"], protocol);
+        let close = write(
+            &window,
+            7201 + index as u16,
+            "records",
+            json!({"kind":"close","id":id}),
+        );
+        assert_eq!(close.unwrap_err()["code"], "validation_failed");
+    }
+    drop((tcp, association));
+    block_on(service.shutdown()).unwrap();
+}
+
 fn tunnel(proxy: SocketAddr, target: SocketAddr) -> TcpStream {
     let mut stream = TcpStream::connect_timeout(&proxy, WAIT).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
