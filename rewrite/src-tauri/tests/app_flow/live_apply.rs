@@ -155,9 +155,35 @@ fn authorized_local_rule_provider_is_revision_bound_and_survives_reopen() {
             .is_err()
         );
     }
-    let attached = attach(owner.credential, grant.clone()).unwrap();
+    let save_request = json!({"request":{"requestId":Uuid::new_v4(),"action":{"kind":"profiles",
+        "action":{"kind":"saveRuleProviderFile","target":target,"grant":grant}}}});
+    let retry = |viewer| invoke_as(&window, WRITE_COMMAND, save_request.clone(), Some(viewer));
+    let attached = retry(owner.credential).unwrap();
     assert_ne!(attached["reply"]["profile"]["draftRevision"], *expected);
     assert!(attach(owner.credential, grant).is_err());
+    for _ in 0..64 {
+        write_with(
+            &window,
+            owner.credential,
+            "native",
+            json!({"kind":"selectFile"}),
+        )
+        .unwrap();
+    }
+    assert_eq!(retry(owner.credential).unwrap(), attached);
+    assert_eq!(
+        background.detach(owner.window, true).disposition,
+        DetachDisposition::Detached
+    );
+    owner = background
+        .attach(AttachRequest {
+            expected: background.status().window,
+            client_id: Uuid::new_v4(),
+        })
+        .unwrap();
+    readiness.opening(owner.credential);
+    readiness.opened(owner.credential);
+    assert!(retry(owner.credential).is_err());
     std::fs::write(&resource, "192.0.2.1/32\n").unwrap();
 
     let approved = sha(&window, owner.credential)["savedRevision"].clone();

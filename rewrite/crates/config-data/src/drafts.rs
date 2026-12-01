@@ -20,6 +20,13 @@ use rusqlite::{
 };
 use std::{collections::HashSet, mem};
 
+#[derive(serde::Serialize)]
+pub struct RuleProviderFileRequest<'a> {
+    pub target: &'a RuleProviderFileTarget,
+    pub grant: &'a FileGrant,
+    pub viewer: &'a [u8; 16],
+}
+
 pub(crate) const DRAFT_JOIN: &str = "LEFT JOIN profile_drafts AS d ON d.profile_id = p.id
     AND d.revision = (SELECT max(revision) FROM profile_drafts WHERE profile_id = p.id)";
 pub(crate) const EFFECTIVE_DRAFT_JOIN: &str = "LEFT JOIN profile_drafts AS e
@@ -196,19 +203,18 @@ impl ProfileStore {
     pub fn rule_provider_file_receipt(
         &self,
         request: &RequestId,
-        target: &RuleProviderFileTarget,
-        grant: &FileGrant,
+        approval: &RuleProviderFileRequest<'_>,
     ) -> Result<Option<ProfileSummary>, AppError> {
-        RequestBatch::replay(self, request, &("saveRuleProviderFile/v1", target, grant))
+        RequestBatch::replay(self, request, &("saveRuleProviderFile/v2", approval))
     }
 
     pub fn save_rule_provider_file(
         &self,
         request: RequestId,
-        target: &RuleProviderFileTarget,
-        grant: &FileGrant,
+        approval: &RuleProviderFileRequest<'_>,
         text: String,
     ) -> Result<ProfileSummary, AppError> {
+        let target = approval.target;
         let draft = self.check_rule_provider_file_target(target)?;
         let file = RuleProviderFile {
             provider: target.provider.clone(),
@@ -220,7 +226,7 @@ impl ProfileStore {
             target.expected.clone(),
             draft,
             Some(request),
-            Some((target, grant, file)),
+            Some((approval, file)),
         )
     }
 
@@ -230,7 +236,7 @@ impl ProfileStore {
         expected: ProfileRevision,
         draft: ProfileDraft,
         request_id: Option<RequestId>,
-        approved_file: Option<(&RuleProviderFileTarget, &FileGrant, RuleProviderFile)>,
+        approved_file: Option<(&RuleProviderFileRequest<'_>, RuleProviderFile)>,
     ) -> Result<ProfileSummary, AppError> {
         let for_profile = |error| profile_error(error, id);
         let save = |tx: &Transaction<'_>, request: Option<RequestBatch>| {
@@ -285,7 +291,7 @@ impl ProfileStore {
             let keep_file = !content_changed && previous.format == draft.format;
             let file = approved_file
                 .as_ref()
-                .map(|(_, _, file)| file)
+                .map(|(_, file)| file)
                 .or_else(|| previous_file.as_ref().filter(|_| keep_file));
             let previous_ref = previous_file.as_ref().map(|file| file.reference(id));
             let mut known = HashSet::new();
@@ -354,10 +360,10 @@ impl ProfileStore {
         };
 
         match (request_id, approved_file.as_ref()) {
-            (Some(request_id), Some((target, grant, _))) => RequestBatch::bind_with(
+            (Some(request_id), Some((approval, _))) => RequestBatch::bind_with(
                 self,
                 request_id,
-                &("saveRuleProviderFile/v1", target, grant),
+                &("saveRuleProviderFile/v2", approval),
                 |tx, request| save(tx, Some(request)),
             ),
             (Some(request_id), None) => RequestBatch::bind_with(

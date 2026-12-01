@@ -8,7 +8,9 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flclash_config_data::{ImportOptions, ProfileCodec, ProfileStore, RefreshOutcome};
+use flclash_config_data::{
+    ImportOptions, ProfileCodec, ProfileStore, RefreshOutcome, RuleProviderFileRequest,
+};
 use flclash_contracts::{
     config::{
         ApplicationRoute, ApplicationRules, ApplyReceipt, ConfigFormat, ConfigSource,
@@ -410,15 +412,20 @@ impl DesktopService {
                 ProfileAction::SaveRuleProviderFile { target, grant } => {
                     let owner = viewer.ok_or_else(|| AppError::new(ErrorCode::StaleSession))?;
                     service.require_regular_host()?;
-                    let file = service.profile_io.rule_provider_file(&grant, owner, &target)?;
-                    let profile = if let Some(profile) = store.rule_provider_file_receipt(&id, &target, &grant)? {
+                    let approval = RuleProviderFileRequest {
+                        target: &target,
+                        grant: &grant,
+                        viewer: owner.as_bytes(),
+                    };
+                    let profile = if let Some(profile) = store.rule_provider_file_receipt(&id, &approval)? {
                         profile
                     } else {
+                        let file = service.profile_io.rule_provider_file(&grant, owner, &target)?;
                         store.check_rule_provider_file_target(&target)?;
                         let text = NativeProfileIo::read_rule_provider_file(file)?;
                         check_viewer(&service.host, viewer)?;
                         service.require_regular_host()?;
-                        store.save_rule_provider_file(id, &target, &grant, text)?
+                        store.save_rule_provider_file(id, &approval, text)?
                     };
                     ProfileWriteReply::SaveDraft { profile }
                 }

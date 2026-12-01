@@ -15,6 +15,12 @@ pub struct WindowToken(Uuid);
 #[serde(transparent)]
 pub struct AttachmentCredential(Uuid);
 
+impl AttachmentCredential {
+    pub fn as_bytes(&self) -> &[u8; 16] {
+        self.0.as_bytes()
+    }
+}
+
 impl std::str::FromStr for AttachmentCredential {
     type Err = uuid::Error;
 

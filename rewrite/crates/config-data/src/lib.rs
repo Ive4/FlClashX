@@ -19,6 +19,7 @@ mod sources;
 mod subscription_settings;
 use meow_common::subscription_userinfo;
 
+pub use drafts::RuleProviderFileRequest;
 pub use imports::{
     ImportOptions, ImportOutcome, ImportStatus, LocalProxy, LocalProxyKind, clipboard_items,
 };
