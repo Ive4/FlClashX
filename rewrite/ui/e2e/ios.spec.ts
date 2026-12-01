@@ -314,6 +314,25 @@ test('saves a draft on a WebView without the editor worker or native scalar norm
   await expect(content).toHaveValue('\uFEFFmode: rule\n# \uFFFD😃');
 });
 
+test('matches brackets after the textarea value changes without an input event', async ({ page }) => {
+  await page.goto('/profiles?fixture=connected');
+  await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ }).click();
+  const dialog = page.getByRole('dialog', { name: '编辑订阅' });
+  const editor = dialog.getByRole('textbox', { name: '配置内容' });
+  const jump = dialog.getByRole('button', { name: '跳转到匹配括号' });
+  await expect(jump).toBeEnabled();
+  const text = '# 😃\nmode: rule\nname: [updated]';
+  await editor.evaluate((element, value) => {
+    if (!(element instanceof HTMLTextAreaElement)) throw new Error('Expected an editor');
+    element.value = value;
+    element.setSelectionRange(value.indexOf('['), value.indexOf('['));
+  }, text);
+  await jump.click();
+  await expect.poll(() => editor.evaluate((element) =>
+    element instanceof HTMLTextAreaElement && [element.selectionStart, element.selectionEnd],
+  )).toEqual([text.indexOf(']'), text.indexOf(']') + 1]);
+});
+
 test('matches a bracket after streaming a large seed and edit through the worker', async ({ page }) => {
   await page.addInitScript(() => {
     const post = Worker.prototype.postMessage;

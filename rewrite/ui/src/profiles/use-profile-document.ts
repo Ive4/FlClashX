@@ -174,8 +174,8 @@ export function useProfileDocument({
     const element = textarea.current;
     const editor = lifetime.current;
     if (!element || !editor || !ready) return;
-    const { selectionStart, selectionEnd } = element;
-    const value = editor.latest;
+    const { selectionStart, selectionEnd, value } = element;
+    editor.latest = value;
     const generation = ++editor.generation;
     const stillCurrent = () => !editor.disposed && editor.generation === generation
       && element.selectionStart === selectionStart && element.selectionEnd === selectionEnd;
