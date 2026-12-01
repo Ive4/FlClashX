@@ -4,9 +4,13 @@ import { contractError, newRequestId, type AppClient } from '../api/bridge';
 import type { EditorDocumentId, EditorQuery, ProfileDetail } from '../api/generated';
 import { isEditorDocumentId } from '../api/generated.validators';
 import { errorMessage } from '../shell/errors';
-import { completionAt, type ProfileDiffReply, type ProfileDiffRequest, type ProfilePatch } from './profile-edit';
+import {
+  completionAt, wellFormedProfileText, type ProfileDiffReply, type ProfileDiffRequest, type ProfileLineWindow,
+  type ProfilePatch,
+} from './profile-edit';
 
 const CHUNK_UTF16_UNITS = 4 * 1024 * 1024;
+const PREVIEW_LINE_LIMIT = 160;
 
 type EditorLifetime = {
   client: AppClient;
@@ -22,10 +26,20 @@ type EditorLifetime = {
 };
 
 type Feedback = { kind: 'error' | 'status'; message: string };
+type Block = { startLine: number; endLine: number; offset: number; indentLevel: number };
 type IndexOptions = { current: () => boolean } & (
   | { kind: 'words'; options: string[]; start: number; end: number }
-  | { kind: 'blocks'; options: { startLine: number; endLine: number; offset: number; indentLevel: number }[] }
+  | { kind: 'blocks'; options: Block[]; lines: ProfileLineWindow }
 );
+type FoldPreview = Pick<Block, 'startLine' | 'endLine'> & { head: string; tail: string };
+
+function previewLine(value: string, offset: number): string {
+  const excerpt = value.slice(offset, offset + PREVIEW_LINE_LIMIT + 1);
+  const newline = excerpt.indexOf('\n');
+  if (newline !== -1) return excerpt.slice(0, newline);
+  return excerpt.length <= PREVIEW_LINE_LIMIT ? excerpt
+    : `${wellFormedProfileText(excerpt.slice(0, PREVIEW_LINE_LIMIT))}…`;
+}
 
 function createProfileDiff(seed: string) {
   let worker: Worker | undefined;
@@ -150,6 +164,9 @@ export function useProfileDocument({
   const [ready, setReady] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>();
   const [index, setIndex] = useState<IndexOptions>();
+  const [fold, setFold] = useState<FoldPreview>();
+  const expandButton = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
   const { id, draftRevision } = detail.summary;
   const seed = detail.draft.content;
 
@@ -157,6 +174,7 @@ export function useProfileDocument({
     setReady(false);
     setFeedback(undefined);
     setIndex(undefined);
+    setFold(undefined);
     if (!enabled) return;
     const requestId = newRequestId();
     if (!isEditorDocumentId(requestId)) return;
@@ -186,6 +204,14 @@ export function useProfileDocument({
       }).catch(() => {});
     };
   }, [client, enabled, id, draftRevision, seed, subscriber]);
+
+  useLayoutEffect(() => {
+    if (fold) expandButton.current?.focus();
+    else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      textarea.current?.focus({ preventScroll: true });
+    }
+  }, [fold]);
 
   function changed(value: string) {
     const editor = lifetime.current;
@@ -259,7 +285,7 @@ export function useProfileDocument({
           const offset = lines.offsets[startLine - lines.firstLine];
           return offset === undefined ? [] : [{ startLine, endLine, offset, indentLevel: levels.get(startLine) ?? 0 }];
         });
-        if (options.length) setIndex({ kind: 'blocks', options, current });
+        if (options.length) setIndex({ kind: 'blocks', options, current, lines });
         else setFeedback({ kind: 'status', message: '光标附近没有结构区块' });
       } else if (reply.kind === 'matchingBracket') {
         if (reply.offset === null) setFeedback({ kind: 'status', message: '未找到匹配括号' });
@@ -307,9 +333,28 @@ export function useProfileDocument({
     cancelQuery();
   }
 
+  function foldBlock({ startLine, endLine }: Block) {
+    const element = textarea.current;
+    if (!element || index?.kind !== 'blocks' || !index.current()) return;
+    const { firstLine, offsets } = index.lines;
+    const source = element.value;
+    const head = offsets.slice(0, startLine - firstLine + 1).map((offset) => previewLine(source, offset));
+    const tail = offsets.slice(endLine - firstLine + 1).map((offset) => previewLine(source, offset));
+    setFold({ startLine, endLine, head: head.join('\n'), tail: tail.join('\n') });
+    cancelQuery();
+  }
+
+  function expandBlock() {
+    restoreFocus.current = true;
+    setFold(undefined);
+  }
+
   function checkSelection() {
     if (index && !index.current()) cancelQuery();
   }
 
-  return { textarea, ready, feedback, index, changed, cancelQuery, checkSelection, queryIndex, insertWord, jumpToBlock, sameAsOpen };
+  return {
+    textarea, ready, feedback, index, fold, expandButton, changed, cancelQuery, checkSelection, queryIndex,
+    insertWord, jumpToBlock, foldBlock, expandBlock, sameAsOpen,
+  };
 }

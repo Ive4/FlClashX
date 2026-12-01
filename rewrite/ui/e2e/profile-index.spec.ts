@@ -50,6 +50,44 @@ test('keeps the existing draft revision when the YAML text is reverted before sa
   await expect(page.locator('html')).not.toHaveAttribute('data-profile-command', 'saveDraft');
 });
 
+test('collapses and expands a YAML block without changing what is saved', async ({ page }) => {
+  await page.goto('/profiles?fixture=connected');
+  const profile = page.getByRole('article').filter({ hasText: '青屿网络' });
+  await profile.getByRole('button', { name: /^编辑/ }).click();
+  const dialog = page.getByRole('dialog', { name: '编辑订阅' });
+  const content = dialog.getByRole('textbox', { name: '配置内容' });
+  const draft = `# ${'😃'.repeat(90)} outside preview\nmode: rule\nroutes:\n  group:\n    primary: direct  \nalias: routes\n`;
+  await content.fill(draft);
+  await content.press('Control+Home');
+  const navigation = dialog.getByRole('button', { name: '结构导航' });
+  const fold = dialog.getByRole('button', { name: '折叠第 3–5 行' });
+  await navigation.click();
+  await fold.click({ timeout: 2500 });
+
+  const preview = dialog.getByRole('region', { name: '配置内容（折叠预览）' });
+  const expand = preview.getByRole('button', { name: '展开第 3–5 行' });
+  await expect(preview).toContainText('routes:');
+  await expect(preview).toContainText('alias: routes');
+  await expect(preview).not.toContainText('primary: direct');
+  await expect(preview).not.toContainText('outside preview');
+  await expect(content).not.toBeVisible();
+  await expect(expand).toBeFocused();
+  await expand.click();
+  await expect(content).toBeFocused();
+  await expect(content).toHaveValue(draft);
+  await expect.poll(() => content.evaluate((element) =>
+    element instanceof HTMLTextAreaElement && [element.selectionStart, element.selectionEnd],
+  )).toEqual([0, 0]);
+
+  await navigation.click();
+  await fold.click();
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-profile-command', 'saveDraft');
+  await profile.getByRole('button', { name: /^编辑/ }).click();
+  await expect(content).toHaveValue(draft);
+});
+
 test('ignores a completion from a superseded draft and keeps overlong prefixes out of IPC', async ({ page }) => {
   await page.goto('/profiles?fixture=editorPending');
   await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ }).click();

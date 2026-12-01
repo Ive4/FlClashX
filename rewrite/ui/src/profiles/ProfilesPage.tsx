@@ -189,7 +189,7 @@ function EditForm({
         <span className="ios-detail">名称</span>
         <input className="ios-field" name="label" defaultValue={detail.draft.label} required disabled={!enabled || pending} />
       </label>
-      <label className="block space-y-1">
+      <label className={editor.fold ? 'hidden' : 'block space-y-1'}>
         <span className="ios-detail">配置内容</span>
         <textarea
           ref={editor.textarea}
@@ -209,13 +209,26 @@ function EditForm({
           required
         />
       </label>
+      {editor.fold && (
+        <section aria-label="配置内容（折叠预览）" className="space-y-2">
+          <p className="ios-detail">配置内容（折叠预览）</p>
+          <div className="ios-field max-h-64 overflow-auto font-mono">
+            <pre className="m-0">{editor.fold.head}</pre>
+            <Button type="button" variant="plain" ref={editor.expandButton}
+              onClick={editor.expandBlock}>
+              展开第 {editor.fold.startLine + 1}–{editor.fold.endLine + 1} 行
+            </Button>
+            {editor.fold.tail && <pre className="m-0">{editor.fold.tail}</pre>}
+          </div>
+        </section>
+      )}
       {detail.issues.length > 0 && <p className="ios-detail text-error">{errorMessage(detail.issues[0])}</p>}
       {error && <p className="text-error" role="alert">{error}</p>}
       {editor.feedback && <p className={editor.feedback.kind === 'error' ? 'text-error' : 'ios-detail'}
         role={editor.feedback.kind === 'error' ? 'alert' : 'status'}>{editor.feedback.message}</p>}
       {scriptStatus && <p className={scriptStatus.error ? 'text-error' : 'ios-detail'}
         role={scriptStatus.error ? 'alert' : 'status'}>{scriptStatus.message}</p>}
-      {detail.draft.format === 'yaml' && hostWindow.__FLCLASH_VIEWER__ && <div className="space-y-2">
+      {!editor.fold && detail.draft.format === 'yaml' && hostWindow.__FLCLASH_VIEWER__ && <div className="space-y-2">
         <label className="block space-y-1">
           <span className="ios-detail">本地规则 Provider 名称</span>
           <input className="ios-field" value={ruleProviderName} maxLength={128} disabled={!enabled || pending}
@@ -226,21 +239,23 @@ function EditForm({
           onClick={() => void attachRuleProvider()}>选择并授权规则文件</Button>
       </div>}
       <div className="flex flex-wrap justify-between gap-2">
-        <Button type="button" variant="outline" disabled={!enabled || pending || !editor.ready}
-          onClick={() => void editor.queryIndex('matchingBracket')}>跳转到匹配括号</Button>
-        {detail.draft.format === 'yaml' && <>
+        {!editor.fold && <>
           <Button type="button" variant="outline" disabled={!enabled || pending || !editor.ready}
-            aria-expanded={editor.index?.kind === 'words'} onClick={() => void editor.queryIndex('wordCompletions')}>词语补全</Button>
-          <Button type="button" variant="outline" disabled={!enabled || pending || !editor.ready}
-            aria-expanded={editor.index?.kind === 'blocks'} onClick={() => void editor.queryIndex('folds')}>结构导航</Button>
-        </>}
-        {canRunScript && <>
-          <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
-            onClick={() => void handleScript('file')}>{scriptPending === 'file' ? '正在运行脚本' : '运行 JavaScript'}</Button>
-          <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
-            onClick={() => void handleScript('save')}>{scriptPending === 'save' ? '正在保存脚本' : savedScriptRevision ? '替换已保存脚本' : '选择并保存脚本'}</Button>
-          {savedScriptRevision && <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
-            onClick={() => void handleScript('saved')}>{scriptPending === 'saved' ? '正在运行脚本' : '运行已保存脚本'}</Button>}
+            onClick={() => void editor.queryIndex('matchingBracket')}>跳转到匹配括号</Button>
+          {detail.draft.format === 'yaml' && <>
+            <Button type="button" variant="outline" disabled={!enabled || pending || !editor.ready}
+              aria-expanded={editor.index?.kind === 'words'} onClick={() => void editor.queryIndex('wordCompletions')}>词语补全</Button>
+            <Button type="button" variant="outline" disabled={!enabled || pending || !editor.ready}
+              aria-expanded={editor.index?.kind === 'blocks'} onClick={() => void editor.queryIndex('folds')}>结构导航</Button>
+          </>}
+          {canRunScript && <>
+            <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
+              onClick={() => void handleScript('file')}>{scriptPending === 'file' ? '正在运行脚本' : '运行 JavaScript'}</Button>
+            <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
+              onClick={() => void handleScript('save')}>{scriptPending === 'save' ? '正在保存脚本' : savedScriptRevision ? '替换已保存脚本' : '选择并保存脚本'}</Button>
+            {savedScriptRevision && <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
+              onClick={() => void handleScript('saved')}>{scriptPending === 'saved' ? '正在运行脚本' : '运行已保存脚本'}</Button>}
+          </>}
         </>}
         <Button type="submit" disabled={!enabled || pending}>{pending ? '正在保存' : '保存'}</Button>
       </div>
@@ -258,12 +273,17 @@ function EditForm({
       )}
       {editor.index?.kind === 'blocks' && (
         <ul aria-label="结构区块" className="flex list-none flex-wrap gap-2 p-0">
-          {editor.index.options.map(({ startLine, endLine, offset, indentLevel }) => <li key={startLine}>
-            <Button type="button" variant="plain" disabled={!enabled || pending}
-              onClick={() => editor.jumpToBlock(offset)}>
-              第 {startLine + 1}–{endLine + 1} 行{indentLevel > 0 && ` · 缩进 ${indentLevel} 层`}
-            </Button>
-          </li>)}
+          {editor.index.options.map((block) => {
+            const { startLine, endLine, offset, indentLevel } = block;
+            return <li key={startLine} className="flex flex-wrap items-center">
+              <Button type="button" variant="plain" disabled={!enabled || pending}
+                onClick={() => editor.jumpToBlock(offset)}>
+                第 {startLine + 1}–{endLine + 1} 行{indentLevel > 0 && ` · 缩进 ${indentLevel} 层`}
+              </Button>
+              <Button type="button" variant="plain" disabled={!enabled || pending || !!scriptPending}
+                onClick={() => editor.foldBlock(block)}>折叠第 {startLine + 1}–{endLine + 1} 行</Button>
+            </li>;
+          })}
         </ul>
       )}
     </form>
