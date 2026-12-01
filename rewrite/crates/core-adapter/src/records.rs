@@ -2,8 +2,8 @@ use crate::{CoreRpc, RpcError};
 use flclash_contracts::{
     model::{AppError, ByteCount, ErrorCode, ProfileRevision},
     records::{
-        FeedCompleteness, RecordFeed, RecordRow, RecordsFilters, RecordsPage, RecordsQuery,
-        RecordsSort,
+        ConnectionNetwork, FeedCompleteness, RecordFeed, RecordRow, RecordsFilters, RecordsPage,
+        RecordsQuery, RecordsSort,
     },
     runtime::{ActiveConfig, CoreSnapshot, CoreStatus},
     wire::{RecordAction, RecordWriteReply},
@@ -243,10 +243,21 @@ impl RecordSnapshot {
     }
 
     pub fn detail(&self, id: &str) -> Option<RecordRow> {
-        self.rows
-            .iter()
-            .find(|row| row.id() == id)
-            .map(|row| row.project(self.feed == RecordFeed::Active))
+        self.detail_with_network(id, false).map(|(row, _)| row)
+    }
+
+    pub fn detail_with_network(
+        &self,
+        id: &str,
+        include_network: bool,
+    ) -> Option<(RecordRow, Option<ConnectionNetwork>)> {
+        self.rows.iter().find(|row| row.id() == id).map(|row| {
+            let network = match row {
+                CapturedRecord::Connection(connection) if include_network => connection.network,
+                _ => None,
+            };
+            (row.project(self.feed == RecordFeed::Active), network)
+        })
     }
 
     pub fn page(&self, query: &RecordsQuery) -> Result<RecordsPage, AppError> {
@@ -376,6 +387,8 @@ struct Tracker {
 #[serde(rename_all = "camelCase")]
 struct TrackerMetadata {
     host: String,
+    #[serde(default)]
+    network: Value,
     #[serde(rename = "destinationIP")]
     destination_ip: Option<IpAddr>,
     destination_port: String,
@@ -383,6 +396,14 @@ struct TrackerMetadata {
 }
 
 impl TrackerMetadata {
+    fn network(&self) -> Option<ConnectionNetwork> {
+        match self.network.as_str()? {
+            "tcp" => Some(ConnectionNetwork::Tcp),
+            "udp" => Some(ConnectionNetwork::Udp),
+            _ => None,
+        }
+    }
+
     fn destination(&self) -> Result<Option<String>, RpcError> {
         let port = parse_digits::<u16>(&self.destination_port).ok_or(RpcError::Protocol)?;
         if self.host.trim().is_empty() {
@@ -402,6 +423,7 @@ struct CapturedConnection {
     destination: String,
     destination_ip: Option<IpAddr>,
     application_id: Option<String>,
+    network: Option<ConnectionNetwork>,
     uploaded: ByteCount,
     downloaded: ByteCount,
 }
@@ -421,6 +443,7 @@ impl CapturedConnection {
             observed_at: tracker.start,
             destination,
             destination_ip: tracker.metadata.destination_ip,
+            network: tracker.metadata.network(),
             application_id: tracker
                 .metadata
                 .process_path

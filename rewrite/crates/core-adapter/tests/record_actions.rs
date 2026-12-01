@@ -1,7 +1,10 @@
 use async_trait::async_trait;
 use flclash_contracts::{
     model::{AppError, ErrorCode, ProfileRevision},
-    records::{FeedCompleteness, RecordFeed, RecordRange, RecordRow, RecordsQuery, RecordsSort},
+    records::{
+        ConnectionNetwork, FeedCompleteness, RecordFeed, RecordRange, RecordRow, RecordsQuery,
+        RecordsSort,
+    },
     runtime::ActiveConfig,
     wire::{RecordAction, RecordWriteReply},
 };
@@ -198,6 +201,44 @@ async fn keeps_valid_rows_when_an_active_tracker_has_no_destination() {
     assert_eq!(ids(&page.rows), [A]);
     assert!(capture.detail(B).is_none());
     assert_eq!(capture.upload_total().0, "9223372036854775807");
+    rpc.assert_finished();
+}
+
+#[tokio::test]
+async fn projects_known_networks_without_losing_older_recent_rows() {
+    let mut udp = tracker(A, START);
+    udp["metadata"]["network"] = json!("udp");
+    let tcp = tracker(B, START);
+    let mut unknown = tracker(C, START);
+    unknown["metadata"]["network"] = json!("other");
+    let mut missing = tracker(D, START);
+    missing["metadata"]
+        .as_object_mut()
+        .unwrap()
+        .remove("network");
+    let mut malformed = tracker(E, START);
+    malformed["metadata"]["network"] = json!(32);
+    let rpc = ScriptedRpc::new(current(
+        "getRecentConnections",
+        Value::Null,
+        connections(vec![udp, tcp, unknown, missing, malformed]),
+    ));
+    let config = config();
+    let capture = CoreRecords::new(&rpc, &config)
+        .capture_recent()
+        .await
+        .unwrap();
+    for (id, expected) in [
+        (A, Some(ConnectionNetwork::Udp)),
+        (B, Some(ConnectionNetwork::Tcp)),
+        (C, None),
+        (D, None),
+        (E, None),
+    ] {
+        let (row, network) = capture.detail_with_network(id, true).unwrap();
+        assert_eq!(network, expected);
+        assert_eq!(capture.detail_with_network(id, false), Some((row, None)));
+    }
     rpc.assert_finished();
 }
 

@@ -40,6 +40,9 @@ export function createTauriAppClient(onInvalidEvent: (error: AppError) => void):
         if (request && ('action' in request ? request.action.kind : request.kind) === 'editor') {
           headers['x-flclash-editor-page'] = await editorPage(view);
         }
+        if (request && 'query' in request && request.kind === 'records' && request.query.kind === 'detail') {
+          headers['x-flclash-record-network'] = '1';
+        }
         return invoke(command, args, { headers });
       },
       listen: (channel, receive) => listen<unknown>(channel, (event) => receive(event.payload)),

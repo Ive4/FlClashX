@@ -5,14 +5,15 @@ use flclash_contracts::{
     model::{AppError, ErrorCode},
     runtime::AppSnapshot,
     wire::{
-        NativeAction, NativeReply, ReadReply, ReadRequest, WriteAction, WriteReply, WriteRequest,
+        NativeAction, NativeReply, ReadReply, ReadRequest, RecordQuery, WriteAction, WriteReply,
+        WriteRequest,
     },
 };
 use flclash_desktop_host::{AttachmentCredential, BackgroundHost};
 use serde::Deserialize;
 use tauri::{
     AppHandle, Builder, Manager, Runtime, State, WebviewWindowBuilder,
-    ipc::{CommandArg, CommandItem, InvokeError},
+    ipc::{CommandArg, CommandItem, InvokeError, Request},
     webview::PageLoadEvent,
 };
 use uuid::Uuid;
@@ -25,6 +26,13 @@ pub trait AppCommandService: Send + Sync + 'static {
     async fn snapshot(&self) -> Result<AppSnapshot, AppError>;
     async fn read(&self, request: ReadRequest) -> Result<ReadReply, AppError>;
     async fn write(&self, request: WriteRequest) -> Result<WriteReply, AppError>;
+
+    async fn read_record_detail_with_network(&self, id: String) -> Result<ReadReply, AppError> {
+        self.read(ReadRequest::Records {
+            query: RecordQuery::Detail { id },
+        })
+        .await
+    }
 
     async fn write_attached(
         &self,
@@ -255,12 +263,23 @@ async fn app_read<R: Runtime>(
     app: AppHandle<R>,
     service: State<'_, Arc<dyn AppCommandService>>,
     request: RequestArg<ReadRequest>,
+    ipc: Request<'_>,
 ) -> Result<ReadReply, AppError> {
     let credential = viewer.authorize(true).await?;
     if let ReadRequest::Editor { query } = request.0 {
         let reply = viewer.editor(&app, credential)?.read(query).await?;
         viewer.authorize(true).await?;
         return Ok(ReadReply::Editor { reply });
+    }
+    if ipc
+        .headers()
+        .get("x-flclash-record-network")
+        .is_some_and(|value| value == "1")
+        && let ReadRequest::Records {
+            query: RecordQuery::Detail { id },
+        } = request.0
+    {
+        return service.read_record_detail_with_network(id).await;
     }
     service.read(request.0).await
 }

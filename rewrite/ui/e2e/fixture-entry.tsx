@@ -314,7 +314,9 @@ async function read(request: ReadRequest): Promise<ReadReply> {
       if (query.kind === 'detail') {
         const row = records.find(({ id }) => id === query.id);
         if (!row) throw contractError('validation_failed');
-        return { kind: 'records', reply: { kind: 'detail', row } };
+        return { kind: 'records', reply: {
+          kind: 'detail', row, ...(fixtureName === 'diagnostics' && row.id === 'github' ? { network: 'udp' } : {}),
+        } };
       }
       const { feed, limit, filters } = query.query;
       const rows = records.filter((row) => {

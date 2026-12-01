@@ -11,7 +11,7 @@ use crate::{
         AppError, ErrorCode, FileGrant, GroupOrNode, Mode, NodeRef, ProfileId, ProfileRevision,
         RequestId, uuid_string,
     },
-    records::{RecordRange, RecordRow, RecordsPage, RecordsQuery},
+    records::{ConnectionNetwork, RecordRange, RecordRow, RecordsPage, RecordsQuery},
     runtime::{
         AppEvent, AppSnapshot, BRIDGE_VERSION, CoreReply, HostReceipt, PermissionCapability,
         RuntimeDetail, validate_bridge_version,
@@ -384,8 +384,14 @@ pub struct EditorGuide {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum RecordReadReply {
-    Page { page: RecordsPage },
-    Detail { row: RecordRow },
+    Page {
+        page: RecordsPage,
+    },
+    Detail {
+        row: RecordRow,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        network: Option<ConnectionNetwork>,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

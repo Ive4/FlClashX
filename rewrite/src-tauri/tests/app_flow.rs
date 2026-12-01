@@ -426,6 +426,15 @@ fn invoke_as_page(
     if let Some(page) = page {
         headers.insert("x-flclash-editor-page", page.to_string().parse().unwrap());
     }
+    invoke_with_headers(window, command, args, headers)
+}
+
+fn invoke_with_headers(
+    window: &WebviewWindow<MockRuntime>,
+    command: &str,
+    args: Value,
+    headers: tauri::http::HeaderMap,
+) -> Result<Value, Value> {
     get_ipc_response(
         window,
         InvokeRequest {
@@ -1998,6 +2007,18 @@ fn recent_connections_preserve_counts_and_snapshot_pagination_over_core_ipc() {
     assert_eq!(row["observedAt"], original["observedAt"]);
     let detail = read(&window, "records", json!({"kind":"detail","id":id})).unwrap();
     assert_eq!(detail["reply"]["row"], *row);
+    assert!(detail["reply"].get("network").is_none());
+    let mut headers = tauri::http::HeaderMap::new();
+    headers.insert("x-flclash-record-network", "1".parse().unwrap());
+    let detail_with_network = invoke_with_headers(
+        &window,
+        READ_COMMAND,
+        json!({"request":{"kind":"records","query":{"kind":"detail","id":id}}}),
+        headers,
+    )
+    .unwrap();
+    assert_eq!(detail_with_network["reply"]["row"], *row);
+    assert_eq!(detail_with_network["reply"]["network"], "tcp");
     assert_eq!(close(703, id).unwrap_err()["code"], "validation_failed");
     let cursor = captured["cursor"].clone();
     assert!(cursor.is_string());

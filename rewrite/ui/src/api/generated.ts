@@ -222,6 +222,7 @@ export type RecordReadReply =
     }
   | {
       kind: 'detail';
+      network?: ConnectionNetwork | null;
       row: RecordRow;
     };
 export type FeedCompleteness = 'complete' | 'partial' | 'unavailable';
@@ -253,6 +254,7 @@ export type RecordRow =
       redactedMessage: string;
     };
 export type LogLevel = 'debug' | 'info' | 'warning' | 'error';
+export type ConnectionNetwork = 'tcp' | 'udp';
 export type ReadRequest =
   | {
       kind: 'runtime';

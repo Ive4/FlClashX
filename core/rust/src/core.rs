@@ -1489,6 +1489,7 @@ impl Core {
                             "upload": info.counters.upload_bytes(),
                             "download": info.counters.download_bytes(),
                             "metadata": {
+                                "network": info.metadata.network,
                                 "host": info.metadata.host,
                                 "destinationIP": info.metadata.dst_ip,
                                 "destinationPort": info.metadata.dst_port.to_string(),

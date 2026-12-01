@@ -236,8 +236,10 @@ export const RecordDetails = memo(function RecordDetails({ client, session, enab
   const request = useMemo(() => ({ kind: 'records', query: { kind: 'detail', id } }) satisfies ReadRequest, [id]);
   const scope = session && JSON.stringify([session, id]);
   const result = useAppRead(client, request, scope, { enabled, refresh });
-  const row = result.kind === 'success' && result.reply.kind === 'records' && result.reply.reply.kind === 'detail'
-    ? result.reply.reply.row : null;
+  const detail = result.kind === 'success' && result.reply.kind === 'records' && result.reply.reply.kind === 'detail'
+    ? result.reply.reply : null;
+  const row = detail?.row;
+  const network = detail?.network;
   const write = useRecordWrite(client, enabled, () => setRefresh((value) => value + 1));
   return (
     <>
@@ -247,6 +249,7 @@ export const RecordDetails = memo(function RecordDetails({ client, session, enab
           <IosGroupTile label={rowLabel(row)} detail={rowDetail(row)} />
           <IosGroupTile label="记录时间" trailing={<span className="tabular-nums wrap-anywhere">{dateLabel(row.observedAt)}</span>} />
           {row.kind === 'connection' && <>
+            {network && <IosGroupTile label="传输协议" trailing={<span>{network.toUpperCase()}</span>} />}
             <IosGroupTile label="上传" trailing={<span className="tabular-nums">{byteLabel(row.uploaded)}</span>} />
             <IosGroupTile label="下载" trailing={<span className="tabular-nums">{byteLabel(row.downloaded)}</span>} />
             {row.active && <Button className="m-2" variant="outline" disabled={!enabled || write.pending}

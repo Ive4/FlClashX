@@ -838,9 +838,13 @@ impl AppCommandService for DesktopService {
                 .await
             }
             ReadRequest::Runtime { .. } => self.0.runtime().await,
-            ReadRequest::Records { query } => self.0.records(query).await,
+            ReadRequest::Records { query } => self.0.records(query, false).await,
             ReadRequest::Editor { .. } => Err(AppError::new(ErrorCode::StaleSession)),
         }
+    }
+
+    async fn read_record_detail_with_network(&self, id: String) -> Result<ReadReply, AppError> {
+        self.0.records(RecordQuery::Detail { id }, true).await
     }
 
     async fn write(&self, request: WriteRequest) -> WriteResult {
@@ -1259,7 +1263,11 @@ impl Service {
         .await
     }
 
-    async fn records(&self, request: RecordQuery) -> Result<ReadReply, AppError> {
+    async fn records(
+        &self,
+        request: RecordQuery,
+        include_network: bool,
+    ) -> Result<ReadReply, AppError> {
         let request = match request {
             RecordQuery::Page { query } if query.feed == RecordFeed::Logs => {
                 return Ok(ReadReply::Records {
@@ -1272,6 +1280,7 @@ impl Service {
                 return Ok(ReadReply::Records {
                     reply: RecordReadReply::Detail {
                         row: self.diagnostics.detail(&id)?,
+                        network: None,
                     },
                 });
             }
@@ -1323,8 +1332,8 @@ impl Service {
                             RecordFeed::Recent | RecordFeed::Dns
                         )
                     })
-                    .find_map(|capture| capture.snapshot.detail(id))
-                    .map(|row| Ok(RecordReadReply::Detail { row })),
+                    .find_map(|capture| capture.snapshot.detail_with_network(id, include_network))
+                    .map(|(row, network)| Ok(RecordReadReply::Detail { row, network })),
             }
         };
         let reply = match cached {
@@ -1365,17 +1374,18 @@ impl Service {
                         }
                         let result = records.capture_active().await;
                         self.ensure_current(&live, &rpc)?;
-                        let row = match result?.detail(&id) {
-                            Some(row) => row,
+                        let (row, network) = match result?.detail_with_network(&id, include_network)
+                        {
+                            Some(detail) => detail,
                             None => {
                                 let recent = records.capture_recent().await;
                                 self.ensure_current(&live, &rpc)?;
                                 recent?
-                                    .detail(&id)
+                                    .detail_with_network(&id, include_network)
                                     .ok_or_else(|| AppError::new(ErrorCode::ValidationFailed))?
                             }
                         };
-                        RecordReadReply::Detail { row }
+                        RecordReadReply::Detail { row, network }
                     }
                 }
             }

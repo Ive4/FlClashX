@@ -19,6 +19,17 @@ test.describe('after first launch', () => {
     await page.addInitScript(() => localStorage.setItem('flclashx.disclaimer', '1'));
   });
 
+  test('shows UDP in record details and keeps legacy records readable', async ({ page }) => {
+    await page.goto('/records?fixture=diagnostics');
+    await page.getByRole('link', { name: /github\.com/ }).click();
+    await expect(page.getByText('传输协议', { exact: true })).toBeVisible();
+    await expect(page.getByText('UDP', { exact: true })).toBeVisible();
+    await page.getByRole('link', { name: '记录', exact: true }).click();
+    await page.getByRole('link', { name: /apple\.com/ }).click();
+    await expect(page.getByText('apple.com', { exact: true })).toBeVisible();
+    await expect(page.getByText('传输协议', { exact: true })).toHaveCount(0);
+  });
+
   for (const size of [shortSize, designSize, desktopSize]) {
     test(`tabs_survive_short_window_and_keyboard ${size.width}×${size.height}`, async ({ page }) => {
       await page.setViewportSize(size);
