@@ -131,16 +131,15 @@ fn id(n: i64) -> ProfileId {
 }
 
 fn store(path: &Path, io: &Arc<FixtureIo>) -> ProfileStore {
-    ProfileStore::open(
-        path,
-        io.clone(),
-        ProfileCodec::new(
-            flclash_profile_codec::parse,
-            flclash_profile_codec::decrypt_bytes,
-            flclash_profile_codec::links::decode_many,
-        ),
+    ProfileStore::open(path, io.clone(), codec()).unwrap()
+}
+
+fn codec() -> ProfileCodec {
+    ProfileCodec::new(
+        flclash_profile_codec::parse,
+        flclash_profile_codec::decrypt_bytes,
+        flclash_profile_codec::links::decode_many,
     )
-    .unwrap()
 }
 
 struct Legacy(TempDir);
@@ -211,7 +210,7 @@ impl Legacy {
     }
 
     fn stage(&self) -> LegacyAgeMigration {
-        LegacyAgeMigration::stage(self.0.path()).unwrap()
+        LegacyAgeMigration::stage(self.0.path(), codec()).unwrap()
     }
 
     fn database_bytes(&self) -> Vec<u8> {
@@ -473,7 +472,7 @@ fn failed_vault_or_receipt_does_not_replace_usable_rows_and_can_retry() {
 }
 
 #[test]
-fn committed_legacy_wal_is_read_from_the_selected_snapshot_without_touching_it() {
+fn uncheckpointed_wal_is_rejected_without_touching_it() {
     let (legacy, db) = Legacy::new();
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0")
         .unwrap();
@@ -495,8 +494,12 @@ fn committed_legacy_wal_is_read_from_the_selected_snapshot_without_touching_it()
     let original_wal = fs::read(selected.path().join("database.sqlite-wal")).unwrap();
     drop(db);
 
-    let staged = LegacyAgeMigration::stage(selected.path()).unwrap();
-    assert_eq!(staged.preview().profiles[0].id, id(HYBRID_ID));
+    let error = LegacyAgeMigration::stage(selected.path(), codec())
+        .err()
+        .unwrap();
+    assert_eq!(error.code, ErrorCode::VersionConflict);
+    assert_eq!(error.field.as_deref(), Some("legacySnapshot"));
+    assert!(error.retryable);
     assert_eq!(
         fs::read(selected.path().join("database.sqlite")).unwrap(),
         original_main
@@ -506,6 +509,10 @@ fn committed_legacy_wal_is_read_from_the_selected_snapshot_without_touching_it()
         original_wal
     );
     assert!(!selected.path().join("database.sqlite-shm").exists());
+    assert!(!legacy.0.path().join("database.sqlite-wal").exists());
+    let staged = legacy.stage();
+    assert_eq!(staged.preview().profiles[0].id, id(HYBRID_ID));
+    assert!(!legacy.0.path().join("database.sqlite-shm").exists());
     let destination = tempdir().unwrap();
     let path = destination.path().join("profiles.sqlite3");
     let store = store(&path, &Arc::new(FixtureIo::default()));
@@ -568,4 +575,128 @@ fn preview_pins_v26_snapshot_and_changed_retry_conflicts() {
         RefreshStatus::Updated
     );
     assert_eq!(store.cache(&id).unwrap().unwrap().original, HYBRID);
+}
+
+#[test]
+fn two_legacy_identities_on_one_endpoint_survive_import_and_replay() {
+    let (legacy, db) = Legacy::new();
+    let url = "https://same.example.invalid/age";
+    legacy.put(
+        &db,
+        CLASSIC_ID,
+        "Classic",
+        url,
+        Some(CLASSIC_KEY),
+        Some(CLASSIC),
+        0,
+    );
+    legacy.put(
+        &db,
+        HYBRID_ID,
+        "Hybrid",
+        url,
+        Some(HYBRID_KEY),
+        Some(HYBRID),
+        1,
+    );
+    drop(db);
+    fs::write(
+        legacy.0.path().join("config.json"),
+        format!(r#"{{"profileRouting":{{"enabledProfileIds":[{HYBRID_ID},{CLASSIC_ID}]}}}}"#),
+    )
+    .unwrap();
+    let staged = legacy.stage();
+    let destination = tempdir().unwrap();
+    let path = destination.path().join("profiles.sqlite3");
+    let io = Arc::new(FixtureIo::default());
+    let first = store(&path, &io);
+    let receipt = first
+        .migrate_legacy_age_profiles(request(91), &staged)
+        .unwrap();
+    let ordered = vec![id(HYBRID_ID), id(CLASSIC_ID)];
+    assert_eq!(first.profile_list().unwrap().enabled_ids, ordered);
+    for (profile, original) in [(CLASSIC_ID, CLASSIC), (HYBRID_ID, HYBRID)] {
+        let profile = id(profile);
+        assert_eq!(first.cache(&profile).unwrap().unwrap().original, original);
+        assert!(
+            first
+                .config_source(&profile)
+                .unwrap()
+                .unwrap()
+                .content
+                .contains("mixed-port: 17890")
+        );
+        let mut remote = first.remote(&profile).unwrap().unwrap();
+        remote.auto_update = true;
+        first.edit_remote(&profile, remote).unwrap();
+    }
+    let other = first
+        .register_remote(
+            "Duplicate",
+            flclash_config_data::RemoteSubscription::new(url.into()),
+        )
+        .unwrap();
+    assert_eq!(other.id, id(CLASSIC_ID));
+    drop(first);
+    let reopened = store(&path, &io);
+    assert_eq!(
+        reopened
+            .migrate_legacy_age_profiles(request(91), &legacy.stage())
+            .unwrap(),
+        receipt
+    );
+    assert_eq!(reopened.profile_list().unwrap().enabled_ids, ordered);
+    assert_eq!(io.0.lock().unwrap().writes, 2);
+    reopened.delete(&id(CLASSIC_ID)).unwrap();
+    let other = reopened
+        .register_remote(
+            "Duplicate",
+            flclash_config_data::RemoteSubscription::new(url.into()),
+        )
+        .unwrap();
+    assert_eq!(other.id, id(HYBRID_ID));
+}
+
+#[test]
+fn invalid_legacy_identity_does_not_destroy_last_good_ciphertext() {
+    let (legacy, db) = Legacy::new();
+    legacy.classic(&db);
+    legacy.hybrid(&db, Some(CLASSIC_KEY));
+    drop(db);
+    let staged = legacy.stage();
+    assert!(staged.preview().profiles[1].needs_age_identity);
+    let destination = tempdir().unwrap();
+    let path = destination.path().join("profiles.sqlite3");
+    let io = Arc::new(FixtureIo::default());
+    let store = store(&path, &io);
+    let receipt = store
+        .migrate_legacy_age_profiles(request(92), &staged)
+        .unwrap();
+    let hybrid = id(HYBRID_ID);
+    assert_eq!(receipt.reauthorization, [hybrid.clone()]);
+    assert_eq!(io.0.lock().unwrap().writes, 2);
+    assert!(
+        store
+            .remote(&hybrid)
+            .unwrap()
+            .unwrap()
+            .age_credential
+            .is_none()
+    );
+    assert_eq!(store.cache(&hybrid).unwrap().unwrap().original, HYBRID);
+    assert!(store.config_source(&id(CLASSIC_ID)).unwrap().is_some());
+    let correct = |_: usize| Ok(ImportIdentity::New(Zeroizing::new(HYBRID_KEY.into())));
+    let refresh = store
+        .refresh_request_selecting_identity(request(93), vec![hybrid.clone()], Some(&correct))
+        .unwrap();
+    assert_eq!(refresh[0].status, RefreshStatus::Updated);
+    assert!(store.config_source(&hybrid).unwrap().is_some());
+    assert_eq!(
+        store
+            .cache_at(&hybrid, &ProfileRevision("1".into()))
+            .unwrap()
+            .unwrap()
+            .original,
+        HYBRID
+    );
 }

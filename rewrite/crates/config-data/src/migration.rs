@@ -1,5 +1,5 @@
 use crate::{
-    ProfileStore, RemoteSubscription, SourceAccessError, SourceKind,
+    ProfileCodec, ProfileStore, RemoteSubscription, SourceAccessError, SourceKind,
     credentials::PendingCredential,
     profiles::{
         all_rows, conflict, db, insert_profile_row, json_encode, profile_error, put_cache,
@@ -15,10 +15,11 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io::{ErrorKind, Read, Seek, Write},
+    io::{ErrorKind, Read, Seek},
     path::Path,
     time::{Duration, SystemTime},
 };
+use url::Url;
 use zeroize::Zeroizing;
 
 const DATABASE: &str = "database.sqlite";
@@ -65,54 +66,49 @@ struct LegacyProfile {
     interval_ms: u64,
     usage: Option<String>,
     cache: Option<Vec<u8>>,
+    needs_age_identity: bool,
 }
 
 impl LegacyProfile {
     fn profile_id(&self) -> ProfileId {
         ProfileId(self.id.to_string())
     }
-
-    fn needs_age_identity(&self) -> bool {
-        self.identity.is_none() && self.cache.as_deref().is_some_and(is_age)
-    }
 }
 
 impl LegacyAgeMigration {
-    /// Read a stopped legacy installation or an extracted backup from an explicit directory.
+    /// Read a stopped, checkpointed legacy installation or an extracted backup.
     /// Read enabled IDs from config.json or the Windows shared_preferences.json export.
     /// Retain this snapshot through confirmation so apply uses the same data as preview.
-    pub fn stage(directory: &Path) -> Result<Self, AppError> {
+    pub fn stage(directory: &Path, codec: ProfileCodec) -> Result<Self, AppError> {
         if directory.as_os_str().is_empty() {
             return Err(invalid("legacyDirectory"));
         }
         let root = fs::canonicalize(directory).map_err(|_| invalid("legacyDirectory"))?;
-        let mut builder = tempfile::Builder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o700));
-        }
-        let staged = builder
-            .prefix("flclash-legacy-")
-            .tempdir()
-            .map_err(|_| storage_error())?;
         if legacy_file(&root, JOURNAL)?.is_some() {
             return Err(conflict("legacySnapshot"));
         }
-        let database = copy_legacy_file(&root, DATABASE, Some(&staged.path().join(DATABASE)))?;
-        let wal = copy_legacy_file(&root, WAL, Some(&staged.path().join(WAL)))?;
+        let database = legacy_file_hash(&root, DATABASE)?;
+        let wal = legacy_file_hash(&root, WAL)?;
         if database.is_none() {
             return Err(invalid("legacyDatabase"));
         }
+        // The bundled SQLite pager skips the WAL of a database opened as immutable.
+        if wal.is_some_and(|(bytes, _)| bytes != 0) {
+            return Err(conflict("legacySnapshot"));
+        }
 
-        // SQLite may create or write WAL sidecars next to an opened database.
-        let mut db_copy = db(Connection::open_with_flags(
-            staged.path().join(DATABASE),
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        let mut uri =
+            Url::from_file_path(root.join(DATABASE)).map_err(|_| invalid("legacyPath"))?;
+        uri.set_query(Some("mode=ro&immutable=1"));
+        let mut source_db = db(Connection::open_with_flags(
+            uri.as_str(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW
+                | OpenFlags::SQLITE_OPEN_URI,
         ))?;
-        db(db_copy.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_LEGACY_ROW_BYTES))?;
-        db(db_copy.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY;"))?;
-        let tx = db(db_copy.transaction())?;
+        db(source_db.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_LEGACY_ROW_BYTES))?;
+        db(source_db.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY;"))?;
+        let tx = db(source_db.transaction())?;
         let schema: i64 = db(tx.query_row("PRAGMA user_version", [], |row| row.get(0)))?;
         if !matches!(schema, 23..=26) {
             return Err(invalid("legacySchema"));
@@ -137,12 +133,12 @@ impl LegacyAgeMigration {
                     interval_ms: row.get(6)?,
                     usage: row.get(7)?,
                     cache: None,
+                    needs_age_identity: false,
                 })
             },
         )?;
         db(tx.commit())?;
-        drop(db_copy);
-        staged.close().map_err(|_| storage_error())?;
+        drop(source_db);
 
         let mut files = LegacyFiles {
             root: &root,
@@ -173,6 +169,11 @@ impl LegacyAgeMigration {
                 if total_bytes > MAX_PROFILE_BYTES {
                     return Err(invalid("legacySize"));
                 }
+                profile.needs_age_identity = is_age(&bytes)
+                    && profile
+                        .identity
+                        .as_ref()
+                        .is_none_or(|key| codec.decrypt_age(&bytes, key).is_err());
                 profile.cache = Some(bytes);
             }
             age_profiles.push(profile);
@@ -185,8 +186,8 @@ impl LegacyAgeMigration {
             .collect();
         files.verify()?;
         if legacy_file(&root, JOURNAL)?.is_some()
-            || copy_legacy_file(&root, DATABASE, None)? != database
-            || copy_legacy_file(&root, WAL, None)? != wal
+            || legacy_file_hash(&root, DATABASE)? != database
+            || legacy_file_hash(&root, WAL)? != wal
         {
             return Err(conflict("legacySnapshot"));
         }
@@ -207,7 +208,7 @@ impl LegacyAgeMigration {
                     id: profile.profile_id(),
                     label: profile.label.clone(),
                     has_cache: profile.cache.is_some(),
-                    needs_age_identity: profile.needs_age_identity(),
+                    needs_age_identity: profile.needs_age_identity,
                 })
                 .collect(),
             enabled_ids: self.enabled_ids.clone(),
@@ -218,7 +219,7 @@ impl LegacyAgeMigration {
 impl ProfileStore {
     /// Commit a confirmed snapshot and its receipt to the private profile store in one transaction.
     /// Pass the same request ID to replay a committed receipt. A different request
-    /// whose profiles collide with existing IDs, labels or subscription URLs fails.
+    /// whose profiles collide with existing IDs or labels fails.
     pub fn migrate_legacy_age_profiles(
         &self,
         request_id: RequestId,
@@ -270,18 +271,21 @@ impl ProfileStore {
                     let mut remote = RemoteSubscription::new(profile.url.to_string());
                     remote.auto_update = profile.auto_update;
                     remote.interval = Duration::from_millis(profile.interval_ms);
-                    let key = remote.storage_key().map_err(for_profile)?;
                     let collision: bool = db(tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM profiles WHERE id = ?1 OR label = ?2 OR url_key = ?3)",
-                    params![profile.id, profile.label, key],
-                    |row| row.get(0),
-                ))?;
+                        "SELECT EXISTS(SELECT 1 FROM profiles WHERE id = ?1 OR label = ?2)",
+                        params![profile.id, profile.label],
+                        |row| row.get(0),
+                    ))?;
                     if collision {
                         return Err(for_profile(conflict("legacyProfiles")));
                     }
                     let (mut remote, basic) = self.protect_remote(remote).map_err(for_profile)?;
                     pending.extend(basic);
-                    if let Some(identity) = &profile.identity {
+                    if let Some(identity) = profile
+                        .identity
+                        .as_ref()
+                        .filter(|_| !profile.needs_age_identity)
+                    {
                         let entry = PendingCredential::store(&*self.io, identity, "ageCredential")
                             .map_err(for_profile)?;
                         remote.age_credential = Some(entry.reference().clone());
@@ -295,7 +299,7 @@ impl ProfileStore {
                         Some(&remote),
                     )
                     .map_err(for_profile)?;
-                    let recovery = if profile.needs_age_identity() {
+                    let recovery = if profile.needs_age_identity {
                         receipt.reauthorization.push(id.clone());
                         Some(for_profile(
                             SourceAccessError::PermissionDenied.app_error("ageCredential"),
@@ -397,11 +401,7 @@ fn file_stamp(file: &File) -> Result<FileStamp, AppError> {
     ))
 }
 
-fn copy_legacy_file(
-    root: &Path,
-    name: &str,
-    destination: Option<&Path>,
-) -> Result<Option<[u8; 32]>, AppError> {
+fn legacy_file_hash(root: &Path, name: &str) -> Result<Option<(usize, [u8; 32])>, AppError> {
     let Some(mut file) = legacy_file(root, name)? else {
         return Ok(None);
     };
@@ -409,10 +409,6 @@ fn copy_legacy_file(
     if before.0 > MAX_PROFILE_BYTES as u64 {
         return Err(invalid("legacySize"));
     }
-    let mut copy = destination
-        .map(File::create)
-        .transpose()
-        .map_err(|_| storage_error())?;
     let mut bytes = Zeroizing::new([0u8; 64 * 1024]);
     let mut hash = Sha256::new();
     let mut total = 0;
@@ -427,14 +423,11 @@ fn copy_legacy_file(
         }
         let read = &bytes[..n];
         hash.update(read);
-        if let Some(copy) = &mut copy {
-            copy.write_all(read).map_err(|_| storage_error())?;
-        }
     }
     if file_stamp(&file)? != before {
         return Err(conflict("legacySnapshot"));
     }
-    Ok(Some(hash.finalize().into()))
+    Ok(Some((total, hash.finalize().into())))
 }
 
 fn encrypted_header(file: &mut File) -> Result<bool, AppError> {

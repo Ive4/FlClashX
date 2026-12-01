@@ -170,6 +170,16 @@ impl ProfileCodec {
         }
     }
 
+    pub(crate) fn decrypt_age(
+        &self,
+        bytes: &[u8],
+        identity: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, AppError> {
+        (self.decrypt_profile)(bytes, identity)
+            .map(Zeroizing::new)
+            .map_err(|_| SourceAccessError::PermissionDenied.app_error("ageCredential"))
+    }
+
     pub(crate) fn proxy_document(&self, text: &str) -> Result<Value, AppError> {
         let mut proxies = (self.decode_links)(text).map_err(|_| invalid("content"))?;
         if proxies.is_empty() {
@@ -412,9 +422,7 @@ impl ProfileStore {
                     .io
                     .age_identity(reference.ok_or_else(denied)?)
                     .map_err(|error| error.app_error("ageCredential"))?;
-                (self.codec.decrypt_profile)(&original, &key)
-                    .map(Zeroizing::new)
-                    .map_err(|_| denied())
+                self.codec.decrypt_age(&original, &key)
             };
             let plaintext = match decrypt(credential.as_ref()) {
                 Ok(plaintext) => plaintext,

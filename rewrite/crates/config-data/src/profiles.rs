@@ -18,6 +18,7 @@ use flclash_contracts::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     path::Path,
@@ -422,9 +423,20 @@ impl ProfileStore {
             .map_err(|error| profile_error(error, id))?;
         let key = remote.storage_key()?;
         self.write(|tx| {
-            if remote_id(tx, &key)?.is_some_and(|other| other != number) {
-                return Err(profile_error(conflict("url"), id));
-            }
+            let legacy_key = legacy_remote_key(&key, number);
+            let same_legacy_endpoint: bool = db(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM profiles WHERE id = ?1 AND url_key = ?2)",
+                params![number, legacy_key],
+                |row| row.get(0),
+            ))?;
+            let key = if same_legacy_endpoint {
+                legacy_key
+            } else {
+                if remote_id(tx, &key)?.is_some_and(|other| other != number) {
+                    return Err(profile_error(conflict("url"), id));
+                }
+                key
+            };
             let credential = remote
                 .age_credential
                 .as_ref()
@@ -690,7 +702,13 @@ pub(crate) fn insert_profile_row(
         .map(json_encode)
         .transpose()?;
     let url = remote.map(|remote| remote.url.as_str());
-    let url_key = remote.map(RemoteSubscription::storage_key).transpose()?;
+    let url_key = remote
+        .map(RemoteSubscription::storage_key)
+        .transpose()?
+        .map(|key| match id {
+            Some(id) => legacy_remote_key(&key, id),
+            None => key,
+        });
     let basic_credential = remote
         .and_then(|remote| remote.authentication.as_ref())
         .map(json_encode)
@@ -722,11 +740,25 @@ pub(crate) fn unique_label(
 }
 
 pub(crate) fn remote_id(connection: &Connection, key: &str) -> Result<Option<i64>, AppError> {
+    let legacy_prefix = legacy_remote_prefix(key);
+    let legacy_end = format!("{legacy_prefix}~");
     db(connection
-        .query_row("SELECT id FROM profiles WHERE url_key = ?1", [key], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT id FROM profiles
+             WHERE url_key = ?1 OR (url_key >= ?2 AND url_key < ?3)
+             ORDER BY url_key <> ?1, position, id LIMIT 1",
+            params![key, legacy_prefix, legacy_end],
+            |row| row.get(0),
+        )
         .optional())
+}
+
+fn legacy_remote_prefix(key: &str) -> String {
+    format!("legacy:{}:", hex::encode(Sha256::digest(key.as_bytes())))
+}
+
+fn legacy_remote_key(key: &str, id: i64) -> String {
+    format!("{}{id}", legacy_remote_prefix(key))
 }
 
 pub(crate) fn put_cache(
