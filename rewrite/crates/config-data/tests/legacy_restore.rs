@@ -765,6 +765,12 @@ fn archives_restore_plain_local_yaml_disabled_and_keep_unsupported_profiles_in_b
         )
         .unwrap();
     }
+    db.execute_batch(
+        "CREATE TABLE scripts (id INTEGER PRIMARY KEY, label TEXT NOT NULL);
+        INSERT INTO scripts VALUES (73, 'Manual only');
+        UPDATE profiles SET script_id = 73 WHERE type = 'file';",
+    )
+    .unwrap();
     drop(db);
     assert!(legacy.stage().preview().profiles.is_empty());
 
@@ -775,6 +781,10 @@ fn archives_restore_plain_local_yaml_disabled_and_keep_unsupported_profiles_in_b
             br#"{"version":1,"currentProfileId":9007199254740995}"#.as_slice(),
         ),
         ("database.sqlite", database.as_slice()),
+        (
+            "scripts/73.js",
+            b"throw new Error('manual only');".as_slice(),
+        ),
         ("profiles/9007199254740995.yaml", FILE),
         ("profiles/9007199254740996.yaml", RULE_FILE),
         ("profiles/9007199254740997.yaml", FILE),
@@ -809,6 +819,12 @@ fn archives_restore_plain_local_yaml_disabled_and_keep_unsupported_profiles_in_b
             [id(LOCAL)]
         );
         assert!(preview.enabled_ids.is_empty());
+        assert!(
+            !staged
+                .archive_issues(false)
+                .iter()
+                .any(|issue| issue.field.as_deref() == Some("legacyScripts"))
+        );
         assert!(
             staged
                 .archive_issues(false)
@@ -850,6 +866,12 @@ fn archives_restore_plain_local_yaml_disabled_and_keep_unsupported_profiles_in_b
         assert!(reopened.remote(&id(LOCAL)).unwrap().is_none());
         let cache = reopened.cache(&id(LOCAL)).unwrap().unwrap();
         assert_eq!(cache.original, FILE);
+        assert_eq!(
+            reopened
+                .saved_script(&id(LOCAL), &ProfileRevision("1".into()))
+                .unwrap(),
+            "throw new Error('manual only');"
+        );
         assert!(cache.resources.is_empty());
         assert_eq!(io.0.lock().unwrap().writes, 0);
     }

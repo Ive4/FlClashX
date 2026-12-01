@@ -88,14 +88,15 @@ pub(crate) fn ensure_script_draft(
     number: i64,
 ) -> Result<(), AppError> {
     let for_profile = |error| profile_error(error, id);
-    let (summary, source, cache_format, protected, resources) = {
+    let (summary, source, cache_format, protected, resources, linked_script) = {
         let sql = format!(
             "SELECT {DRAFT_FIELDS}, p.kind, c.format AS cache_format,
                 (p.age_credential IS NOT NULL OR p.basic_credential IS NOT NULL
                  OR c.credential IS NOT NULL OR c.proxy_password IS NOT NULL
                  OR coalesce(substr(c.original, 1, length(?2)) = CAST(?2 AS BLOB), 0)
                  OR coalesce(substr(c.original, 1, length(?3)) = CAST(?3 AS BLOB), 0)) AS protected,
-                coalesce(d.resources, c.resources) AS resources
+                coalesce(d.resources, c.resources) AS resources,
+                EXISTS(SELECT 1 FROM profile_scripts WHERE profile_id = p.id) AS linked_script
              {PROFILE_JOIN} {DRAFT_JOIN} WHERE p.id = ?1"
         );
         db(connection
@@ -111,6 +112,7 @@ pub(crate) fn ensure_script_draft(
                             .transpose()?,
                         row.get::<_, bool>("protected")?,
                         json_column::<Vec<ResourceRef>>(row, "resources")?,
+                        row.get::<_, bool>("linked_script")?,
                     ))
                 },
             )
@@ -128,8 +130,11 @@ pub(crate) fn ensure_script_draft(
             ErrorCode::UnsupportedConfig,
         ));
     }
-    // A legacy Local row can be a passwordless generated proxy or an imported YAML file.
-    if (source != SourceKind::Remote as i64 && source != SourceKind::Custom as i64)
+    // Only archive restore can attach the first script to a verified local YAML file.
+    let supported = source == SourceKind::Remote as i64
+        || source == SourceKind::Custom as i64
+        || (source == SourceKind::Local as i64 && linked_script);
+    if !supported
         || cache_format != Some(ConfigFormat::Yaml)
         || summary.format != ConfigFormat::Yaml
         || resources.is_some_and(|resources| !resources.is_empty())

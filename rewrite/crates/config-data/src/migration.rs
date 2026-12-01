@@ -19,10 +19,11 @@ use same_file::Handle;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{ErrorKind, Read, Seek},
     path::Path,
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -40,6 +41,7 @@ pub struct LegacyAgeMigration {
     enabled_ids: Vec<ProfileId>,
     archive: Option<ArchivePreferences>,
     omitted_local_profiles: bool,
+    omitted_scripts: bool,
 }
 
 struct ArchivePreferences {
@@ -137,6 +139,7 @@ struct LegacyProfile {
     usage: Option<String>,
     cache: Option<Vec<u8>>,
     needs_age_identity: bool,
+    script: Option<Arc<str>>,
 }
 
 impl LegacyProfile {
@@ -178,7 +181,7 @@ impl LegacyAgeMigration {
         file: File,
         codec: ProfileCodec,
     ) -> Result<Self, AppError> {
-        Self::stage_profiles(directory, file, codec, false)
+        Self::stage_profiles(directory, file, codec, None)
     }
 
     pub fn stage_archive(
@@ -189,7 +192,7 @@ impl LegacyAgeMigration {
             fs::canonicalize(archive.directory()).map_err(|_| invalid("legacyDirectory"))?;
         let preferences = Self::archive_preferences(archive, &directory)?;
         let file = legacy_file(&directory, DATABASE)?.ok_or_else(|| invalid("legacyDatabase"))?;
-        let mut staged = Self::stage_profiles(&directory, file, codec, true)?;
+        let mut staged = Self::stage_profiles(&directory, file, codec, Some(archive))?;
         staged.archive = Some(preferences);
         Ok(staged)
     }
@@ -203,6 +206,7 @@ impl LegacyAgeMigration {
             enabled_ids: Vec::new(),
             archive: Some(Self::archive_preferences(archive, &directory)?),
             omitted_local_profiles: false,
+            omitted_scripts: false,
         })
     }
 
@@ -224,8 +228,9 @@ impl LegacyAgeMigration {
         directory: &Path,
         mut file: File,
         codec: ProfileCodec,
-        from_archive: bool,
+        archive: Option<&crate::LegacyArchive>,
     ) -> Result<Self, AppError> {
+        let from_archive = archive.is_some();
         let root = fs::canonicalize(directory).map_err(|_| invalid("legacyDirectory"))?;
         require_checkpoint(&root)?;
         file.rewind().map_err(|_| storage_error())?;
@@ -262,10 +267,10 @@ impl LegacyAgeMigration {
         if !(if from_archive { 22..=26 } else { 23..=26 }).contains(&schema) || tables != [true] {
             return Err(invalid("legacySchema"));
         }
-        let hidden = all_rows(&tx, "PRAGMA main.table_xinfo('profiles')", [], |row| {
-            row.get::<_, i64>(6)
+        let columns = all_rows(&tx, "PRAGMA main.table_xinfo('profiles')", [], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, i64>(6)?))
         })?;
-        if hidden.iter().any(|value| *value != 0) {
+        if columns.iter().any(|(_, hidden)| *hidden != 0) {
             return Err(invalid("legacySchema"));
         }
         let profiles = all_rows(
@@ -295,6 +300,7 @@ impl LegacyAgeMigration {
                     usage: row.get(7)?,
                     cache: None,
                     needs_age_identity: false,
+                    script: None,
                 })
             },
         )?;
@@ -304,6 +310,11 @@ impl LegacyAgeMigration {
                 [],
                 |row| row.get::<_, bool>(0),
             ))?;
+        let script_links = if from_archive && columns.iter().any(|(name, _)| name == "script_id") {
+            archive_script_links(&tx)?
+        } else {
+            HashMap::new()
+        };
         db(tx.commit())?;
         drop(source_db);
 
@@ -313,6 +324,7 @@ impl LegacyAgeMigration {
         };
         let mut selected = Vec::new();
         let mut total_bytes = 0usize;
+        let mut restored_scripts = HashSet::new();
         for mut profile in profiles {
             let path = format!("profiles/{}.yaml", profile.id);
             let mut cache = files.open(path)?;
@@ -349,6 +361,16 @@ impl LegacyAgeMigration {
                 omitted_local_profiles = true;
                 continue;
             }
+            if let Some(Some(script_id)) = script_links.get(&profile.id)
+                && let Some(script) = archive.and_then(|source| source.scripts.get(script_id))
+            {
+                total_bytes += script.len();
+                if total_bytes > MAX_PROFILE_BYTES {
+                    return Err(invalid("legacySize"));
+                }
+                profile.script = Some(Arc::clone(script));
+                restored_scripts.insert(*script_id);
+            }
             selected.push(profile);
         }
         let remotes: HashSet<_> = selected
@@ -361,6 +383,11 @@ impl LegacyAgeMigration {
             .filter(|id| remotes.contains(id))
             .map(|id| ProfileId(id.to_string()))
             .collect();
+        let omitted_scripts = archive
+            .is_some_and(|source| source.scripts.len() > restored_scripts.len())
+            || selected
+                .iter()
+                .any(|p| script_links.contains_key(&p.id) && p.script.is_none());
         files.verify()?;
         if legacy_file_hash(&root, DATABASE)? != database {
             return Err(conflict("legacySnapshot"));
@@ -372,6 +399,7 @@ impl LegacyAgeMigration {
             enabled_ids,
             archive: None,
             omitted_local_profiles,
+            omitted_scripts,
         })
     }
 
@@ -388,7 +416,7 @@ impl LegacyAgeMigration {
         };
         let omitted = archive.omissions;
         [
-            ("legacyScripts", omitted.scripts),
+            ("legacyScripts", omitted.scripts || self.omitted_scripts),
             ("legacyProviders", omitted.providers),
             ("legacySecureFiles", omitted.secure),
             ("legacyOtherFiles", omitted.other),
@@ -465,6 +493,25 @@ impl ProfileStore {
             rows,
             &legacy.enabled_ids,
         );
+        let scripts: Vec<_> = legacy
+            .profiles
+            .iter()
+            .filter_map(|p| {
+                p.script
+                    .as_ref()
+                    .map(|script| (p.id, hex::encode(Sha256::digest(script.as_bytes()))))
+            })
+            .collect();
+        if !scripts.is_empty() {
+            return self.commit_legacy(
+                request_id,
+                &(payload, scripts),
+                legacy,
+                None,
+                true,
+                |_, r| Ok(r),
+            );
+        }
         self.commit_legacy(request_id, &payload, legacy, None, true, |_, receipt| {
             Ok(receipt)
         })
@@ -594,6 +641,7 @@ impl ProfileStore {
                         )
                         .map_err(for_profile)?;
                         put_cache(tx, profile.id, 1, &cache).map_err(for_profile)?;
+                        restore_profile_script(tx, profile)?;
                         receipt.migrated_ids.push(id);
                         continue;
                     }
@@ -646,6 +694,7 @@ impl ProfileStore {
                         };
                         put_cache(tx, profile.id, 1, &cache).map_err(for_profile)?;
                     }
+                    restore_profile_script(tx, profile)?;
                     receipt.migrated_ids.push(id);
                 }
                 let next_order: i64 = db(tx.query_row(
@@ -673,6 +722,48 @@ impl ProfileStore {
         }
         Ok(receipt)
     }
+}
+
+fn archive_script_links(tx: &Transaction<'_>) -> Result<HashMap<i64, Option<i64>>, AppError> {
+    let links = all_rows(
+        tx,
+        "SELECT id, script_id FROM profiles WHERE script_id IS NOT NULL",
+        [],
+        |row| Ok((row.get(0)?, row.get::<_, i64>(1)?)),
+    )?;
+    if links.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let tables = all_rows(tx, "PRAGMA main.table_list('scripts')", [], |row| {
+        Ok(row.get::<_, String>(0)? == "main" && row.get::<_, String>(2)? == "table")
+    })?;
+    let mut records = HashSet::new();
+    if tables == [true] {
+        let columns = all_rows(tx, "PRAGMA main.table_xinfo('scripts')", [], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, i64>(6)?))
+        })?;
+        if columns.iter().all(|(_, hidden)| *hidden == 0)
+            && columns.iter().any(|(name, _)| name == "id")
+        {
+            records.extend(all_rows(tx, "SELECT id FROM scripts", [], |row| {
+                row.get::<_, i64>(0)
+            })?);
+        }
+    }
+    Ok(links
+        .into_iter()
+        .map(|(id, script)| (id, records.contains(&script).then_some(script)))
+        .collect())
+}
+
+fn restore_profile_script(tx: &Transaction<'_>, profile: &LegacyProfile) -> Result<(), AppError> {
+    if let Some(script) = &profile.script {
+        db(tx.execute(
+            "INSERT INTO profile_scripts (profile_id, revision, content) VALUES (?1, 1, ?2)",
+            params![profile.id, script.as_ref()],
+        ))?;
+    }
+    Ok(())
 }
 
 fn unsupported_legacy(field: &str) -> AppError {

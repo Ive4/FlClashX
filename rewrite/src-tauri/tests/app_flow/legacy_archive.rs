@@ -17,6 +17,22 @@ fn selected_archive_previews_remote_and_local_profiles_then_confirms_once() {
         [local_id],
     )
     .unwrap();
+    db.execute_batch(
+        "ALTER TABLE profiles ADD COLUMN script_id INTEGER;
+        CREATE TABLE scripts (id INTEGER PRIMARY KEY, label TEXT NOT NULL);
+        INSERT INTO scripts VALUES (42, 'Archived script');",
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE profiles SET script_id = 42 WHERE id = ?1",
+        [local_id],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE profiles SET script_id = 43 WHERE id = ?1",
+        [plain_id],
+    )
+    .unwrap();
     drop(db);
     let plain = b"mixed-port: 17892\nrules: ['MATCH,DIRECT']\n";
     let local = b"# preserved YAML\r\nrules: ['MATCH,DIRECT']\r\n";
@@ -33,8 +49,9 @@ fn selected_archive_previews_remote_and_local_profiles_then_confirms_once() {
         ("profiles/9007199254740999.yaml", local.as_slice()),
         (
             "scripts/42.js",
-            b"function main(c) { return c; }".as_slice(),
+            b"function main() { throw new Error('explicit invocation'); }".as_slice(),
         ),
+        ("scripts/43.js", b"missing database record".as_slice()),
     ] {
         zip.start_file(name, zip::write::SimpleFileOptions::default())
             .unwrap();
@@ -115,6 +132,33 @@ fn selected_archive_previews_remote_and_local_profiles_then_confirms_once() {
         [local_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     ).unwrap();
     assert_eq!(persisted_local, (local.to_vec(), 0, None, false));
+    for (profile, revision) in [(local_id, json!("1")), (plain_id, Value::Null)] {
+        let detail = read(
+            &window,
+            "profiles",
+            json!({"kind":"detail","id":profile.to_string()}),
+        )
+        .unwrap();
+        assert_eq!(detail["reply"]["detail"]["savedScriptRevision"], revision);
+    }
+    let local_detail = read(
+        &window,
+        "profiles",
+        json!({"kind":"detail","id":local_id.to_string()}),
+    )
+    .unwrap();
+    let draft = &local_detail["reply"]["detail"]["draft"];
+    let preview_script = write(
+        &window,
+        1324,
+        "profiles",
+        json!({
+            "kind":"previewSavedScript", "id":local_id.to_string(),
+            "expected":local_detail["reply"]["detail"]["summary"]["draftRevision"], "scriptRevision":"1", "content":draft["content"]
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(preview_script["field"], "script");
     let saved = read(&window, "settings", json!({"kind":"get"})).unwrap();
     let network = &saved["settings"]["network"];
     assert_eq!(network["subscriptionUserAgent"], json!({"kind":"default"}));

@@ -1,8 +1,9 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use flclash_contracts::model::AppError;
@@ -45,6 +46,7 @@ pub struct LegacyArchive {
     root: TempDir,
     format: LegacyArchiveFormat,
     omitted: LegacyArchiveOmissions,
+    pub(crate) scripts: HashMap<i64, Arc<str>>,
 }
 
 impl LegacyArchive {
@@ -84,6 +86,7 @@ impl LegacyArchive {
             config: false,
             database: false,
             omitted: LegacyArchiveOmissions::default(),
+            scripts: HashMap::new(),
         };
         match format {
             LegacyArchiveFormat::TarXz => staged.read_tar(expand_xz(archive)?)?,
@@ -93,10 +96,12 @@ impl LegacyArchive {
             return Err(archive_error());
         }
         let omitted = staged.omitted;
+        let scripts = staged.scripts;
         Ok(Self {
             root,
             format,
             omitted,
+            scripts,
         })
     }
 
@@ -121,6 +126,7 @@ struct ArchiveStage<'a> {
     config: bool,
     database: bool,
     omitted: LegacyArchiveOmissions,
+    scripts: HashMap<i64, Arc<str>>,
 }
 
 impl ArchiveStage<'_> {
@@ -235,6 +241,18 @@ impl ArchiveStage<'_> {
             }
             self.config |= name == CONFIG;
             self.database |= name == DATABASE;
+        } else if self.include_profiles
+            && let Some(id) = numeric_entry(name, "scripts/", ".js")
+            && size <= crate::profile_script::MAX_SCRIPT_BYTES as u64
+        {
+            let mut bytes = Vec::with_capacity(size as usize);
+            read_entry(reader, &mut bytes, size)?;
+            match String::from_utf8(bytes) {
+                Ok(script) if !script.trim().is_empty() => {
+                    self.scripts.insert(id, Arc::from(script));
+                }
+                _ => self.omitted.scripts = true,
+            }
         } else {
             read_entry(reader, &mut io::sink(), size)?;
             match name.split('/').next() {
@@ -255,18 +273,16 @@ impl ArchiveStage<'_> {
             }
             _ => {}
         }
-        let Some(id) = name
-            .strip_prefix("profiles/")
-            .and_then(|name| name.strip_suffix(".yaml"))
-        else {
-            return Ok(None);
-        };
-        Ok(id
-            .parse::<i64>()
-            .ok()
-            .filter(|profile| *profile >= 0 && profile.to_string() == id)
-            .map(|profile| self.root.join(PROFILES).join(format!("{profile}.yaml"))))
+        Ok(numeric_entry(name, "profiles/", ".yaml")
+            .map(|id| self.root.join(PROFILES).join(format!("{id}.yaml"))))
     }
+}
+
+fn numeric_entry(name: &str, prefix: &str, extension: &str) -> Option<i64> {
+    let id = name.strip_prefix(prefix)?.strip_suffix(extension)?;
+    id.parse::<i64>()
+        .ok()
+        .filter(|value| *value >= 0 && value.to_string() == id)
 }
 
 fn checked_name(bytes: &[u8], directory: bool) -> Result<&str, AppError> {

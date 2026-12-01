@@ -85,10 +85,34 @@ fn stages_the_same_allowlisted_files_for_both_legacy_formats() {
             assert!(!root.join(name).exists());
         }
         let omitted = archive.omitted();
-        assert!(omitted.scripts && omitted.providers && omitted.secure);
+        assert!(!omitted.scripts && omitted.providers && omitted.secure);
         drop(archive);
         assert!(!root.exists());
     }
+}
+
+#[test]
+fn skips_unusable_scripts_and_preserves_the_profile_scope() {
+    let oversized = vec![b'x'; flclash_config_data::profile_script::MAX_SCRIPT_BYTES + 1];
+    for (name, content) in [
+        ("scripts/7.js", oversized.as_slice()),
+        ("scripts/7.js", b" \n"),
+        ("scripts/7.js", b"\xff"),
+        ("scripts/07.js", b"unmatched name"),
+    ] {
+        let entries = [BASE[0], BASE[1], BASE[2], (name, content)];
+        let bytes = zip(&entries);
+        let archive = LegacyArchive::read(bytes.as_slice()).unwrap();
+        assert!(archive.omitted().scripts);
+        assert_eq!(
+            std::fs::read(archive.directory().join(BASE[2].0)).unwrap(),
+            BASE[2].1
+        );
+    }
+    let bytes = zip(BASE);
+    let settings = LegacyArchive::read_selected(bytes.as_slice(), false).unwrap();
+    assert!(settings.omitted().scripts);
+    assert!(!settings.directory().join("profiles").exists());
 }
 
 #[test]

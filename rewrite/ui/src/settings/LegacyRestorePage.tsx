@@ -35,7 +35,7 @@ function restoreError(reason: unknown) {
 
 function issueMessage(issue: AppError) {
   if (issue.field === 'ageCredential') return `配置 ${issue.profile_id} 需要重新授权 age 身份`;
-  if (issue.field === 'legacyScripts') return '备份中的脚本仍保存在原文件中。';
+  if (issue.field === 'legacyScripts') return '部分脚本未能随配置恢复，请保留原备份。';
   if (issue.field === 'legacyProviders') return '备份中的 Provider 资源仍保存在原文件中。';
   if (issue.field === 'legacySecureFiles') return '备份中的证书及其他受保护文件仍保存在原文件中。';
   if (issue.field === 'legacyOtherFiles') return '备份中的其他资源仍保存在原文件中。';
@@ -131,7 +131,7 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
     <Card className="space-y-3 p-4">
       <p>选择旧版 FlClash 导出的 tar.xz 或 ZIP 备份。也可完全退出旧版 FlClash 后选择数据目录中的 database.sqlite。</p>
       {navigator.userAgent.includes('Windows') && <p className="ios-detail">Windows 默认位置为 <code>{'%APPDATA%\\com.follow\\clash\\database.sqlite'}</code>。</p>}
-      <p className="ios-detail">备份支持普通订阅、age 加密订阅和不依赖外部资源的本地 YAML。本地配置恢复后默认停用。直接选择数据库时仅恢复 age 加密订阅。配置 ID 或名称冲突时，整批恢复将取消。</p>
+      <p className="ios-detail">备份支持普通订阅、age 加密订阅和不依赖外部资源的本地 YAML。本地配置恢复后默认停用。随配置恢复的 JavaScript 可在编辑器手动运行。直接选择数据库时仅恢复 age 加密订阅。配置 ID 或名称冲突时，整批恢复将取消。</p>
       <div className="flex items-center justify-between gap-3">
         <label htmlFor="restore-profiles">订阅、缓存和本地配置</label>
         <Switch
