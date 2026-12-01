@@ -1,0 +1,64 @@
+.node-groups {
+  display: flex;
+  gap: 8px;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 3px 3px 6px;
+  scroll-padding-inline: 3px;
+}
+
+.node-groups .node-group-tab {
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+  max-inline-size: min(100%, 14rem);
+  align-items: flex-start;
+  text-align: start;
+  color: var(--ios-muted);
+  background-color: var(--ios-card);
+}
+
+.node-groups .node-group-tab[aria-pressed="true"] {
+  color: var(--ios-accent-label);
+  background-color: var(--ios-secondary);
+}
+
+.node-row {
+  display: flex;
+  min-inline-size: 0;
+  align-items: center;
+  padding-inline-end: 3px;
+}
+
+.node-row .node-option {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) 18px minmax(0, max-content);
+  column-gap: 8px;
+  padding-inline-end: 4px;
+}
+
+.node-option[aria-pressed="true"] .node-name {
+  color: var(--ios-accent-label);
+}
+
+.node-option:disabled {
+  cursor: default;
+}
+
+.node-name {
+  overflow-wrap: anywhere;
+}
+
+.node-selected-indicator {
+  display: grid;
+  place-items: center;
+}
+
+.node-latency {
+  justify-self: end;
+  max-inline-size: min(36vw, 9rem);
+  text-align: end;
+  overflow-wrap: anywhere;
+}

@@ -53,6 +53,9 @@ jobs:
           cache: ${{ env.BRANCH_CACHE }}
           cache-dependency-path: plugins/go_api/native/go.sum
 
+      - name: Set up Rust backup codec toolchain
+        uses: ./.github/actions/setup-dual-core
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:

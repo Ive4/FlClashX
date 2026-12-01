@@ -1,6 +1,9 @@
-use crate::profile;
+use crate::{
+    extras, profile,
+    protocol::{self, MethodError},
+};
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -24,14 +27,25 @@ pub(crate) struct Base {
     access_rules: Vec<String>,
     application_routes: Vec<ApplicationRoute>,
     test_url: String,
+    #[serde(skip)]
+    rewrite: bool,
 }
 
 #[derive(Deserialize)]
 struct Source {
-    id: i64,
+    #[serde(deserialize_with = "source_id")]
+    id: String,
     #[serde(default)]
     path: String,
     yaml: String,
+    format: Option<SourceFormat>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum SourceFormat {
+    Yaml,
+    ProxyList,
 }
 
 #[derive(Deserialize)]
@@ -43,7 +57,8 @@ struct ApplicationRoute {
 
 #[derive(Deserialize)]
 struct RouteSource {
-    id: i64,
+    #[serde(deserialize_with = "source_id")]
+    id: String,
     group: String,
     #[serde(default)]
     keyword: String,
@@ -56,6 +71,48 @@ struct SourceNames {
     providers: Names,
     rule_providers: Names,
     sub_rules: Names,
+}
+
+fn source_id<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<String, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Id {
+        Legacy(i64),
+        Decimal(String),
+    }
+    match Id::deserialize(de)? {
+        Id::Legacy(id) => Ok(id.to_string()),
+        Id::Decimal(id) if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) => Ok(id),
+        Id::Decimal(_) => Err(serde::de::Error::custom("Expected decimal source ID")),
+    }
+}
+
+pub(crate) fn build_rewrite(input: &Value) -> protocol::Result<Value> {
+    let mut base: Base = serde_json::from_value(input.clone()).map_err(anyhow::Error::from)?;
+    if base.sources.is_empty() || base.sources.iter().any(|source| !source.path.is_empty()) {
+        return Err(
+            MethodError::new("invalid_arguments", "Expected inline profile sources")
+                .details(json!({"path":"sources"})),
+        );
+    }
+    base.rewrite = true;
+    let mut compiled = base.merge(&HashMap::new())?;
+    profile::patch(&mut compiled.document, &input["overrides"]);
+    extras::isolate_rewrite_providers(&mut compiled.document)?;
+    extras::validate(&compiled.document)?;
+    Ok(json!({
+        "document":compiled.document,
+        "activeSourceIds":compiled.active_source_ids,
+        "matchFallbackSource":compiled.fallback_source,
+        "issues":compiled.issues,
+    }))
+}
+
+struct FusionResult<'a> {
+    document: Value,
+    active_source_ids: Vec<&'a str>,
+    fallback_source: Option<&'a str>,
+    issues: Vec<Value>,
 }
 
 pub(crate) fn decode(base: &Value) -> Result<Option<Base>> {
@@ -75,7 +132,7 @@ impl Base {
     }
 
     pub(crate) fn build(&self) -> Result<Value> {
-        self.merge(&HashMap::new())
+        Ok(self.merge(&HashMap::new())?.document)
     }
 
     pub(crate) fn try_without_invalid_sources(&self) -> Result<Option<Value>> {
@@ -87,63 +144,111 @@ impl Base {
                     crate::extras::validate(&Value::Object(document))
                         .map_err(|err| anyhow::anyhow!("{}", err.message))
                 });
-                result.err().map(|err| (source.id, err))
+                result.err().map(|err| (source.id.as_str(), err))
             })
             .collect();
         if invalid.is_empty() {
             return Ok(None);
         }
-        self.merge(&invalid).map(Some)
+        Ok(Some(self.merge(&invalid)?.document))
     }
 
-    fn merge(&self, invalid: &HashMap<i64, anyhow::Error>) -> Result<Value> {
+    fn merge(&self, invalid: &HashMap<&str, anyhow::Error>) -> protocol::Result<FusionResult<'_>> {
         let mut output = Map::new();
         let mut sources = HashMap::new();
         let mut seen = HashSet::new();
         let mut failures = Vec::new();
+        let mut active_source_ids = Vec::new();
+        let mut issues = Vec::new();
         let mut ordinary = Vec::new();
         let mut fallback = None;
+        let mut fallback_source = None;
+        let mut invalid_fallback = None;
         for source in &self.sources {
-            if !seen.insert(source.id) {
-                bail!("Duplicate fusion source {}", source.id);
+            let id = source.id.as_str();
+            if !seen.insert(id) {
+                return Err(anyhow::anyhow!("Duplicate fusion source {id}").into());
             }
-            let input = match invalid.get(&source.id) {
-                Some(error) => Err(anyhow::anyhow!("{error}")),
-                None => source.read().and_then(|mut input| {
-                    let names = scope_source(&mut input, source.id, self.has_multiple_sources())?;
-                    Ok((input, names))
-                }),
+            let input: protocol::Result<_> = match invalid.get(id) {
+                Some(error) => Err(anyhow::anyhow!("{error}").into()),
+                None => source
+                    .read()
+                    .and_then(|mut input| {
+                        let names = scope_source(
+                            &mut input,
+                            id,
+                            self.rewrite || self.has_multiple_sources(),
+                        )?;
+                        Ok((input, names))
+                    })
+                    .map_err(Into::into),
             };
+            let input = input.and_then(|(input, names)| {
+                let document = Value::Object(input);
+                if self.rewrite {
+                    extras::validate(&document)?;
+                    validate_source_group_refs(&document, &names)?;
+                }
+                Ok((document, names))
+            });
             let (mut input, names) = match input {
                 Ok(input) => input,
                 Err(error) => {
-                    let message = format!("Profile {}: {error}", source.id);
+                    if self.rewrite && error.code == "unsupported_config" {
+                        let mut error = error;
+                        error.details["profileId"] = json!(id);
+                        return Err(error);
+                    }
+                    let message = format!("Profile {id}: {error}");
                     tracing::warn!("Config fusion skipped {message}");
                     failures.push(message);
+                    let field = error.details["path"].as_str().unwrap_or("content");
+                    issues.push(json!({"code":"validation_failed","field":field,"profile_id":id,"retryable":false}));
                     continue;
                 }
             };
-            sources.insert(source.id, names);
+            let input = input.as_object_mut().unwrap();
+            active_source_ids.push(id);
             if let Some(Value::Array(rules)) = input.remove("rules") {
                 for rule in rules {
-                    if self.has_multiple_sources() && rule.as_str().is_some_and(is_match_rule) {
-                        fallback.get_or_insert(rule);
-                        break;
+                    if let Some(text) = rule.as_str().filter(|text| is_match_rule(text)) {
+                        if self.rewrite && !valid_match(text, &names) {
+                            invalid_fallback.get_or_insert(id);
+                            issues.push(json!({
+                                "code":"validation_failed","field":"rules","profile_id":id,"retryable":false
+                            }));
+                            continue;
+                        }
+                        if fallback_source.is_none() {
+                            fallback_source = Some(id);
+                        }
+                        if self.rewrite || self.has_multiple_sources() {
+                            fallback.get_or_insert(rule);
+                            break;
+                        }
                     }
                     ordinary.push(rule);
                 }
             }
-            merge_source(&mut output, input)?;
+            sources.insert(id, names);
+            merge_source(&mut output, std::mem::take(input))?;
+        }
+        if let Some(id) = invalid_fallback.filter(|_| fallback.is_none()) {
+            return Err(MethodError::new("core_error", "No valid MATCH fallback")
+                .details(json!({"path":"rules","profileId":id})));
         }
         if sources.is_empty() && !self.sources.is_empty() {
-            bail!("{}", failures.join("; "));
+            return Err(MethodError::new("core_error", failures.join("; ")).details(
+                json!({"path":"content","profileId":self.sources.first().map(|source| &source.id)}),
+            ));
         }
         if self.sources.is_empty() && !self.overlay.is_empty() {
-            output = serde_json::from_value(profile::parse(&self.overlay)?)?;
+            output = serde_json::from_value(profile::parse(&self.overlay)?)
+                .map_err(anyhow::Error::from)?;
             ordinary = match output.remove("rules") {
                 Some(Value::Array(rules)) => rules,
                 None | Some(Value::Null) => Vec::new(),
-                _ => bail!("rules must be a list"),
+                _ => return Err(anyhow::anyhow!("rules must be a list").into()),
             };
         }
         let mut rules: Vec<_> = self.access_rules.iter().map(|rule| json!(rule)).collect();
@@ -159,7 +264,7 @@ impl Base {
             .collect();
         for route in &self.application_routes {
             if route.name.is_empty() {
-                bail!("Application route name is empty");
+                return Err(anyhow::anyhow!("Application route name is empty").into());
             }
             let mut name = route.name.clone();
             while !used.insert(name.clone()) {
@@ -167,14 +272,16 @@ impl Base {
             }
             let mut proxies = Vec::new();
             let mut keywords = Map::new();
+            let mut source_ids = Map::new();
             let mut ids = HashSet::new();
             for source in &route.sources {
                 if let Some(group) = sources
-                    .get(&source.id)
+                    .get(source.id.as_str())
                     .and_then(|names| names.groups.get(&source.group))
                 {
-                    if ids.insert(source.id) {
+                    if ids.insert(source.id.as_str()) {
                         proxies.push(group.clone());
+                        source_ids.insert(group.clone(), json!(source.id));
                         if !source.keyword.trim().is_empty() {
                             keywords.insert(group.clone(), json!(source.keyword.trim()));
                         }
@@ -185,6 +292,9 @@ impl Base {
                 proxies.push("REJECT".to_owned());
             }
             let mut group = json!({"name":name, "type":"app-route", "hidden":true, "empty-fallback":"REJECT", "proxies":proxies});
+            if !source_ids.is_empty() {
+                group["app-route-source-ids"] = Value::Object(source_ids);
+            }
             if !keywords.is_empty() {
                 group["node-name-contains"] = Value::Object(keywords);
             }
@@ -206,7 +316,12 @@ impl Base {
         rules.extend(ordinary);
         rules.extend(fallback);
         output.insert("rules".into(), Value::Array(rules));
-        Ok(Value::Object(output))
+        Ok(FusionResult {
+            document: Value::Object(output),
+            active_source_ids,
+            fallback_source,
+            issues,
+        })
     }
 }
 
@@ -216,7 +331,12 @@ impl Source {
             if self.yaml.trim().is_empty() {
                 bail!("Profile has no YAML");
             }
-            profile::parse(&self.yaml)?
+            match self.format {
+                Some(SourceFormat::ProxyList) => {
+                    json!({"proxies":crate::links::decode_many(&self.yaml)?})
+                }
+                _ => profile::parse(&self.yaml)?,
+            }
         } else {
             profile::merge_overlay(&self.path, &self.yaml)?
         };
@@ -241,7 +361,7 @@ impl Source {
     }
 }
 
-fn scope_source(root: &mut Map<String, Value>, id: i64, qualify: bool) -> Result<SourceNames> {
+fn scope_source(root: &mut Map<String, Value>, id: &str, qualify: bool) -> Result<SourceNames> {
     let prefix = if qualify {
         format!("flclash-{id}-")
     } else {
@@ -291,6 +411,14 @@ fn scope_source(root: &mut Map<String, Value>, id: i64, qualify: bool) -> Result
             );
         }
     }
+    if let Some(providers) = root
+        .get_mut("proxy-providers")
+        .and_then(Value::as_object_mut)
+    {
+        for provider in providers.values_mut().filter_map(Value::as_object_mut) {
+            provider.insert("source-name-prefix".into(), json!(prefix));
+        }
+    }
     if !qualify {
         return Ok(names);
     }
@@ -328,7 +456,15 @@ fn scope_source(root: &mut Map<String, Value>, id: i64, qualify: bool) -> Result
     ] {
         if let Some(section) = root.get_mut(key).and_then(Value::as_object_mut) {
             rewrite_keys(section, aliases, |provider| {
-                rewrite_fields(provider, &["proxy", "dialer-proxy"], outbound);
+                rewrite_fields(provider, &["proxy"], |name| {
+                    let name = name.trim();
+                    if name.eq_ignore_ascii_case("DIRECT") {
+                        "DIRECT".to_owned()
+                    } else {
+                        outbound(name)
+                    }
+                });
+                rewrite_fields(provider, &["dialer-proxy"], outbound);
                 if key == "proxy-providers" && provider.is_object() {
                     if provider["override"].is_null() {
                         provider["override"] = json!({});
@@ -539,6 +675,54 @@ fn is_match_rule(rule: &str) -> bool {
         .unwrap_or("")
         .trim()
         .eq_ignore_ascii_case("MATCH")
+}
+
+fn valid_match(rule: &str, names: &SourceNames) -> bool {
+    let Some((_, target)) = rule.split_once(',') else {
+        return false;
+    };
+    builtin_outbound(target) || names.outbounds.values().any(|name| name == target)
+}
+
+fn builtin_outbound(name: &str) -> bool {
+    matches!(
+        name,
+        "DIRECT" | "REJECT" | "REJECT-DROP" | "COMPATIBLE" | "PASS" | "PASS-RULE"
+    )
+}
+
+fn validate_source_group_refs(document: &Value, names: &SourceNames) -> protocol::Result<()> {
+    let outbounds: HashSet<_> = names.outbounds.values().map(String::as_str).collect();
+    let providers: HashSet<_> = names.providers.values().map(String::as_str).collect();
+    for group in document["proxy-groups"].as_array().into_iter().flatten() {
+        if group["type"] == "app-route" {
+            return Err(MethodError::new(
+                "unsupported_config",
+                "Application route groups are generated from enabled profile sources",
+            )
+            .details(json!({"path":"proxy-groups.app-route","value":"app-route"})));
+        }
+        let missing_outbound = group["proxies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|name| !outbounds.contains(name) && !builtin_outbound(name));
+        let missing_provider = group["use"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|name| !providers.contains(name));
+        if missing_outbound || missing_provider {
+            return Err(MethodError::new(
+                "core_error",
+                "Group references an unknown source member",
+            )
+            .details(json!({"path":"proxy-groups"})));
+        }
+    }
+    Ok(())
 }
 
 fn rewrite_dns(dns: &mut Value, names: &SourceNames) {
@@ -939,6 +1123,85 @@ dns:
         assert_eq!(document["dns"]["fake-ip-filter"], json!(["first.example"]));
     }
 
+    const PROVIDER_ONLY: &str = r#"
+proxies:
+  - {name: front, type: socks5, server: 127.0.0.1, port: 1080}
+  - {name: flclash-0007-front, type: socks5, server: 127.0.0.1, port: 1082}
+proxy-providers:
+  flclash-0007-feed:
+    type: file
+    path: ./nodes.yaml
+    source-name-prefix: flclash-42-
+    override: {additional-prefix: flclash-0007-node-}
+"#;
+
+    #[test]
+    fn provider_scope_keeps_single_source_names_literal() {
+        let yaml = format!("{PROVIDER_ONLY}rules: ['MATCH,front']");
+        let base = json!({"sources":[{"id":"0007","yaml":yaml}]});
+        let doc = profile::merge(&base, std::path::Path::new("")).unwrap();
+        let provider = &doc["proxy-providers"]["flclash-0007-feed"];
+
+        assert!(doc["proxy-groups"].is_null());
+        assert_eq!(
+            provider["override"]["additional-prefix"],
+            "flclash-0007-node-"
+        );
+        assert_eq!(provider["source-name-prefix"], "");
+    }
+
+    #[test]
+    fn provider_scope_survives_qualification_without_authored_groups() {
+        for target in ["front", "GLOBAL"] {
+            let yaml = format!("{PROVIDER_ONLY}rules: ['MATCH,{target}']");
+            let source = json!({"id":"0007","yaml":yaml});
+            let base = json!({"sources":[source, {"id":"1","yaml":"rules: ['MATCH,DIRECT']"}]});
+            let doc = profile::merge(&base, std::path::Path::new("")).unwrap();
+            let provider = &doc["proxy-providers"]["flclash-0007-flclash-0007-feed"];
+
+            if target == "GLOBAL" {
+                assert_eq!(doc["proxy-groups"][0]["name"], "flclash-0007-GLOBAL");
+            } else {
+                assert!(doc["proxy-groups"].is_null());
+            }
+            assert_eq!(provider["source-name-prefix"], "flclash-0007-");
+        }
+    }
+
+    #[test]
+    fn rewrite_qualifies_a_single_source_provider() {
+        let yaml = format!("{PROVIDER_ONLY}rules: ['MATCH,front']");
+        let reply = build_rewrite(&json!({"sources":[{"id":"0007","yaml":yaml}]})).unwrap();
+        let provider = &reply["document"]["proxy-providers"]["flclash-0007-flclash-0007-feed"];
+
+        assert_eq!(provider["source-name-prefix"], "flclash-0007-");
+    }
+
+    #[test]
+    fn provider_fetch_routes_use_the_same_names_after_fusion() {
+        let yaml = r#"
+proxies:
+  - {name: transit, type: socks5, server: 127.0.0.1, port: 1080}
+proxy-providers:
+  feed: {type: http, url: 'https://feeds.example.invalid/nodes', proxy: ' direct '}
+rule-providers:
+  direct-rules: {type: http, behavior: classical, url: 'https://feeds.example.invalid/rules', proxy: ' DiReCt '}
+  named-rules: {type: http, behavior: classical, url: 'https://feeds.example.invalid/rules', proxy: ' transit '}
+rules: ['MATCH,DIRECT']
+"#;
+        let reply = build_rewrite(&json!({"sources":[{"id":"7","yaml":yaml}]})).unwrap();
+        let document = &reply["document"];
+        assert_eq!(document["proxy-providers"]["flclash-7-feed"]["proxy"], "DIRECT");
+        assert_eq!(
+            document["rule-providers"]["flclash-7-direct-rules"]["proxy"],
+            "DIRECT"
+        );
+        assert_eq!(
+            document["rule-providers"]["flclash-7-named-rules"]["proxy"],
+            "flclash-7-transit"
+        );
+    }
+
     #[test]
     fn one_valid_source_keeps_its_namespace_when_a_peer_is_unavailable() {
         let mut base = json!({"sources":[{"id":17,"yaml":""},{"id":42,"yaml":SECOND}]});
@@ -1002,6 +1265,40 @@ proxy-providers:
     }
 
     #[test]
+    fn application_route_source_map_preserves_decimal_ids_and_skips_reject() {
+        let base = json!({
+            "sources":[{"id":"0007","yaml":FIRST},{"id":"7","yaml":SECOND}],
+            "application-routes":[
+                {
+                    "name":"app", "rule":"PROCESS-NAME,chat,app",
+                    "sources":[{"id":"7","group":"exit"},{"id":"0007","group":"exit"}]
+                },
+                {
+                    "name":"unmatched", "rule":"PROCESS-NAME,other,unmatched",
+                    "sources":[{"id":"7","group":"missing"}]
+                }
+            ]
+        });
+        let document = profile::merge(&base, std::path::Path::new("")).unwrap();
+        let groups = document["proxy-groups"].as_array().unwrap();
+        let group = groups.iter().find(|group| group["name"] == "app").unwrap();
+        assert_eq!(
+            group["proxies"],
+            json!(["flclash-7-exit", "flclash-0007-exit"])
+        );
+        assert_eq!(
+            group["app-route-source-ids"],
+            json!({"flclash-7-exit":"7", "flclash-0007-exit":"0007"})
+        );
+        let unmatched = groups
+            .iter()
+            .find(|group| group["name"] == "unmatched")
+            .unwrap();
+        assert_eq!(unmatched["proxies"], json!(["REJECT"]));
+        assert!(unmatched.get("app-route-source-ids").is_none());
+    }
+
+    #[test]
     fn single_source_application_route_preview_preserves_rules_and_keywords() {
         let base = json!({
             "sources":[{"id":42,"yaml":SECOND}],
@@ -1018,7 +1315,8 @@ proxy-providers:
             document["proxy-groups"][1],
             json!({
                 "name":"exit_", "type":"app-route", "hidden":true, "empty-fallback":"REJECT",
-                "proxies":["exit"], "node-name-contains":{"exit":"hk node"}
+                "proxies":["exit"], "node-name-contains":{"exit":"hk node"},
+                "app-route-source-ids":{"exit":"42"}
             })
         );
     }

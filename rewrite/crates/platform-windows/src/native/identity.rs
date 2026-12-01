@@ -1,0 +1,418 @@
+use std::{
+    fs::{File, OpenOptions},
+    io,
+    mem::size_of,
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::{Path, PathBuf},
+    ptr::null_mut,
+};
+
+use flclash_contracts::model::{AppError, ErrorCode};
+use windows_sys::Win32::{
+    Foundation::{
+        FILETIME, GENERIC_ALL, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
+    },
+    Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER,
+        Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT},
+        DACL_SECURITY_INFORMATION, GetAce, GetTokenInformation, INHERIT_ONLY_ACE, IsWellKnownSid,
+        OWNER_SECURITY_INFORMATION, PSID, RevertToSelf, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        WinTrust::{
+            WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+            WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
+            WTD_UI_NONE, WinVerifyTrust,
+        },
+    },
+    Storage::FileSystem::{
+        DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
+        READ_CONTROL, SYNCHRONIZE, WRITE_DAC, WRITE_OWNER,
+    },
+    System::{
+        Com::CoTaskMemFree,
+        Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient},
+        SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
+        Threading::{
+            GetCurrentThread, GetProcessTimes, OpenProcess, OpenProcessToken, OpenThreadToken,
+            PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject,
+        },
+    },
+    UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath},
+};
+
+use crate::{
+    issue,
+    trust::{Sha256Pin, check_owner, signature_error},
+};
+
+use super::{last_error_if_zero, status, wide, wide_string};
+
+pub(crate) const HELPER_EXE: &str = "flclash-helper.exe";
+const HOST_EXE: &str = "flclash-desktop.exe";
+const CORE_EXE: &str = "FlClashCoreRust.exe";
+
+struct LocalAllocation(*mut std::ffi::c_void);
+
+impl Drop for LocalAllocation {
+    fn drop(&mut self) {
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+pub(crate) struct Process {
+    handle: OwnedHandle,
+    pub pid: u32,
+    pub born: u64,
+}
+
+impl Process {
+    pub(crate) fn open(pid: u32) -> io::Result<Self> {
+        if pid == 0 {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
+        let handle = own_handle(raw)?;
+        let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+        last_error_if_zero(unsafe {
+            GetProcessTimes(raw, &mut created, &mut exited, &mut kernel, &mut user)
+        })?;
+        let born = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        let process = Self { handle, pid, born };
+        if process.exited()? {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(process)
+    }
+
+    pub(crate) fn exited(&self) -> io::Result<bool> {
+        match unsafe { WaitForSingleObject(self.handle.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    pub(crate) fn user(&self) -> io::Result<String> {
+        let mut token = null_mut();
+        last_error_if_zero(unsafe {
+            OpenProcessToken(self.handle.as_raw_handle(), TOKEN_QUERY, &mut token)
+        })?;
+        token_user(own_handle(token)?)
+    }
+
+    fn image(&self) -> io::Result<PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+
+        let mut image = vec![0u16; 32768];
+        let mut length = image.len() as u32;
+        last_error_if_zero(unsafe {
+            QueryFullProcessImageNameW(
+                self.handle.as_raw_handle(),
+                0,
+                image.as_mut_ptr(),
+                &mut length,
+            )
+        })?;
+        Ok(std::ffi::OsString::from_wide(&image[..length as usize]).into())
+    }
+}
+
+fn own_handle(raw: HANDLE) -> io::Result<OwnedHandle> {
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+    }
+}
+
+fn sid_text(sid: PSID) -> io::Result<String> {
+    let mut text = null_mut();
+    last_error_if_zero(unsafe { ConvertSidToStringSidW(sid, &mut text) })?;
+    let _allocation = LocalAllocation(text.cast());
+    unsafe { wide_string(text) }
+}
+
+fn token_user(token: OwnedHandle) -> io::Result<String> {
+    let mut length = 0;
+    let mut buffer = [0usize; 32];
+    last_error_if_zero(unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            size_of::<[usize; 32]>() as u32,
+            &mut length,
+        )
+    })?;
+    // The aligned token buffer owns both TOKEN_USER and the SID it points to.
+    sid_text(unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid })
+}
+
+fn impersonated_user(pipe: HANDLE) -> io::Result<String> {
+    last_error_if_zero(unsafe { ImpersonateNamedPipeClient(pipe) })?;
+    let mut token = null_mut();
+    let opened = last_error_if_zero(unsafe {
+        OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token)
+    });
+    // Continuing on a service thread after failing to revert would retain client credentials.
+    if unsafe { RevertToSelf() } == 0 {
+        std::process::abort();
+    }
+    opened?;
+    token_user(own_handle(token)?)
+}
+
+pub(crate) struct PackageRoot {
+    pub directory: PathBuf,
+    _directory_handle: File,
+}
+
+impl PackageRoot {
+    pub(crate) fn open() -> io::Result<Self> {
+        let directory = known_folder(&FOLDERID_ProgramFiles)?.join("FlClashX");
+        let handle = OpenOptions::new()
+            .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&directory)?;
+        if !handle.metadata()?.is_dir() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        check_protected(&handle)?;
+        Ok(Self {
+            directory,
+            _directory_handle: handle,
+        })
+    }
+
+    pub(crate) fn helper_path(&self) -> PathBuf {
+        self.directory.join(HELPER_EXE)
+    }
+
+    pub(crate) fn check_running_helper(&self) -> Result<(), AppError> {
+        let path = std::env::current_exe().map_err(|_| signature_error())?;
+        if same_path(&path, &self.helper_path()) {
+            Ok(())
+        } else {
+            Err(signature_error())
+        }
+    }
+}
+
+pub(crate) fn known_folder(folder: &windows_sys::core::GUID) -> io::Result<PathBuf> {
+    let mut path = null_mut();
+    let result = unsafe { SHGetKnownFolderPath(folder, 0, null_mut(), &mut path) };
+    let directory = if result >= 0 && !path.is_null() {
+        unsafe { wide_string(path) }.map(PathBuf::from)
+    } else {
+        Err(io::Error::other("cannot locate Windows known folder"))
+    };
+    unsafe { CoTaskMemFree(path.cast()) };
+    directory
+}
+
+pub(crate) fn same_path(first: &Path, second: &Path) -> bool {
+    let [Some(first), Some(second)] = [first.to_str(), second.to_str()] else {
+        return false;
+    };
+    let first = first.strip_prefix(r"\\?\").unwrap_or(first);
+    let second = second.strip_prefix(r"\\?\").unwrap_or(second);
+    first.eq_ignore_ascii_case(second)
+}
+
+const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+fn system_trustee(sid: PSID) -> bool {
+    !sid.is_null()
+        && (unsafe {
+            IsWellKnownSid(sid, WinLocalSystemSid) != 0
+                || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
+        } || sid_text(sid).is_ok_and(|value| value == TRUSTED_INSTALLER))
+}
+
+fn check_protected(file: &File) -> io::Result<()> {
+    if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let mut owner = null_mut();
+    let mut acl = null_mut();
+    let mut descriptor = null_mut();
+    let result = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            &mut acl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    let _allocation = LocalAllocation(descriptor);
+    status(result)?;
+    if !system_trustee(owner) || acl.is_null() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+
+    const WRITE_ACCESS: u32 = GENERIC_ALL
+        | GENERIC_WRITE
+        | WRITE_DAC
+        | WRITE_OWNER
+        | DELETE
+        | FILE_WRITE_DATA
+        | FILE_APPEND_DATA
+        | FILE_WRITE_EA
+        | FILE_WRITE_ATTRIBUTES
+        | FILE_DELETE_CHILD;
+    // The ACL and its ACE pointers remain live until the security descriptor is freed.
+    for index in 0..u32::from(unsafe { (*acl).AceCount }) {
+        let mut pointer = null_mut();
+        last_error_if_zero(unsafe { GetAce(acl, index, &mut pointer) })?;
+        let header = unsafe { &*pointer.cast::<ACE_HEADER>() };
+        if u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0 {
+            continue;
+        }
+        match u32::from(header.AceType) {
+            ACCESS_ALLOWED_ACE_TYPE => {
+                let ace = unsafe { &*pointer.cast::<ACCESS_ALLOWED_ACE>() };
+                if ace.Mask & WRITE_ACCESS != 0
+                    && !system_trustee((&raw const ace.SidStart).cast_mut().cast())
+                {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+            }
+            ACCESS_DENIED_ACE_TYPE => {}
+            _ => return Err(io::ErrorKind::PermissionDenied.into()),
+        }
+    }
+    Ok(())
+}
+
+struct VerifiedImage {
+    path: PathBuf,
+    _file: File,
+    last_write: u64,
+}
+
+impl VerifiedImage {
+    fn open(path: PathBuf, pin: &str) -> Result<Self, AppError> {
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)
+            .map_err(|_| signature_error())?;
+        check_protected(&file).map_err(|_| signature_error())?;
+        let metadata = file.metadata().map_err(|_| signature_error())?;
+        if !metadata.is_file() {
+            return Err(signature_error());
+        }
+        Sha256Pin::parse(pin)?.verify(&file)?;
+        authenticode(&path, &file)?;
+        let last_write = metadata.last_write_time();
+        Ok(Self {
+            path,
+            _file: file,
+            last_write,
+        })
+    }
+
+    fn check(&self, process: &Process) -> Result<(), AppError> {
+        let path = process.image().map_err(|_| signature_error())?;
+        if same_path(&path, &self.path) && process.born >= self.last_write {
+            Ok(())
+        } else {
+            Err(signature_error())
+        }
+    }
+}
+
+fn authenticode(path: &Path, file: &File) -> Result<(), AppError> {
+    let path = wide(path);
+    let mut subject = WINTRUST_FILE_INFO {
+        cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: path.as_ptr(),
+        hFile: file.as_raw_handle(),
+        pgKnownSubject: null_mut(),
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let mut data = WINTRUST_DATA {
+        cbStruct: size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 {
+            pFile: &mut subject,
+        },
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL | WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
+        ..Default::default()
+    };
+    if unsafe { WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action, (&raw mut data).cast()) } == 0 {
+        Ok(())
+    } else {
+        Err(signature_error())
+    }
+}
+
+pub(crate) struct Bundle {
+    pub root: PackageRoot,
+    _helper: VerifiedImage,
+    host: VerifiedImage,
+    core: VerifiedImage,
+}
+
+impl Bundle {
+    pub(crate) fn open(pins: &[String; 3]) -> Result<Self, AppError> {
+        let root = PackageRoot::open().map_err(|_| signature_error())?;
+        root.check_running_helper()?;
+        let helper = VerifiedImage::open(root.helper_path(), &pins[0])?;
+        helper.check(&Process::open(std::process::id()).map_err(|_| signature_error())?)?;
+        let host = VerifiedImage::open(root.directory.join(HOST_EXE), &pins[1])?;
+        let core = VerifiedImage::open(root.directory.join(CORE_EXE), &pins[2])?;
+        Ok(Self {
+            root,
+            _helper: helper,
+            host,
+            core,
+        })
+    }
+
+    pub(crate) fn verify_host(&self, process: &Process) -> Result<(), AppError> {
+        self.host.check(process)
+    }
+
+    pub(crate) fn verified_core(&self, pid: u32, owner: &str) -> Result<Process, AppError> {
+        let process =
+            Process::open(pid).map_err(|_| issue(ErrorCode::StaleSession, "tun", false))?;
+        let sid = process.user().map_err(|_| denied())?;
+        check_owner(owner, &sid)?;
+        self.core.check(&process)?;
+        Ok(process)
+    }
+
+    pub(crate) fn verified_peer(&self, pipe: HANDLE, owner: &str) -> Result<Process, AppError> {
+        let process = verified_pipe_process(pipe, owner)?;
+        self.verify_host(&process)?;
+        Ok(process)
+    }
+}
+
+pub(crate) fn verified_pipe_process(pipe: HANDLE, owner: &str) -> Result<Process, AppError> {
+    check_owner(owner, &impersonated_user(pipe).map_err(|_| denied())?)?;
+    let mut pid = 0;
+    last_error_if_zero(unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) })
+        .map_err(|_| denied())?;
+    let process = Process::open(pid).map_err(|_| denied())?;
+    check_owner(owner, &process.user().map_err(|_| denied())?)?;
+    Ok(process)
+}
+
+fn denied() -> AppError {
+    issue(ErrorCode::PermissionDenied, "helper", false)
+}

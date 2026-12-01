@@ -1,0 +1,109 @@
+use crate::{CoreRpc, RpcError, compile};
+use async_trait::async_trait;
+use flclash_contracts::{
+    config::{ApplyEffect, ApplyReceipt, ProfileInputs},
+    model::{AppError, ErrorCode, ProfileRevision},
+    ports::{CorePort, PreparedConfig},
+    runtime::CoreSnapshot,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub struct RustCoreClient<R> {
+    rpc: R,
+}
+
+impl<R: CoreRpc> RustCoreClient<R> {
+    pub fn new(rpc: R) -> Self {
+        Self { rpc }
+    }
+
+    /// Recover the last committed config after the host initializes a new Core.
+    pub async fn recover(&self) -> Result<CoreSnapshot, AppError> {
+        let recovered = self
+            .rpc
+            .call("setupConfig", json!({"rewrite":{"recover":true}}))
+            .await
+            .map_err(AppError::from)?;
+        if recovered != true {
+            return Err(RpcError::Protocol.into());
+        }
+        self.snapshot().await
+    }
+
+    /// Apply a mode-only settings change against the same revision as a full activation.
+    pub async fn update_config(
+        &self,
+        expected: ProfileRevision,
+        candidate: PreparedConfig,
+    ) -> Result<ApplyReceipt, AppError> {
+        self.commit("updateConfig", Some(expected), candidate).await
+    }
+
+    async fn commit(
+        &self,
+        method: &'static str,
+        expected: Option<ProfileRevision>,
+        candidate: PreparedConfig,
+    ) -> Result<ApplyReceipt, AppError> {
+        let document: Value = serde_json::from_str(&candidate.compiled_content)
+            .map_err(|_| compile::error(ErrorCode::ValidationFailed, "compiledContent"))?;
+        if !document.is_object() {
+            return Err(compile::error(
+                ErrorCode::ValidationFailed,
+                "compiledContent",
+            ));
+        }
+        let response = self
+            .rpc
+            .call(
+                method,
+                json!({"rewrite":{
+                    "expected":expected,
+                    "revision":candidate.revision,
+                    "document":document
+                }}),
+            )
+            .await
+            .map_err(AppError::from)?;
+        let reply: CommitReply =
+            serde_json::from_value(response).map_err(|_| RpcError::Protocol)?;
+        if reply.running_revision != candidate.revision {
+            return Err(RpcError::Protocol.into());
+        }
+        Ok(ApplyReceipt {
+            saved_revision: candidate.revision,
+            running_revision: Some(reply.running_revision),
+            active_source_ids: candidate.active_source_ids,
+            issues: candidate.issues,
+            effect: reply.effect,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommitReply {
+    running_revision: ProfileRevision,
+    effect: ApplyEffect,
+}
+
+#[async_trait]
+impl<R: CoreRpc> CorePort for RustCoreClient<R> {
+    async fn prepare(&self, inputs: ProfileInputs) -> Result<PreparedConfig, AppError> {
+        compile::prepare(&self.rpc, inputs).await
+    }
+
+    async fn activate(
+        &self,
+        expected: Option<ProfileRevision>,
+        candidate: PreparedConfig,
+    ) -> Result<ApplyReceipt, AppError> {
+        self.commit("setupConfig", expected, candidate).await
+    }
+
+    async fn snapshot(&self) -> Result<CoreSnapshot, AppError> {
+        let reply = self.rpc.call("getConfigSnapshot", Value::Null).await?;
+        serde_json::from_value(reply).map_err(|_| RpcError::Protocol.into())
+    }
+}

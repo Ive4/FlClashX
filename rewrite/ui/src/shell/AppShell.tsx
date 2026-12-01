@@ -1,16 +1,27 @@
+import { ChevronLeft } from 'lucide-react';
 import { type ReactNode, useLayoutEffect, useRef } from 'react';
-import { useLocation } from 'react-router';
+import { Link, useLocation } from 'react-router';
 
+import { Button } from '../components/ui/button';
 import { BottomNavigation } from './BottomNavigation';
 
-export function PageTitle({ children, brand }: { children: ReactNode; brand?: boolean }) {
+export function PageTitle({ children, actions, back }: {
+  children: ReactNode;
+  actions?: ReactNode;
+  back?: { to: string; label: string };
+}) {
   return (
-    <h1 tabIndex={-1} className="mb-5 flex items-center gap-3 text-[1.75rem] leading-tight font-bold wrap-anywhere">
-      {brand && (
-        <span className="brand-mark" aria-hidden="true"><span /><span /><span /></span>
+    <header className="page-header ios-material">
+      {back && (
+        <Button asChild variant="plain" className="-ml-2">
+          <Link to={back.to}><ChevronLeft className="size-4" aria-hidden="true" />{back.label}</Link>
+        </Button>
       )}
-      {children}
-    </h1>
+      <div className="page-title-row">
+        <h1 tabIndex={-1} className="page-title">{children}</h1>
+        {actions && <div className="page-header-actions">{actions}</div>}
+      </div>
+    </header>
   );
 }
 
@@ -19,6 +30,25 @@ export function AppShell({ children, navigation = true }: { children: ReactNode;
   const mainRef = useRef<HTMLElement>(null);
   const positions = useRef(new Map<string, number>());
   const previousPath = useRef(pathname);
+
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const frameStyle = document.documentElement.style;
+    function syncKeyboardInset() {
+      if (!viewport) return;
+      const inset = viewport.scale === 1 ? Math.max(0, innerHeight - viewport.height - viewport.offsetTop) : 0;
+      frameStyle.setProperty('--ios-keyboard-inset', `${inset}px`);
+    }
+    viewport.addEventListener('resize', syncKeyboardInset);
+    viewport.addEventListener('scroll', syncKeyboardInset);
+    syncKeyboardInset();
+    return () => {
+      viewport.removeEventListener('resize', syncKeyboardInset);
+      viewport.removeEventListener('scroll', syncKeyboardInset);
+      frameStyle.removeProperty('--ios-keyboard-inset');
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const main = mainRef.current;
@@ -31,13 +61,14 @@ export function AppShell({ children, navigation = true }: { children: ReactNode;
   }, [pathname]);
 
   return (
-    <div className="app-frame">
+    <div className="app-frame" data-navigation={navigation ? '' : undefined}>
+      <div className="window-drag-space" data-tauri-drag-region aria-hidden="true" />
       <main
         ref={mainRef}
         className="app-scroll"
         onScroll={(event) => positions.current.set(pathname, event.currentTarget.scrollTop)}
       >
-        <div className="page-width px-4 pt-6 pb-8 sm:px-5">{children}</div>
+        <div className="page-width page-content">{children}</div>
       </main>
       {navigation && <BottomNavigation />}
     </div>

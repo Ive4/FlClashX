@@ -51,6 +51,10 @@ aes-gcm = "0.10"
 pbkdf2 = "0.12"
 xz2 = { version = "0.1", features = ["static"] }
 age = { version = "0.11", features = ["armor"] }
+age-core = "0.11"
+bech32 = "0.11"
+hpke = { version = "=0.15.2", default-features = false, features = ["alloc", "chacha", "mlkem", "x25519"] }
+zeroize = "1"
 meow-transport = { version = "=0.28.0", features = ["tls"] }
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -88,16 +92,18 @@ hickory-proto = "0.26"
 tokio-boring = "5"
 
 [patch.crates-io]
-meow-tunnel = { path = "vendor/meow-tunnel" }
-meow-rules = { path = "vendor/meow-rules" }
-meow-common = { path = "vendor/meow-common" }
-meow-anytls = { path = "vendor/meow-anytls" }
-meow-listener = { path = "vendor/meow-listener" }
-meow-dns = { path = "vendor/meow-dns" }
-meow-config = { path = "vendor/meow-config" }
-meow-proxy = { path = "vendor/meow-proxy" }
-meow-api = { path = "vendor/meow-api" }
-meow-transport = { path = "vendor/meow-transport" }
+meow-anytls = { git = "https://github.com/Ive4/meow-rs.git", rev = "38675bc1f7cdb2ad3e0649b1bb1d049e14a264fe" }
+meow-api = { git = "https://github.com/Ive4/meow-rs.git", rev = "38675bc1f7cdb2ad3e0649b1bb1d049e14a264fe" }
+meow-common = { git = "https://github.com/Ive4/meow-rs.git", rev = "38675bc1f7cdb2ad3e0649b1bb1d049e14a264fe" }
+meow-config = { git = "https://github.com/Ive4/meow-rs.git", rev = "38675bc1f7cdb2ad3e0649b1bb1d049e14a264fe" }
+meow-dns = { git = "https://github.com/Ive4/meow-rs.git", rev = "38675bc1f7cdb2ad3e0649b1bb1d049e14a264fe" }
+meow-listener = { git = "https://github.com/Ive4/meow-rs.git", rev = "38675bc1f7cdb2ad3e0649b1bb1d049e14a264fe" }
+meow-lwip = { git = "https://github.com/Ive4/meow-rs.git", rev = "38675bc1f7cdb2ad3e0649b1bb1d049e14a264fe" }
+meow-proxy = { git = "https://github.com/Ive4/meow-rs.git", rev = "38675bc1f7cdb2ad3e0649b1bb1d049e14a264fe" }
+meow-rules = { git = "https://github.com/Ive4/meow-rs.git", rev = "38675bc1f7cdb2ad3e0649b1bb1d049e14a264fe" }
+meow-transport = { git = "https://github.com/Ive4/meow-rs.git", rev = "38675bc1f7cdb2ad3e0649b1bb1d049e14a264fe" }
+meow-trie = { git = "https://github.com/Ive4/meow-rs.git", rev = "38675bc1f7cdb2ad3e0649b1bb1d049e14a264fe" }
+meow-tunnel = { git = "https://github.com/Ive4/meow-rs.git", rev = "38675bc1f7cdb2ad3e0649b1bb1d049e14a264fe" }
 
 [profile.release]
 lto = "thin"

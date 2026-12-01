@@ -1,0 +1,955 @@
+use crate::{
+    ProfileCodec, ProfileCounts, ProfileIo, SubscriptionUserinfo,
+    credentials::{
+        PendingCredential, RemoteAuthentication, local_proxy_content, remote_key, take_url_userinfo,
+    },
+    drafts::{self, DRAFT_FIELDS, DRAFT_JOIN, summary_row},
+    refresh_workers::RefreshWorkers,
+    requests::RequestBatch,
+    sources::{ValidatedSource, clean_label, invalid, remote_url},
+};
+use flclash_contracts::{
+    config::{
+        ApplicationRules, ConfigFormat, ConfigSource, ProfileInputs, ProfileList, ProfileSummary,
+        ResourceRef, SettingsOverrides,
+    },
+    model::{AppError, CredentialRef, ErrorCode, ProfileId, ProfileRevision, RequestId},
+    wire::ProfileWriteReply,
+};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use serde::{Serialize, de::DeserializeOwned};
+use std::{
+    collections::HashSet,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use url::{Position, Url};
+use zeroize::Zeroizing;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS profiles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    position INTEGER NOT NULL,
+    enabled_order INTEGER,
+    label TEXT NOT NULL UNIQUE,
+    kind INTEGER NOT NULL,
+    url TEXT,
+    url_key TEXT UNIQUE,
+    age_credential TEXT,
+    basic_credential TEXT,
+    auto_update INTEGER NOT NULL DEFAULT 0,
+    interval_seconds INTEGER NOT NULL DEFAULT 86400,
+    last_attempt INTEGER,
+    last_success INTEGER,
+    usage TEXT,
+    last_error TEXT,
+    refresh_attempt INTEGER NOT NULL DEFAULT 0,
+    refresh_owner TEXT
+);
+CREATE TABLE IF NOT EXISTS profile_cache (
+    profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    format INTEGER NOT NULL,
+    original BLOB NOT NULL,
+    content TEXT,
+    hash TEXT NOT NULL,
+    counts TEXT NOT NULL,
+    resources TEXT NOT NULL,
+    credential TEXT,
+    proxy_password TEXT,
+    PRIMARY KEY (profile_id, revision)
+);
+CREATE VIEW IF NOT EXISTS current_profile_cache AS
+    SELECT * FROM profile_cache AS cache
+    WHERE revision = (SELECT max(revision) FROM profile_cache WHERE profile_id = cache.profile_id);
+CREATE TABLE IF NOT EXISTS profile_requests (
+    id TEXT PRIMARY KEY,
+    fingerprint BLOB NOT NULL,
+    refresh_targets TEXT,
+    refresh_owner TEXT
+);
+CREATE TABLE IF NOT EXISTS profile_request_results (
+    request_id TEXT NOT NULL REFERENCES profile_requests(id) ON DELETE CASCADE,
+    item_index INTEGER NOT NULL,
+    result TEXT NOT NULL,
+    PRIMARY KEY (request_id, item_index)
+);
+";
+
+const PROFILE_FIELDS: &str = "
+    p.kind, c.hash, c.counts,
+    p.auto_update, p.interval_seconds, p.last_attempt, p.last_success,
+    p.usage, p.last_error, p.refresh_owner, p.enabled_order,
+    (SELECT min(enabled_order) FROM profiles), c.revision
+";
+pub(crate) const PROFILE_JOIN: &str =
+    "FROM profiles AS p LEFT JOIN current_profile_cache AS c ON c.profile_id = p.id";
+const CACHE_FIELDS: &str = "c.revision, c.format, c.original, c.content, c.hash, c.counts, c.resources, c.credential, c.proxy_password";
+pub(crate) const REMOTE_FIELDS: &str =
+    "url, age_credential, auto_update, interval_seconds, basic_credential";
+
+pub struct ProfileStore {
+    connection: Mutex<Connection>,
+    pub(crate) io: Arc<dyn ProfileIo>,
+    pub(crate) codec: ProfileCodec,
+    pub(crate) refresh_workers: RefreshWorkers,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i64)]
+pub enum SourceKind {
+    Local = 0,
+    Remote = 1,
+    Custom = 2,
+}
+
+#[derive(Clone)]
+pub struct RemoteSubscription {
+    pub url: String,
+    pub age_credential: Option<CredentialRef>,
+    pub auto_update: bool,
+    pub interval: Duration,
+    pub(crate) authentication: Option<RemoteAuthentication>,
+}
+
+impl RemoteSubscription {
+    pub fn new(url: String) -> Self {
+        Self {
+            url,
+            age_credential: None,
+            auto_update: true,
+            interval: Duration::from_secs(86_400),
+            authentication: None,
+        }
+    }
+
+    fn validated_url(&self) -> Result<Url, AppError> {
+        if self.interval.as_secs() == 0
+            || self.interval.as_secs() > i32::MAX as u64
+            || self.interval.subsec_nanos() != 0
+        {
+            return Err(invalid("interval"));
+        }
+        remote_url(&self.url)
+    }
+
+    pub(crate) fn storage_key(&self) -> Result<String, AppError> {
+        let mut url = self.validated_url()?;
+        let userinfo = take_url_userinfo(&mut url)?;
+        Ok(remote_key(
+            &url,
+            userinfo.as_ref().map(|value| value.as_str()),
+            self,
+        ))
+    }
+
+    pub(crate) fn host_label(&self) -> String {
+        remote_url(&self.url)
+            .ok()
+            .and_then(|url| clean_label(url.host_str()?))
+            .unwrap_or_else(|| "Subscription".into())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileMetadata {
+    pub summary: ProfileSummary,
+    pub kind: SourceKind,
+    pub enabled: bool,
+    pub primary: bool,
+    pub updating: bool,
+    pub auto_update: bool,
+    pub interval: Duration,
+    pub last_attempt: Option<u64>,
+    pub last_success: Option<u64>,
+    pub last_error: Option<AppError>,
+    pub cached_hash: Option<String>,
+    pub cached_revision: Option<ProfileRevision>,
+    pub usage: Option<SubscriptionUserinfo>,
+    pub counts: ProfileCounts,
+}
+
+pub struct CachedProfile {
+    pub revision: ProfileRevision,
+    pub format: ConfigFormat,
+    pub hash: String,
+    pub original: Vec<u8>,
+    pub counts: ProfileCounts,
+    pub resources: Vec<ResourceRef>,
+    content: Option<String>,
+    credential: Option<CredentialRef>,
+    proxy_password: Option<CredentialRef>,
+}
+
+pub(crate) struct Candidate {
+    pub label: String,
+    pub kind: SourceKind,
+    pub remote: Option<RemoteSubscription>,
+    pub cache: ValidatedSource,
+    pub usage: Option<SubscriptionUserinfo>,
+}
+
+impl ProfileStore {
+    /// Open the rewrite's SQLite file in the host's private application data directory.
+    pub fn open(
+        database: &Path,
+        io: Arc<dyn ProfileIo>,
+        codec: ProfileCodec,
+    ) -> Result<Self, AppError> {
+        if database.as_os_str().is_empty() || database == Path::new(":memory:") {
+            return Err(invalid("storage"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(database)
+                .map_err(|_| storage_error())?;
+        }
+        let mut connection = db(Connection::open(database))?;
+        db(connection.busy_timeout(Duration::from_secs(5)))?;
+        db(connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;"))?;
+        let tx = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        db(tx.execute_batch(SCHEMA))?;
+        add_text_column(&tx, "profiles", "refresh_owner")?;
+        add_text_column(&tx, "profile_requests", "refresh_owner")?;
+        add_text_column(&tx, "profiles", "basic_credential")?;
+        add_text_column(&tx, "profile_cache", "proxy_password")?;
+        upgrade_url_keys(&tx)?;
+        drafts::install_schema(&tx)?;
+        db(tx.commit())?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+            io,
+            codec,
+            refresh_workers: RefreshWorkers::for_database(database)?,
+        })
+    }
+
+    pub fn list(&self) -> Result<Vec<ProfileSummary>, AppError> {
+        Ok(self.profile_list()?.profiles)
+    }
+
+    pub fn profile_list(&self) -> Result<ProfileList, AppError> {
+        self.read(query_profile_list)
+    }
+
+    pub fn metadata(&self, id: &ProfileId) -> Result<ProfileMetadata, AppError> {
+        let number = profile_number(id)?;
+        self.read(|connection| {
+            let entry = read_metadata(connection, number)?.ok_or_else(|| missing_profile(id))?;
+            self.live_metadata(entry)
+        })
+    }
+
+    pub fn list_metadata(&self) -> Result<Vec<ProfileMetadata>, AppError> {
+        self.read(|connection| {
+            let sql = format!(
+                "SELECT {DRAFT_FIELDS}, {PROFILE_FIELDS}
+                 {PROFILE_JOIN} {DRAFT_JOIN} ORDER BY p.position, p.id"
+            );
+            all_rows(connection, &sql, [], metadata_row)?
+                .into_iter()
+                .map(|entry| self.live_metadata(entry))
+                .collect()
+        })
+    }
+
+    fn live_metadata(
+        &self,
+        (mut entry, _, owner): MetadataRow,
+    ) -> Result<ProfileMetadata, AppError> {
+        entry.updating = self.refresh_workers.is_live(owner.as_deref())?;
+        Ok(entry)
+    }
+
+    pub fn cache(&self, id: &ProfileId) -> Result<Option<CachedProfile>, AppError> {
+        self.read_cache(id, None)
+    }
+
+    pub fn cache_at(
+        &self,
+        id: &ProfileId,
+        revision: &ProfileRevision,
+    ) -> Result<Option<CachedProfile>, AppError> {
+        let version = decimal_number(&revision.0).ok_or_else(|| invalid("revision"))?;
+        self.read_cache(id, Some(version))
+    }
+
+    fn read_cache(
+        &self,
+        id: &ProfileId,
+        revision: Option<i64>,
+    ) -> Result<Option<CachedProfile>, AppError> {
+        let number = profile_number(id)?;
+        self.read(|connection| {
+            let sql = format!(
+                "SELECT {CACHE_FIELDS} FROM profile_cache AS c
+                WHERE c.profile_id = ?1 AND (?2 IS NULL OR c.revision = ?2)
+                ORDER BY c.revision DESC LIMIT 1"
+            );
+            db(connection
+                .query_row(&sql, params![number, revision], cache_row)
+                .optional())
+        })
+    }
+
+    /// Build the active source for Core on the host. It can contain resolved secrets.
+    pub fn config_source(&self, id: &ProfileId) -> Result<Option<ConfigSource>, AppError> {
+        self.cache(id)?
+            .map(|cache| self.resolve_source(id, cache))
+            .transpose()
+    }
+
+    /// Capture the active sources before invoking the host's credential resolver.
+    pub fn inputs(
+        &self,
+        base_revision: ProfileRevision,
+        overrides: SettingsOverrides,
+        application_rules: ApplicationRules,
+    ) -> Result<ProfileInputs, AppError> {
+        let profiles = self.read(|connection| {
+            let sql = format!(
+                "SELECT {CACHE_FIELDS}, p.id, p.enabled_order {PROFILE_JOIN}
+                WHERE p.enabled_order IS NOT NULL ORDER BY p.position, p.id"
+            );
+            all_rows(connection, &sql, [], |row| {
+                let id = ProfileId(row.get::<_, i64>("id")?.to_string());
+                let order: i64 = row.get("enabled_order")?;
+                let cache = row
+                    .get::<_, Option<i64>>("revision")?
+                    .map(|_| cache_row(row))
+                    .transpose()?;
+                Ok((id, order, cache))
+            })
+        })?;
+        let mut enabled = Vec::with_capacity(profiles.len());
+        let mut sources = Vec::with_capacity(profiles.len());
+        for (id, order, cache) in profiles {
+            if let Some(cache) = cache {
+                sources.push(self.resolve_source(&id, cache)?);
+            }
+            enabled.push((order, id));
+        }
+        enabled.sort_unstable_by_key(|(order, _)| *order);
+        Ok(ProfileInputs {
+            base_revision,
+            enabled_ids: enabled.into_iter().map(|(_, id)| id).collect(),
+            sources,
+            overrides,
+            application_rules,
+        })
+    }
+
+    fn resolve_source(
+        &self,
+        id: &ProfileId,
+        cache: CachedProfile,
+    ) -> Result<ConfigSource, AppError> {
+        let mut content = match cache.content {
+            Some(text) => text,
+            None if cache.credential.is_some() => {
+                self.validate_source(
+                    cache.original,
+                    cache.credential.as_ref(),
+                    (cache.format == ConfigFormat::ProxyList).then_some(cache.format),
+                    true,
+                    vec![],
+                )
+                .map_err(|error| profile_error(error, id))?
+                .content
+            }
+            None => String::from_utf8(cache.original)
+                .map_err(|_| profile_error(invalid("content"), id))?,
+        };
+        if let Some(reference) = cache.proxy_password {
+            let mut password = self
+                .io
+                .resolve_credential(&reference)
+                .map_err(|error| profile_error(error.app_error("password"), id))?;
+            let mut active = local_proxy_content(&content, &mut password)
+                .map_err(|error| profile_error(error, id))?;
+            content = std::mem::take(&mut *active);
+        }
+        Ok(ConfigSource {
+            id: id.clone(),
+            revision: cache.revision,
+            format: cache.format,
+            content,
+        })
+    }
+
+    /// Access the private URL for an explicit user share or copy operation.
+    pub fn share_url(&self, id: &ProfileId) -> Result<Option<String>, AppError> {
+        let Some(remote) = self.remote(id)? else {
+            return Ok(None);
+        };
+        let mut url = remote_url(&remote.url).map_err(|error| profile_error(error, id))?;
+        let userinfo = self
+            .remote_userinfo(&remote, &mut url)
+            .map_err(|error| profile_error(error, id))?;
+        Ok(Some(match userinfo {
+            Some(userinfo) => format!(
+                "{}{userinfo}@{}",
+                &url[..Position::BeforeHost],
+                &url[Position::BeforeHost..],
+                userinfo = userinfo.as_str()
+            ),
+            None => url.into(),
+        }))
+    }
+
+    /// Subscription edits may contain a private URL. Keep them on the host side.
+    pub fn remote(&self, id: &ProfileId) -> Result<Option<RemoteSubscription>, AppError> {
+        let number = profile_number(id)?;
+        self.read(|connection| {
+            let sql = format!("SELECT {REMOTE_FIELDS} FROM profiles WHERE id = ?1");
+            let remote = db(connection.query_row(&sql, [number], remote_row).optional())?;
+            remote.ok_or_else(|| missing_profile(id))
+        })
+    }
+
+    pub fn edit_remote(&self, id: &ProfileId, remote: RemoteSubscription) -> Result<(), AppError> {
+        let number = profile_number(id)?;
+        let (remote, pending) = self
+            .protect_remote(remote)
+            .map_err(|error| profile_error(error, id))?;
+        let key = remote.storage_key()?;
+        self.write(|tx| {
+            if remote_id(tx, &key)?.is_some_and(|other| other != number) {
+                return Err(profile_error(conflict("url"), id));
+            }
+            let credential = remote
+                .age_credential
+                .as_ref()
+                .map(json_encode)
+                .transpose()?;
+            let basic_credential = remote.authentication.as_ref().map(json_encode).transpose()?;
+            let changed = db(tx.execute(
+                "UPDATE profiles SET url = ?1, age_credential = ?2, auto_update = ?3,
+                    interval_seconds = ?4, url_key = ?5, basic_credential = ?6,
+                    refresh_attempt = refresh_attempt + (url <> ?1 OR age_credential IS NOT ?2 OR basic_credential IS NOT ?6),
+                    refresh_owner = CASE WHEN url <> ?1 OR age_credential IS NOT ?2 OR basic_credential IS NOT ?6
+                        THEN NULL ELSE refresh_owner END
+                 WHERE id = ?7 AND kind = ?8",
+                params![
+                    remote.url,
+                    credential,
+                    remote.auto_update,
+                    remote.interval.as_secs() as i64,
+                    key,
+                    basic_credential,
+                    number,
+                    SourceKind::Remote as i64,
+                ],
+            ))?;
+            if changed == 0 {
+                return Err(profile_error(invalid("remote"), id));
+            }
+            Ok(())
+        })?;
+        if let Some(pending) = pending {
+            pending.retain();
+        }
+        Ok(())
+    }
+
+    pub fn rename(&self, id: &ProfileId, label: &str) -> Result<ProfileSummary, AppError> {
+        let number = profile_number(id)?;
+        let label = clean_label(label).ok_or_else(|| profile_error(invalid("label"), id))?;
+        self.write(|tx| {
+            let label = unique_label(tx, &label, Some(number))?;
+            let current = metadata(tx, number)?
+                .ok_or_else(|| missing_profile(id))?
+                .summary;
+            if current.label == label {
+                return Ok(current);
+            }
+            drafts::rename(tx, number, &label, &current.draft_revision)?;
+            metadata(tx, number)?
+                .map(|entry| entry.summary)
+                .ok_or_else(|| missing_profile(id))
+        })
+        .map_err(|error| profile_error(error, id))
+    }
+
+    pub fn delete(&self, id: &ProfileId) -> Result<(), AppError> {
+        let number = profile_number(id)?;
+        self.write(|tx| {
+            let removed = db(tx.execute("DELETE FROM profiles WHERE id = ?1", [number]))?;
+            if removed == 0 {
+                return Err(missing_profile(id));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn reorder(&self, ids: &[ProfileId]) -> Result<(), AppError> {
+        self.write(|tx| {
+            let count: usize =
+                db(tx.query_row("SELECT count(*) FROM profiles", [], |row| row.get(0)))?;
+            if count != ids.len() {
+                return Err(conflict("order"));
+            }
+            update_order(tx, ids, "UPDATE profiles SET position = ?1 WHERE id = ?2")
+        })
+    }
+
+    pub fn set_enabled(&self, ids: &[ProfileId]) -> Result<(), AppError> {
+        self.write(|tx| set_enabled_order(tx, ids))
+    }
+
+    pub fn set_enabled_request(
+        &self,
+        request_id: RequestId,
+        ids: &[ProfileId],
+    ) -> Result<ProfileWriteReply, AppError> {
+        let list =
+            RequestBatch::bind_with(self, request_id, &("setEnabled/v1", ids), |tx, request| {
+                if let Some(list) = request.result(tx, 0)? {
+                    return Ok(list);
+                }
+                set_enabled_order(tx, ids)?;
+                let list = query_profile_list(tx)?;
+                request.save(tx, 0, &list)?;
+                Ok(list)
+            })?;
+        Ok(ProfileWriteReply::SetEnabled { list })
+    }
+
+    /// Register remote metadata for an existing subscription whose cache is absent.
+    pub fn register_remote(
+        &self,
+        label: &str,
+        remote: RemoteSubscription,
+    ) -> Result<ProfileSummary, AppError> {
+        let (remote, pending) = self.protect_remote(remote)?;
+        let key = remote.storage_key()?;
+        let label = clean_label(label).unwrap_or_else(|| remote.host_label());
+        let (summary, inserted) = self.write(|tx| {
+            let (number, inserted) = match remote_id(tx, &key)? {
+                Some(id) => (id, false),
+                None => (
+                    insert_profile(tx, &label, SourceKind::Remote, Some(&remote))?,
+                    true,
+                ),
+            };
+            let summary = metadata(tx, number)?.ok_or_else(storage_error)?.summary;
+            Ok((summary, inserted))
+        })?;
+        if inserted && let Some(pending) = pending {
+            pending.retain();
+        }
+        Ok(summary)
+    }
+
+    pub(crate) fn protect_remote(
+        &self,
+        mut remote: RemoteSubscription,
+    ) -> Result<(RemoteSubscription, Option<PendingCredential<'_>>), AppError> {
+        let mut url = remote.validated_url()?;
+        let pending = if let Some(userinfo) = take_url_userinfo(&mut url)? {
+            let pending = PendingCredential::store(&*self.io, &userinfo, "url")?;
+            remote.authentication = Some(RemoteAuthentication::new(
+                pending.reference().clone(),
+                &url,
+                &userinfo,
+            ));
+            Some(pending)
+        } else {
+            check_auth_origin(&remote, &url)?;
+            None
+        };
+        remote.url = url.into();
+        Ok((remote, pending))
+    }
+
+    pub(crate) fn remote_userinfo(
+        &self,
+        remote: &RemoteSubscription,
+        url: &mut Url,
+    ) -> Result<Option<Zeroizing<String>>, AppError> {
+        let legacy_userinfo = take_url_userinfo(url)?;
+        let Some(auth) = &remote.authentication else {
+            return Ok(legacy_userinfo);
+        };
+        check_auth_origin(remote, url)?;
+        let userinfo = self
+            .io
+            .resolve_credential(&auth.reference)
+            .map_err(|error| error.app_error("url"))?;
+        if !auth.accepts(&userinfo) {
+            return Err(invalid("url"));
+        }
+        Ok(Some(userinfo))
+    }
+
+    pub(crate) fn read<T>(
+        &self,
+        read: impl FnOnce(&Connection) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let connection = self.connection.lock().map_err(|_| storage_error())?;
+        read(&connection)
+    }
+
+    pub(crate) fn write<T>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let mut connection = self.connection.lock().map_err(|_| storage_error())?;
+        let tx = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let result = write(&tx)?;
+        db(tx.commit())?;
+        Ok(result)
+    }
+}
+
+fn check_auth_origin(remote: &RemoteSubscription, url: &Url) -> Result<(), AppError> {
+    if remote
+        .authentication
+        .as_ref()
+        .is_some_and(|auth| auth.origin != url.origin().ascii_serialization())
+    {
+        return Err(invalid("url"));
+    }
+    Ok(())
+}
+
+fn query_profile_list(connection: &Connection) -> Result<ProfileList, AppError> {
+    let sql = format!(
+        "SELECT {DRAFT_FIELDS}, {PROFILE_FIELDS}
+         {PROFILE_JOIN} {DRAFT_JOIN} ORDER BY p.position, p.id"
+    );
+    let entries = all_rows(connection, &sql, [], metadata_row)?;
+    let mut enabled: Vec<_> = entries
+        .iter()
+        .filter_map(|(entry, order, _)| order.map(|order| (order, entry.summary.id.clone())))
+        .collect();
+    enabled.sort_unstable_by_key(|(order, _)| *order);
+    Ok(ProfileList {
+        profiles: entries
+            .into_iter()
+            .map(|(entry, _, _)| entry.summary)
+            .collect(),
+        enabled_ids: enabled.into_iter().map(|(_, id)| id).collect(),
+    })
+}
+
+fn set_enabled_order(tx: &Transaction<'_>, ids: &[ProfileId]) -> Result<(), AppError> {
+    db(tx.execute(
+        "UPDATE profiles SET enabled_order = NULL WHERE enabled_order IS NOT NULL",
+        [],
+    ))?;
+    update_order(
+        tx,
+        ids,
+        "UPDATE profiles SET enabled_order = ?1 WHERE id = ?2",
+    )
+}
+
+fn update_order(tx: &Transaction<'_>, ids: &[ProfileId], sql: &str) -> Result<(), AppError> {
+    let mut unique = HashSet::with_capacity(ids.len());
+    let mut update = db(tx.prepare(sql))?;
+    for (position, id) in ids.iter().enumerate() {
+        let number = profile_number(id)?;
+        if !unique.insert(number) {
+            return Err(profile_error(invalid("ids"), id));
+        }
+        if db(update.execute(params![position, number]))? == 0 {
+            return Err(missing_profile(id));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn insert_profile(
+    tx: &Transaction<'_>,
+    label: &str,
+    kind: SourceKind,
+    remote: Option<&RemoteSubscription>,
+) -> Result<i64, AppError> {
+    let label = unique_label(tx, label, None)?;
+    let credential = remote
+        .and_then(|remote| remote.age_credential.as_ref())
+        .map(json_encode)
+        .transpose()?;
+    let url = remote.map(|remote| remote.url.as_str());
+    let url_key = remote.map(RemoteSubscription::storage_key).transpose()?;
+    let basic_credential = remote
+        .and_then(|remote| remote.authentication.as_ref())
+        .map(json_encode)
+        .transpose()?;
+    let auto_update = remote.is_some_and(|remote| remote.auto_update);
+    let interval = remote.map_or(86_400, |remote| remote.interval.as_secs() as i64);
+    db(tx.execute(
+        "INSERT INTO profiles (label, kind, url, age_credential, auto_update, interval_seconds, url_key, basic_credential, position)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT coalesce(max(position), -1) + 1 FROM profiles))",
+        params![label, kind as i64, url, credential, auto_update, interval, url_key, basic_credential],
+    ))?;
+    Ok(tx.last_insert_rowid())
+}
+
+pub(crate) fn unique_label(
+    connection: &Connection,
+    base: &str,
+    except: Option<i64>,
+) -> Result<String, AppError> {
+    let mut query = db(connection
+        .prepare("SELECT EXISTS(SELECT 1 FROM profiles WHERE label = ?1 AND id IS NOT ?2)"))?;
+    let mut label = base.to_owned();
+    let mut suffix = 2;
+    while db(query.query_row(params![label, except], |row| row.get::<_, bool>(0)))? {
+        label = format!("{base} ({suffix})");
+        suffix += 1;
+    }
+    Ok(label)
+}
+
+pub(crate) fn remote_id(connection: &Connection, key: &str) -> Result<Option<i64>, AppError> {
+    db(connection
+        .query_row("SELECT id FROM profiles WHERE url_key = ?1", [key], |row| {
+            row.get(0)
+        })
+        .optional())
+}
+
+pub(crate) fn put_cache(
+    tx: &Transaction<'_>,
+    id: i64,
+    revision: i64,
+    source: &ValidatedSource,
+) -> Result<(), AppError> {
+    let format = encode_format(source.format);
+    let content = (source.credential.is_none() && source.content.as_bytes() != source.original)
+        .then_some(&source.content);
+    let credential = source.credential.as_ref().map(json_encode).transpose()?;
+    let proxy_password = source
+        .proxy_password
+        .as_ref()
+        .map(json_encode)
+        .transpose()?;
+    db(tx.execute(
+        "INSERT INTO profile_cache (profile_id, revision, format, original, content, hash, counts, resources, credential, proxy_password)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![id, revision, format, source.original, content, source.hash,
+            json_encode(&source.counts)?, json_encode(&source.resources)?, credential, proxy_password],
+    ))?;
+    db(tx.execute(
+        "DELETE FROM profile_cache WHERE profile_id = ?1 AND revision < ?2",
+        params![id, revision - 1],
+    ))?;
+    Ok(())
+}
+
+pub(crate) fn metadata(
+    connection: &Connection,
+    number: i64,
+) -> Result<Option<ProfileMetadata>, AppError> {
+    Ok(read_metadata(connection, number)?.map(|(entry, _, _)| entry))
+}
+
+type MetadataRow = (ProfileMetadata, Option<i64>, Option<String>);
+
+fn read_metadata(connection: &Connection, number: i64) -> Result<Option<MetadataRow>, AppError> {
+    let sql = format!(
+        "SELECT {DRAFT_FIELDS}, {PROFILE_FIELDS} {PROFILE_JOIN} {DRAFT_JOIN} WHERE p.id = ?1"
+    );
+    db(connection
+        .query_row(&sql, [number], metadata_row)
+        .optional())
+}
+
+fn metadata_row(row: &Row<'_>) -> rusqlite::Result<MetadataRow> {
+    let kind = match row.get::<_, i64>(4)? {
+        0 => SourceKind::Local,
+        1 => SourceKind::Remote,
+        2 => SourceKind::Custom,
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    let enabled_order: Option<i64> = row.get(14)?;
+    let usage: Option<String> = row.get(11)?;
+    Ok((
+        ProfileMetadata {
+            summary: summary_row(row)?,
+            kind,
+            enabled: enabled_order.is_some(),
+            primary: enabled_order.is_some() && enabled_order == row.get::<_, Option<i64>>(15)?,
+            updating: false,
+            auto_update: row.get(7)?,
+            interval: Duration::from_secs(row.get(8)?),
+            last_attempt: row.get(9)?,
+            last_success: row.get(10)?,
+            last_error: json_column(row, 12)?,
+            cached_hash: row.get(5)?,
+            cached_revision: row
+                .get::<_, Option<i64>>(16)?
+                .map(|revision| ProfileRevision(revision.to_string())),
+            usage: usage.as_deref().and_then(SubscriptionUserinfo::parse),
+            counts: json_column(row, 6)?.unwrap_or_default(),
+        },
+        enabled_order,
+        row.get(13)?,
+    ))
+}
+
+fn cache_row(row: &Row<'_>) -> rusqlite::Result<CachedProfile> {
+    Ok(CachedProfile {
+        revision: ProfileRevision(row.get::<_, i64>(0)?.to_string()),
+        format: decode_format(row.get(1)?)?,
+        original: row.get(2)?,
+        content: row.get(3)?,
+        hash: row.get(4)?,
+        counts: json_column(row, 5)?.ok_or(rusqlite::Error::InvalidQuery)?,
+        resources: json_column(row, 6)?.ok_or(rusqlite::Error::InvalidQuery)?,
+        credential: json_column(row, 7)?,
+        proxy_password: json_column(row, 8)?,
+    })
+}
+
+pub(crate) fn encode_format(format: ConfigFormat) -> i64 {
+    match format {
+        ConfigFormat::Yaml => 0,
+        ConfigFormat::ProxyList => 1,
+    }
+}
+
+pub(crate) fn decode_format(format: i64) -> rusqlite::Result<ConfigFormat> {
+    match format {
+        0 => Ok(ConfigFormat::Yaml),
+        1 => Ok(ConfigFormat::ProxyList),
+        _ => Err(rusqlite::Error::InvalidQuery),
+    }
+}
+
+pub(crate) fn remote_row(row: &Row<'_>) -> rusqlite::Result<Option<RemoteSubscription>> {
+    let Some(url) = row.get::<_, Option<String>>(0)? else {
+        return Ok(None);
+    };
+    Ok(Some(RemoteSubscription {
+        url,
+        age_credential: json_column(row, 1)?,
+        auto_update: row.get(2)?,
+        interval: Duration::from_secs(row.get(3)?),
+        authentication: json_column(row, 4)?,
+    }))
+}
+
+pub(crate) fn all_rows<T>(
+    connection: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, AppError> {
+    let mut statement = db(connection.prepare(sql))?;
+    let rows = db(statement.query_map(params, map))?;
+    db(rows.collect())
+}
+
+pub(crate) fn json_column<T: DeserializeOwned>(
+    row: &Row<'_>,
+    index: impl rusqlite::RowIndex,
+) -> rusqlite::Result<Option<T>> {
+    row.get::<_, Option<String>>(index)?
+        .map(|text| serde_json::from_str(&text).map_err(|_| rusqlite::Error::InvalidQuery))
+        .transpose()
+}
+
+fn add_text_column(tx: &Transaction<'_>, table: &str, column: &str) -> Result<(), AppError> {
+    if !column_exists(tx, table, column)? {
+        db(tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT")))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn column_exists(
+    tx: &Transaction<'_>,
+    table: &str,
+    column: &str,
+) -> Result<bool, AppError> {
+    db(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        params![table, column],
+        |row| row.get(0),
+    ))
+}
+
+fn upgrade_url_keys(tx: &Transaction<'_>) -> Result<(), AppError> {
+    if column_exists(tx, "profiles", "url_key")? {
+        return Ok(());
+    }
+    db(tx.execute_batch(
+        "ALTER TABLE profiles RENAME COLUMN url TO url_key;
+        ALTER TABLE profiles ADD COLUMN url TEXT;
+        UPDATE profiles SET url = url_key;",
+    ))?;
+    let sources = all_rows(
+        tx,
+        "SELECT id, url FROM profiles WHERE url IS NOT NULL",
+        [],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+    )?;
+    for (id, url) in sources {
+        if let Ok(key) = RemoteSubscription::new(url).storage_key() {
+            db(tx.execute(
+                "UPDATE profiles SET url_key = ?1 WHERE id = ?2",
+                params![key, id],
+            ))?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn json_encode(value: &impl Serialize) -> Result<String, AppError> {
+    serde_json::to_string(value).map_err(|_| storage_error())
+}
+
+pub(crate) fn db<T>(result: rusqlite::Result<T>) -> Result<T, AppError> {
+    result.map_err(|_| storage_error())
+}
+
+pub(crate) fn storage_error() -> AppError {
+    AppError {
+        retryable: true,
+        ..invalid("storage")
+    }
+}
+
+pub(crate) fn conflict(field: &'static str) -> AppError {
+    AppError {
+        code: ErrorCode::VersionConflict,
+        field: Some(field.into()),
+        retryable: true,
+        profile_id: None,
+    }
+}
+
+pub(crate) fn profile_error(mut error: AppError, id: &ProfileId) -> AppError {
+    error.profile_id = Some(id.clone());
+    error
+}
+
+pub(crate) fn missing_profile(id: &ProfileId) -> AppError {
+    profile_error(invalid("id"), id)
+}
+
+pub(crate) fn profile_number(id: &ProfileId) -> Result<i64, AppError> {
+    decimal_number(&id.0).ok_or_else(|| invalid("id"))
+}
+
+pub(crate) fn decimal_number(value: &str) -> Option<i64> {
+    let number = value.parse::<i64>().ok()?;
+    (number >= 0 && number.to_string() == value).then_some(number)
+}
+
+pub(crate) fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}

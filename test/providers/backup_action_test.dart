@@ -27,7 +27,7 @@ Profile _profile(int id, String label) => Profile(
 );
 
 void main() {
-  useGoBackupCodec();
+  useRustBackupCodec();
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late Database testDatabase;

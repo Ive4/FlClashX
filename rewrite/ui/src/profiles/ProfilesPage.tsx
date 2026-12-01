@@ -1,0 +1,264 @@
+import { CloudDownload, Ellipsis, Layers3, Pencil, Plus } from 'lucide-react';
+import { memo, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Link } from 'react-router';
+
+import { newRequestId, type AppClient } from '../api/bridge';
+import type {
+  ActiveConfig, ProfileDetail, ProfileId, ProfileSummary, ReadRequest, SessionId,
+} from '../api/generated';
+import { Button } from '../components/ui/button';
+import { Card } from '../components/ui/card';
+import { StatusDot } from '../components/ui/ios-grouped';
+import { IosSheet } from '../components/ui/ios-sheet';
+import { useContextPress } from '../components/ui/use-context-press';
+import { PageTitle } from '../shell/AppShell';
+import { errorMessage } from '../shell/errors';
+import { useAppRead } from '../shell/use-app-read';
+import { ProfilePicker, profileListRequest } from './ProfilePicker';
+
+type Feedback = { message: string; error?: boolean };
+
+function EditForm({
+  detail, client, enabled, onSaved,
+}: { detail: ProfileDetail; client: AppClient; enabled: boolean; onSaved: () => void }) {
+  const [pending, setPending] = useState(false);
+  const busy = useRef(false);
+  const [error, setError] = useState<string>();
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!enabled || busy.current) return;
+    const values = new FormData(event.currentTarget);
+    const label = String(values.get('label') ?? '').trim();
+    const content = String(values.get('content') ?? '');
+    if (!label || !content.trim()) {
+      setError('请填写名称和配置内容');
+      return;
+    }
+    busy.current = true;
+    setPending(true);
+    setError(undefined);
+    try {
+      const reply = await client.write({
+        requestId: newRequestId(),
+        action: {
+          kind: 'profiles',
+          action: {
+            kind: 'saveDraft', id: detail.summary.id, expected: detail.summary.draftRevision,
+            draft: { ...detail.draft, label, content },
+          },
+        },
+      });
+      if (reply.kind === 'profiles' && reply.reply.kind === 'saveDraft') onSaved();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }
+
+  return (
+    <form className="space-y-3" onSubmit={(event) => void submit(event)}>
+      <label className="block space-y-1">
+        <span className="ios-detail">名称</span>
+        <input className="ios-field" name="label" defaultValue={detail.draft.label} required disabled={!enabled || pending} />
+      </label>
+      <label className="block space-y-1">
+        <span className="ios-detail">配置内容</span>
+        <textarea
+          className="ios-field resize-y font-mono"
+          name="content"
+          defaultValue={detail.draft.content}
+          rows={7}
+          disabled={!enabled || pending}
+          spellCheck={false}
+          autoComplete="off"
+          required
+        />
+      </label>
+      {detail.issues.length > 0 && <p className="ios-detail text-error">{errorMessage(detail.issues[0])}</p>}
+      {error && <p className="text-error" role="alert">{error}</p>}
+      <div className="flex justify-end">
+        <Button type="submit" disabled={!enabled || pending}>{pending ? '正在保存' : '保存'}</Button>
+      </div>
+    </form>
+  );
+}
+
+function EditSheet({
+  profile, client, session, enabled, onSaved, onClose,
+}: {
+  profile: ProfileSummary; client: AppClient; session: SessionId;
+  enabled: boolean; onSaved: () => void; onClose: () => void;
+}) {
+  const request = useMemo(() => ({
+    kind: 'profiles', query: { kind: 'detail', id: profile.id },
+  }) satisfies ReadRequest, [profile.id]);
+  const [refresh, setRefresh] = useState(0);
+  const read = useAppRead(client, request, session, { enabled, refresh });
+  const detail = read.kind === 'success' && read.reply.kind === 'profiles' && read.reply.reply.kind === 'detail'
+    ? read.reply.reply.detail : null;
+
+  return (
+    <IosSheet title="编辑订阅" onClose={onClose}>
+      {detail ? (
+        <EditForm key={detail.summary.draftRevision} client={client} detail={detail} enabled={enabled} onSaved={onSaved} />
+      ) : read.kind === 'error' ? (
+        <div className="space-y-2">
+          <p className="text-error" role="alert">暂无法读取订阅配置</p>
+          <Button variant="outline" disabled={!enabled} onClick={() => setRefresh((value) => value + 1)}>重新读取</Button>
+        </div>
+      ) : <p className="text-muted" role="status">{enabled ? '正在读取配置' : '宿主暂不可用'}</p>}
+    </IosSheet>
+  );
+}
+
+export const ProfilesPage = memo(function ProfilesPage({
+  client, session, enabled, config,
+}: { client: AppClient; session: SessionId | null; enabled: boolean; config: ActiveConfig | undefined }) {
+  const [reload, setReload] = useState(0);
+  const [picker, setPicker] = useState(false);
+  const [editing, setEditing] = useState<ProfileSummary>();
+  const [menu, setMenu] = useState<ProfileSummary>();
+  const [pending, setPending] = useState<ReadonlySet<ProfileId>>(new Set());
+  const inFlight = useRef(new Set<ProfileId>());
+  const [feedback, setFeedback] = useState<ReadonlyMap<ProfileId, Feedback>>(new Map());
+  const bindContext = useContextPress(setMenu);
+  const read = useAppRead(client, profileListRequest, session, { enabled, refresh: reload });
+  const list = read.kind === 'success' && read.reply.kind === 'profiles' && read.reply.reply.kind === 'list'
+    ? read.reply.reply.list : null;
+  const currentId = config?.runningRevision ? config.primaryProfile : null;
+
+  function refreshList() {
+    setReload((value) => value + 1);
+  }
+
+  async function refreshProfile(profile: ProfileSummary) {
+    const { id, draftRevision } = profile;
+    if (!enabled || inFlight.current.has(id)) return;
+    inFlight.current.add(id);
+    setPending(new Set(inFlight.current));
+    setFeedback((current) => new Map([...current, [id, { message: '正在更新' }]]));
+    try {
+      const result = await client.write({
+        requestId: newRequestId(), action: { kind: 'profiles', action: { kind: 'refresh', ids: [id] } },
+      });
+      if (result.kind === 'profiles' && result.reply.kind === 'refresh') {
+        const [issue] = result.reply.issues;
+        const updated = result.reply.profiles.some((item) => item.id === id && item.draftRevision !== draftRevision);
+        const notice = issue ? { message: errorMessage(issue), error: true }
+          : { message: updated ? '已更新' : '更新请求已处理' };
+        setFeedback((current) => new Map([...current, [id, notice]]));
+        refreshList();
+      }
+    } catch (reason) {
+      setFeedback((current) => new Map([...current, [id, { message: errorMessage(reason), error: true }]]));
+    } finally {
+      inFlight.current.delete(id);
+      setPending(new Set(inFlight.current));
+    }
+  }
+
+  function edit(profile: ProfileSummary) {
+    setMenu(undefined);
+    setEditing(profile);
+  }
+
+  return (
+    <>
+      <PageTitle actions={<Button asChild variant="plain"><Link to="/profiles/import">
+        <Plus className="size-5 shrink-0" aria-hidden="true" />添加订阅
+      </Link></Button>}>配置</PageTitle>
+      <div className="ios-stack">
+        {list?.profiles.length ? (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="ios-section-title m-0">订阅</h2>
+              <Button variant="plain" aria-haspopup="dialog" onClick={() => setPicker(true)}>切换订阅</Button>
+            </div>
+            {list.profiles.map((profile) => {
+              const status = feedback.get(profile.id);
+              const current = profile.id === currentId;
+              const busy = pending.has(profile.id);
+              return (
+                <article className="ios-card ios-context-target px-4 pt-2 pb-3" key={profile.id} {...bindContext(profile)}>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="ios-icon-tile"><Layers3 className="size-4" aria-hidden="true" /></span>
+                    <h3 className="min-w-0 flex-1 font-semibold wrap-anywhere">{profile.label}</h3>
+                    <Button
+                      variant="icon" aria-haspopup="dialog" aria-label={`更多操作，${profile.label}`}
+                      onClick={() => setMenu(profile)}
+                    ><Ellipsis className="size-5" aria-hidden="true" /></Button>
+                  </div>
+                  <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
+                    {current && <span className="ios-badge text-accent"><StatusDot tone={enabled ? 'success' : 'neutral'} />当前使用</span>}
+                    <span className="ios-detail">{profile.format === 'yaml' ? 'YAML' : '节点列表'}</span>
+                  </div>
+                  <dl className="mt-3 space-y-2">
+                    <div>
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <dt className="ios-detail">流量</dt>
+                        <dd className="ios-detail tabular-nums" aria-label="配额未提供">—</dd>
+                      </div>
+                      <div className="quota-track" aria-hidden="true" />
+                    </div>
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <dt className="ios-detail">到期时间</dt>
+                      <dd className="ios-detail tabular-nums" aria-label="到期时间未提供">—</dd>
+                    </div>
+                  </dl>
+                  {status && <p className={status.error ? 'mt-2 text-error' : 'ios-detail mt-2'} role={status.error ? 'alert' : 'status'}>
+                    {status.message}
+                  </p>}
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    <Button variant="plain" className="-ml-2" disabled={!enabled || busy} onClick={() => void refreshProfile(profile)}>
+                      <CloudDownload className="size-4 shrink-0" aria-hidden="true" />更新
+                    </Button>
+                    <Button variant="plain" disabled={!enabled || busy} aria-haspopup="dialog" onClick={() => edit(profile)}>
+                      <Pencil className="size-4 shrink-0" aria-hidden="true" />编辑
+                    </Button>
+                  </div>
+                </article>
+              );
+            })}
+          </>
+        ) : (
+          <Card className="space-y-2 p-4">
+            <p className={read.kind === 'error' ? 'text-error' : 'text-muted'} role={read.kind === 'error' ? 'alert' : 'status'}>
+              {list ? '暂无订阅' : read.kind === 'loading' ? '正在读取订阅' : '暂无法读取订阅'}
+            </p>
+            {read.kind === 'error' && <Button variant="outline" onClick={refreshList} disabled={!enabled}>重新读取</Button>}
+          </Card>
+        )}
+      </div>
+      {menu && (
+        <IosSheet title={menu.label} onClose={() => setMenu(undefined)}>
+          <div className="ios-card ios-list">
+            <button
+              className="ios-tile ios-interactive text-accent" type="button"
+              disabled={!enabled || pending.has(menu.id)}
+              onClick={() => { void refreshProfile(menu); setMenu(undefined); }}
+            >更新</button>
+            <button
+              className="ios-tile ios-interactive text-accent" type="button"
+              disabled={!enabled || pending.has(menu.id)}
+              onClick={() => edit(menu)}
+            >编辑</button>
+          </div>
+        </IosSheet>
+      )}
+      {editing && session && (
+        <EditSheet
+          profile={editing} client={client} session={session} enabled={enabled}
+          onSaved={() => { refreshList(); setEditing(undefined); }}
+          onClose={() => setEditing(undefined)}
+        />
+      )}
+      {picker && <ProfilePicker
+        client={client} list={list} config={config} enabled={enabled}
+        onClose={() => setPicker(false)} onSaved={refreshList}
+      />}
+    </>
+  );
+});

@@ -1,0 +1,438 @@
+use crate::{
+    ProfileMetadata, ProfileStore, RemoteSubscription, SourceKind,
+    profiles::{
+        Candidate, REMOTE_FIELDS, all_rows, conflict, db, decimal_number, json_encode, metadata,
+        missing_profile, now, profile_error, profile_number, put_cache, remote_row, storage_error,
+    },
+    refresh_workers::{RefreshWorker, RefreshWorkers},
+    requests::RequestBatch,
+    sources::FetchFailure,
+};
+use flclash_contracts::{
+    config::ProfileSummary,
+    model::{AppError, ProfileId, ProfileRevision, RequestId},
+    wire::ProfileWriteReply,
+};
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RefreshStatus {
+    Updated,
+    Unchanged,
+    Expired,
+    Failed,
+    Skipped,
+    Deferred,
+    Superseded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshOutcome {
+    pub index: usize,
+    pub profile_id: ProfileId,
+    pub status: RefreshStatus,
+    pub profile: Option<ProfileSummary>,
+    pub cached_hash: Option<String>,
+    pub cached_revision: Option<ProfileRevision>,
+    pub error: Option<AppError>,
+}
+
+impl RefreshOutcome {
+    fn new(
+        index: usize,
+        id: &ProfileId,
+        status: RefreshStatus,
+        metadata: Option<ProfileMetadata>,
+        error: Option<AppError>,
+    ) -> Self {
+        let (profile, cached_hash, cached_revision) =
+            metadata.map_or((None, None, None), |entry| {
+                (
+                    Some(entry.summary),
+                    entry.cached_hash,
+                    entry.cached_revision,
+                )
+            });
+        Self {
+            index,
+            profile_id: id.clone(),
+            status,
+            profile,
+            cached_hash,
+            cached_revision,
+            error,
+        }
+    }
+
+    pub fn wire_reply(outcomes: Vec<Self>) -> ProfileWriteReply {
+        let mut profiles = Vec::new();
+        let mut issues = Vec::new();
+        for outcome in outcomes {
+            if let Some(profile) = outcome.profile {
+                profiles.push(profile);
+            }
+            if let Some(error) = outcome.error {
+                issues.push(error);
+            }
+        }
+        ProfileWriteReply::Refresh { profiles, issues }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RefreshMode {
+    Manual,
+    MissingEnabled,
+    Due,
+}
+
+struct RefreshAttempt {
+    generation: i64,
+    remote: RemoteSubscription,
+}
+
+enum Claim {
+    Accepted(RefreshAttempt),
+    Missing,
+    Skipped,
+}
+
+impl ProfileStore {
+    /// Refresh explicit sources. An empty list refreshes all remote profiles.
+    pub fn refresh(&self, ids: Vec<ProfileId>) -> Result<Vec<RefreshOutcome>, AppError> {
+        let ids = if ids.is_empty() {
+            self.refresh_ids(RefreshMode::Manual)?
+        } else {
+            ids
+        };
+        self.refresh_many(ids, RefreshMode::Manual, None)
+    }
+
+    pub fn refresh_request(
+        &self,
+        request: RequestId,
+        ids: Vec<ProfileId>,
+    ) -> Result<Vec<RefreshOutcome>, AppError> {
+        let batch = RequestBatch::bind(self, request, &("refresh/v1", &ids))?;
+        let ids = if ids.is_empty() {
+            batch.refresh_targets(self, self.refresh_ids(RefreshMode::Manual)?)?
+        } else {
+            ids
+        };
+        self.refresh_many(ids, RefreshMode::Manual, Some(&batch))
+    }
+
+    /// Schedule on a blocking worker after the host finishes attaching.
+    pub fn refresh_missing_enabled(&self) -> Result<Vec<RefreshOutcome>, AppError> {
+        self.refresh_many(
+            self.refresh_ids(RefreshMode::MissingEnabled)?,
+            RefreshMode::MissingEnabled,
+            None,
+        )
+    }
+
+    /// Schedule on each host poll. A failure leaves the source due at the next poll.
+    pub fn refresh_due(&self) -> Result<Vec<RefreshOutcome>, AppError> {
+        self.refresh_many(self.refresh_ids(RefreshMode::Due)?, RefreshMode::Due, None)
+    }
+
+    fn refresh_ids(&self, mode: RefreshMode) -> Result<Vec<ProfileId>, AppError> {
+        let filter = match mode {
+            RefreshMode::Manual => "",
+            RefreshMode::MissingEnabled => "
+                AND enabled_order IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM profile_cache WHERE profile_id = p.id
+                )",
+            RefreshMode::Due => "
+                AND auto_update = 1 AND (last_success IS NULL OR last_success <= ?2 - interval_seconds)",
+        };
+        let sql =
+            format!("SELECT id FROM profiles AS p WHERE kind = ?1 {filter} ORDER BY position, id");
+        self.read(|conn| {
+            let bindings = [SourceKind::Remote as i64, now()];
+            let bindings = if matches!(mode, RefreshMode::Due) {
+                &bindings[..]
+            } else {
+                &bindings[..1]
+            };
+            all_rows(conn, &sql, rusqlite::params_from_iter(bindings), |row| {
+                Ok(ProfileId(row.get::<_, i64>(0)?.to_string()))
+            })
+        })
+    }
+
+    fn refresh_many(
+        &self,
+        ids: Vec<ProfileId>,
+        mode: RefreshMode,
+        request: Option<&RequestBatch>,
+    ) -> Result<Vec<RefreshOutcome>, AppError> {
+        let mut completed: HashMap<ProfileId, RefreshOutcome> = HashMap::new();
+        let mut outcomes = Vec::with_capacity(ids.len());
+        let mut worker = None;
+        for (index, id) in ids.into_iter().enumerate() {
+            let mut outcome = if let Some(previous) = completed.get(&id) {
+                previous.clone()
+            } else {
+                let outcome = self.refresh_one(index, &id, mode, request, &mut worker)?;
+                completed.insert(id, outcome.clone());
+                outcome
+            };
+            outcome.index = index;
+            outcomes.push(outcome);
+        }
+        Ok(outcomes)
+    }
+
+    fn refresh_one(
+        &self,
+        index: usize,
+        id: &ProfileId,
+        mode: RefreshMode,
+        request: Option<&RequestBatch>,
+        worker: &mut Option<RefreshWorker>,
+    ) -> Result<RefreshOutcome, AppError> {
+        let number = match profile_number(id) {
+            Ok(number) => number,
+            Err(error) => {
+                return Ok(RefreshOutcome::new(
+                    index,
+                    id,
+                    RefreshStatus::Failed,
+                    None,
+                    Some(error),
+                ));
+            }
+        };
+        let work = self.write(|tx| {
+            if let Some(batch) = request
+                && let Some(saved) = batch.result(tx, index)?
+            {
+                return Ok(Err(saved));
+            }
+            if worker.is_none() {
+                if let Some(batch) = request
+                    && self
+                        .refresh_workers
+                        .is_live(batch.refresh_owner(tx)?.as_deref())?
+                {
+                    return Ok(Err(RefreshOutcome::new(
+                        index,
+                        id,
+                        RefreshStatus::Deferred,
+                        metadata(tx, number)?,
+                        Some(profile_error(conflict("refresh"), id)),
+                    )));
+                }
+                let claim = self.refresh_workers.start()?;
+                if let Some(batch) = request {
+                    batch.set_refresh_owner(tx, claim.name())?;
+                }
+                *worker = Some(claim);
+            }
+            let owner = worker.as_ref().ok_or_else(storage_error)?.name();
+            match claim_refresh(tx, number, mode, &self.refresh_workers, owner)? {
+                Claim::Accepted(attempt) => Ok(Ok(attempt)),
+                Claim::Missing => Ok(Err(RefreshOutcome::new(
+                    index,
+                    id,
+                    RefreshStatus::Failed,
+                    None,
+                    Some(missing_profile(id)),
+                ))),
+                Claim::Skipped => {
+                    let entry = metadata(tx, number)?;
+                    let skipped =
+                        RefreshOutcome::new(index, id, RefreshStatus::Skipped, entry, None);
+                    if let Some(batch) = request {
+                        batch.save(tx, index, &skipped)?;
+                    }
+                    Ok(Err(skipped))
+                }
+            }
+        })?;
+        let attempt = match work {
+            Ok(attempt) => attempt,
+            Err(outcome) => return Ok(outcome),
+        };
+        let candidate = self.fetch(&attempt.remote);
+        self.write(|tx| {
+            if let Some(batch) = request
+                && let Some(saved) = batch.result(tx, index)?
+            {
+                return Ok(saved);
+            }
+            let outcome = finish_refresh(tx, index, id, number, attempt.generation, candidate)?;
+            if let Some(batch) = request
+                && matches!(
+                    outcome.status,
+                    RefreshStatus::Updated | RefreshStatus::Unchanged
+                )
+            {
+                batch.save(tx, index, &outcome)?;
+            }
+            Ok(outcome)
+        })
+    }
+}
+
+fn claim_refresh(
+    tx: &Transaction<'_>,
+    id: i64,
+    mode: RefreshMode,
+    workers: &RefreshWorkers,
+    owner: &str,
+) -> Result<Claim, AppError> {
+    let sql = format!(
+        "SELECT {REMOTE_FIELDS}, refresh_attempt, refresh_owner, last_success, enabled_order
+        FROM profiles WHERE id = ?1"
+    );
+    let destination = db(tx
+        .query_row(&sql, [id], |row| {
+            Ok((
+                remote_row(row)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<i64>>(7)?,
+                row.get::<_, Option<i64>>(8)?,
+            ))
+        })
+        .optional())?;
+    let Some((remote, generation, previous_owner, last_success, enabled_order)) = destination
+    else {
+        return Ok(Claim::Missing);
+    };
+    let Some(remote) = remote else {
+        return Ok(Claim::Skipped);
+    };
+    let timestamp = now();
+    let eligible = match mode {
+        RefreshMode::Manual => true,
+        RefreshMode::MissingEnabled => {
+            enabled_order.is_some()
+                && !db(tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM profile_cache WHERE profile_id = ?1)",
+                    [id],
+                    |row| row.get::<_, bool>(0),
+                ))?
+        }
+        RefreshMode::Due => {
+            remote.auto_update
+                && last_success.is_none_or(|last| {
+                    last.saturating_add(remote.interval.as_secs() as i64) <= timestamp
+                })
+        }
+    };
+    if !eligible {
+        return Ok(Claim::Skipped);
+    }
+    let previous_live = workers.is_live(previous_owner.as_deref())?;
+    if previous_live && !matches!(mode, RefreshMode::Manual) {
+        return Ok(Claim::Skipped);
+    }
+    let generation = generation.checked_add(1).ok_or_else(storage_error)?;
+    db(tx.execute(
+        "UPDATE profiles SET refresh_attempt = ?1, last_attempt = ?2, refresh_owner = ?3 WHERE id = ?4",
+        params![generation, timestamp, owner, id],
+    ))?;
+    Ok(Claim::Accepted(RefreshAttempt { generation, remote }))
+}
+
+fn finish_refresh(
+    tx: &Transaction<'_>,
+    index: usize,
+    id: &ProfileId,
+    number: i64,
+    generation: i64,
+    candidate: Result<Candidate, FetchFailure>,
+) -> Result<RefreshOutcome, AppError> {
+    let current: Option<i64> = db(tx
+        .query_row(
+            "SELECT refresh_attempt FROM profiles WHERE id = ?1",
+            [number],
+            |row| row.get(0),
+        )
+        .optional())?;
+    let before = metadata(tx, number)?;
+    if current != Some(generation) {
+        return Ok(RefreshOutcome::new(
+            index,
+            id,
+            RefreshStatus::Superseded,
+            before,
+            Some(profile_error(conflict("refresh"), id)),
+        ));
+    }
+    let (status, error) = match candidate {
+        Ok(candidate) => {
+            let before = before.ok_or_else(storage_error)?;
+            let credential: Option<String> = db(tx
+                .query_row(
+                    "SELECT credential FROM current_profile_cache WHERE profile_id = ?1",
+                    [number],
+                    |row| row.get(0),
+                )
+                .optional())?
+            .flatten();
+            let used_credential = candidate
+                .cache
+                .credential
+                .as_ref()
+                .map(json_encode)
+                .transpose()?;
+            let unchanged = before.cached_hash.as_ref() == Some(&candidate.cache.hash)
+                && credential == used_credential;
+            if !unchanged {
+                let previous = before
+                    .cached_revision
+                    .as_ref()
+                    .map_or("0", |revision| revision.0.as_str());
+                let revision = decimal_number(previous)
+                    .and_then(|value| value.checked_add(1))
+                    .ok_or_else(storage_error)?;
+                put_cache(tx, number, revision, &candidate.cache)?;
+            }
+            db(tx.execute(
+                "UPDATE profiles SET last_success = ?1, usage = ?2, last_error = NULL,
+                    refresh_owner = NULL WHERE id = ?3",
+                params![
+                    now(),
+                    candidate.usage.map(|usage| usage.to_string()),
+                    number
+                ],
+            ))?;
+            (
+                if unchanged {
+                    RefreshStatus::Unchanged
+                } else {
+                    RefreshStatus::Updated
+                },
+                None,
+            )
+        }
+        Err(failure) => {
+            let error = profile_error(failure.error, id);
+            let status = if error.field.as_deref() == Some("expire") {
+                RefreshStatus::Expired
+            } else {
+                RefreshStatus::Failed
+            };
+            db(tx.execute(
+                "UPDATE profiles SET last_error = ?1, refresh_owner = NULL, usage = coalesce(?2, usage)
+                 WHERE id = ?3",
+                params![
+                    json_encode(&error)?,
+                    failure.usage.map(|usage| usage.to_string()),
+                    number,
+                ],
+            ))?;
+            (status, Some(error))
+        }
+    };
+    let entry = metadata(tx, number)?;
+    Ok(RefreshOutcome::new(index, id, status, entry, error))
+}

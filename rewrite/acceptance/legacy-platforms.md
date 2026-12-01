@@ -1,6 +1,6 @@
 # FlClashX 0.9.5 acceptance baseline
 
-The source baseline is `1f808e07816c6f2a0a3267170bdb484a9d25f3ea` (`0.9.5+2026112901`). That Git tree records mihomo `85f7521025906584e60bbfefa1317787457f48ed`. A shallow fetch of the exact object from MetaCubeX/mihomo into an isolated Git store succeeded. The baseline tree vendors parts of meow-rs 0.28.0 at upstream revision `80816302e7ad8f868fdf1619a11bf3c8121696dd`, with the registry and vendor sources resolved by the pinned Cargo lockfile. The rewrite fork commit is still pending. [Legacy fixtures](legacy-fixtures.json) · [Rust Core provenance](../../core/rust/README.md)
+The source baseline is `1f808e07816c6f2a0a3267170bdb484a9d25f3ea` (`0.9.5+2026112901`). That Git tree records mihomo `85f7521025906584e60bbfefa1317787457f48ed`. A shallow fetch of the exact object from MetaCubeX/mihomo into an isolated Git store succeeded. The baseline tree vendors parts of meow-rs 0.28.0 at upstream revision `80816302e7ad8f868fdf1619a11bf3c8121696dd`, with the registry and vendor sources resolved by the pinned Cargo lockfile. The rewrite build pins the public fork at `38675bc1f7cdb2ad3e0649b1bb1d049e14a264fe`. [Legacy fixtures](legacy-fixtures.json) · [Rust Core provenance](../../core/rust/README.md)
 
 ## Behavior evidence
 

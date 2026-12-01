@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod age_identity;
+
 const BULK: &[&str] = &["proxies", "proxy-groups", "rules", "sub-rules"];
 pub const MAX_PROFILE_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -40,17 +42,14 @@ pub fn decrypt_bytes(bytes: &[u8], secret: &str) -> Result<Vec<u8>> {
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| {
-            line.parse::<age::x25519::Identity>()
-                .map_err(anyhow::Error::msg)
-        })
+        .map(age_identity::parse)
         .collect::<Result<Vec<_>>>()?;
     if identities.is_empty() {
         bail!("An age secret key is required to decrypt this profile");
     }
     let input = age::armor::ArmoredReader::new(bytes);
     let decryptor = age::Decryptor::new(input)?;
-    let reader = decryptor.decrypt(identities.iter().map(|key| key as &dyn age::Identity))?;
+    let reader = decryptor.decrypt(identities.iter().map(Box::as_ref))?;
     let mut output = Vec::new();
     reader
         .take(MAX_PROFILE_BYTES + 1)
@@ -220,6 +219,18 @@ impl StagedFile {
 
     pub fn document(path: &Path, value: &Value) -> Result<Self> {
         Self::bytes(path, serde_saphyr::to_string(value)?.as_bytes())
+    }
+
+    pub(crate) fn temporary_path(&self) -> &Path {
+        &self.temporary
+    }
+
+    pub(crate) fn commit_new(&self) -> Result<bool> {
+        match fs::hard_link(&self.temporary, &self.target) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(error) => Err(error).with_context(|| format!("Commit {}", self.target.display())),
+        }
     }
 
     pub fn commit(self) -> Result<()> {

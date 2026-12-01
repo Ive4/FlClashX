@@ -13,6 +13,7 @@ use std::{
     collections::{HashMap, HashSet},
     io::Cursor,
     path::{Component, Path, PathBuf},
+    sync::Arc,
 };
 
 pub fn now_rfc3339() -> String {
@@ -270,6 +271,14 @@ pub fn validate(document: &Value) -> protocol::Result<()> {
     }
     if let Some(providers) = document["proxy-providers"].as_object() {
         for (name, provider) in providers {
+            if !provider["age-secret-key"].is_null()
+                && provider["age-secret-key"].as_str() != Some("")
+            {
+                unsupported_options.record(
+                    &format!("proxy-providers.{name}.age-secret-key"),
+                    &json!("<redacted>"),
+                );
+            }
             if let Some(overrides) = provider["override"].as_object() {
                 for (key, value) in overrides {
                     if !(value.is_null()
@@ -280,13 +289,6 @@ pub fn validate(document: &Value) -> protocol::Result<()> {
                             .record(&format!("proxy-providers.{name}.override.{key}"), value);
                     }
                 }
-            }
-        }
-    }
-    if let Some(groups) = document["proxy-groups"].as_array() {
-        for group in groups {
-            if group["type"] == "app-route" {
-                unsupported_options.record("proxy-groups.app-route", &group["type"]);
             }
         }
     }
@@ -344,6 +346,7 @@ pub fn validate(document: &Value) -> protocol::Result<()> {
         }
     }
     meow_config::validate_named_listeners(&raw)?;
+    meow_config::parse_tun_config(raw.tun.as_ref(), raw.max_connections, raw.fake_ip_range())?;
     Ok(())
 }
 
@@ -369,6 +372,11 @@ pub fn runtime_options(document: &mut Value) -> Result<()> {
     if let Some(ipv6) = document["dns"]["ipv6"].as_bool() {
         document["ipv6"] = json!(ipv6);
     }
+    provider_user_agent(document);
+    Ok(())
+}
+
+fn provider_user_agent(document: &mut Value) {
     if let Some(ua) = document["global-ua"].as_str().map(str::to_owned) {
         for kind in ["proxy-providers", "rule-providers"] {
             if let Some(providers) = document[kind].as_object_mut() {
@@ -387,6 +395,43 @@ pub fn runtime_options(document: &mut Value) -> Result<()> {
                 }
             }
         }
+    }
+}
+
+pub(crate) fn validate_rewrite_activation(document: &Value) -> protocol::Result<()> {
+    let raw = meow_config::parse_raw_yaml(
+        &serde_saphyr::to_string(document).map_err(anyhow::Error::from)?,
+    )?;
+    if let Some(mode) = &raw.mode {
+        mode.parse::<meow_common::TunnelMode>().map_err(|error| {
+            MethodError::new("invalid_arguments", error).details(json!({"path":"mode"}))
+        })?;
+    }
+    meow_config::validate_named_listeners(&raw)?;
+    crate::engine::listener_auth(&raw)?;
+    if let Some(address) = raw
+        .external_controller
+        .as_deref()
+        .filter(|address| !address.is_empty())
+    {
+        crate::engine::controller_loopback(address)?;
+        if raw.secret.as_deref().is_none_or(str::is_empty) {
+            return Err(MethodError::new(
+                "invalid_arguments",
+                "External controller requires a secret",
+            )
+            .details(json!({"path":"secret"})));
+        }
+    }
+    if let Some(address) = raw
+        .dns
+        .as_ref()
+        .and_then(|dns| dns.listen.as_deref())
+        .filter(|address| !address.is_empty())
+    {
+        address
+            .parse::<std::net::SocketAddr>()
+            .map_err(anyhow::Error::from)?;
     }
     Ok(())
 }
@@ -685,6 +730,21 @@ pub async fn providers(core: &Core, method: &str, arguments: &Value) -> protocol
             "external provider does not exist",
         ));
     }
+    if document.get(REWRITE_PROVIDER_FILES).is_some() && mapping["type"] == "file" {
+        let section = if rule {
+            "rule-providers"
+        } else {
+            "proxy-providers"
+        };
+        return Err(annotate_provider(
+            MethodError::new(
+                "unsupported_config",
+                "Apply a new revision to change a managed file provider",
+            ),
+            section,
+            name,
+        ));
+    }
     let _claim = UpdateClaim::new(core, format!("provider:{name}")).ok_or_else(|| {
         provider_error("provider_updating", name, "external provider is updating")
     })?;
@@ -789,6 +849,45 @@ pub fn validate_provider_payload(mapping: &Value, bytes: &[u8], rule: bool) -> R
     Ok(())
 }
 
+pub(crate) fn isolate_rewrite_providers(document: &mut Value) -> protocol::Result<()> {
+    provider_user_agent(document);
+    let routes = json!([document["proxies"], document["proxy-groups"]]);
+    for section in ["proxy-providers", "rule-providers"] {
+        let Some(providers) = document.get_mut(section).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        for (name, mapping) in providers {
+            if mapping["type"] == "http" {
+                let egress = match mapping["proxy"].as_str() {
+                    Some("DIRECT") => &Value::Null,
+                    None | Some("") if section == "proxy-providers" => &Value::Null,
+                    _ => &routes,
+                };
+                let identity = serde_json::to_vec(&(section, name, &*mapping, egress))
+                    .map_err(anyhow::Error::from)?;
+                let hash = hex::encode(Sha256::digest(identity));
+                mapping["path"] = json!(format!("providers/rewrite/{hash}.yaml"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn annotate_provider(mut error: MethodError, section: &str, name: &str) -> MethodError {
+    if !error.details.is_object() {
+        error.details = json!({});
+    }
+    error.details["path"] = json!(format!("{section}.{name}"));
+    error.details["providerName"] = json!(name);
+    if let Some((id, _)) = name
+        .strip_prefix("flclash-")
+        .and_then(|name| name.split_once('-'))
+    {
+        error.details["profileId"] = json!(id);
+    }
+    error
+}
+
 pub async fn preflight_providers(core: &Core, document: &Value) -> protocol::Result<()> {
     for (section, rule) in [("proxy-providers", false), ("rule-providers", true)] {
         let Some(providers) = document[section].as_object() else {
@@ -808,16 +907,312 @@ pub async fn preflight_providers(core: &Core, document: &Value) -> protocol::Res
                     let url = protocol::field(mapping, "url")?;
                     let bytes = download(core, url, mapping["proxy"].as_str()).await?;
                     validate_provider_payload(mapping, &bytes, rule)
-                        .map_err(|e| provider_error("provider_update_error", name, e))?;
+                        .map_err(|error| provider_error("provider_update_error", name, error))?;
                     profile::StagedFile::bytes(&path, &bytes)?.commit()?;
-                    bytes
+                    continue;
                 }
             };
             validate_provider_payload(mapping, &bytes, rule)
-                .map_err(|e| provider_error("provider_update_error", name, e))?;
+                .map_err(|error| provider_error("provider_update_error", name, error))?;
         }
     }
     Ok(())
+}
+
+pub(crate) const REWRITE_PROVIDER_FILES: &str = "x-flclash-provider-files";
+pub(crate) const REQUIRE_PROVIDER_PAYLOADS: &str = "x-flclash-require-provider-payloads";
+const PROVIDER_SECTIONS: [&str; 2] = ["proxy-providers", "rule-providers"];
+
+pub(crate) fn bind_rewrite_provider_files(document: &mut Value) {
+    if let Some(files) = document
+        .as_object_mut()
+        .and_then(|map| map.shift_remove(REWRITE_PROVIDER_FILES))
+    {
+        for section in PROVIDER_SECTIONS {
+            if let Some(paths) = files[section].as_object() {
+                for (name, path) in paths {
+                    if let Some(provider) = document
+                        .get_mut(section)
+                        .and_then(|section| section.get_mut(name))
+                    {
+                        provider["path"] = path.clone();
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ProviderStage {
+    created: Vec<PathBuf>,
+}
+
+impl ProviderStage {
+    fn materialize(&mut self, target: PathBuf, bytes: &[u8]) -> Result<()> {
+        if !target.exists() && profile::StagedFile::bytes(&target, bytes)?.commit_new()? {
+            self.created.push(target);
+        } else if profile::read_bytes(&target)? != bytes {
+            bail!("Provider cache changed while preparing the candidate");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn keep(mut self) {
+        self.created.clear();
+    }
+}
+
+impl Drop for ProviderStage {
+    fn drop(&mut self) {
+        for path in &self.created {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+struct CandidateProvider<'a> {
+    section: &'static str,
+    name: &'a str,
+    mapping: &'a Value,
+    path: PathBuf,
+}
+
+impl CandidateProvider<'_> {
+    fn error(&self, error: impl ToString) -> MethodError {
+        annotate_provider(
+            provider_error("provider_update_error", self.name, error),
+            self.section,
+            self.name,
+        )
+    }
+
+    fn is_rule(&self) -> bool {
+        self.section == "rule-providers"
+    }
+}
+
+pub(crate) async fn stage_rewrite_providers(
+    core: &Core,
+    document: &mut Value,
+    mut effective: Value,
+) -> protocol::Result<ProviderStage> {
+    let home = core.home.read().clone();
+    profile::normalize_geodata_paths(&mut effective, &home);
+    let providers = PROVIDER_SECTIONS
+        .into_iter()
+        .flat_map(|section| {
+            effective[section]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(move |(name, mapping)| {
+                    (mapping["type"] != "inline").then_some((section, name.as_str(), mapping))
+                })
+        })
+        .map(|(section, name, mapping)| {
+            if mapping["type"] == "http" && !managed_http_cache(&mapping["path"]) {
+                return Err(annotate_provider(
+                    MethodError::new(
+                        "invalid_arguments",
+                        "Expected a compiled provider cache path",
+                    ),
+                    section,
+                    name,
+                ));
+            }
+            let path = provider_path(core, mapping, name)
+                .map_err(|error| annotate_provider(error, section, name))?;
+            Ok(CandidateProvider {
+                section,
+                name,
+                mapping,
+                path,
+            })
+        })
+        .collect::<protocol::Result<Vec<_>>>()?;
+    let mut stage = ProviderStage::default();
+    if providers.is_empty() {
+        return Ok(stage);
+    }
+    let raw = meow_config::parse_raw_yaml(
+        &serde_saphyr::to_string(&effective).map_err(anyhow::Error::from)?,
+    )?;
+    let routes = meow_config::CandidateProviderRoutes::build(&raw, &home)?;
+    let mut new_caches = Vec::new();
+    let mut files = json!({});
+    let mut rules = meow_config::rule_provider::PrefetchedPayloads::new();
+    let mut pending = Vec::new();
+    let preserve_files = document.get(REWRITE_PROVIDER_FILES).is_some();
+    for provider in &providers {
+        if provider.mapping["type"] == "http" && !provider.path.exists() {
+            pending.push(provider);
+            continue;
+        }
+        let bytes = profile::read_bytes(&provider.path).map_err(|error| provider.error(error))?;
+        seed_candidate_provider(&routes, &mut rules, provider, &bytes).await?;
+        if provider.mapping["type"] == "file" && !preserve_files {
+            let id = serde_json::to_vec(&(provider.section, provider.name))
+                .map_err(anyhow::Error::from)?;
+            let mut hash = Sha256::new();
+            hash.update(id);
+            hash.update(&bytes);
+            let relative = format!(
+                "providers/rewrite/file-{}.bin",
+                hex::encode(hash.finalize())
+            );
+            let target = provider_path(core, &json!({"path":relative}), provider.name)
+                .map_err(|error| annotate_provider(error, provider.section, provider.name))?;
+            files[provider.section][provider.name] = json!(relative);
+            new_caches.push((provider, target, bytes));
+        }
+    }
+    while !pending.is_empty() {
+        let unloaded: HashSet<_> = pending
+            .iter()
+            .filter(|provider| !provider.is_rule())
+            .map(|provider| provider.name)
+            .collect();
+        let index = pending.iter().position(|provider| {
+            let egress = provider.mapping["proxy"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .or_else(|| {
+                    provider
+                        .is_rule()
+                        .then(|| raw.proxies.as_deref()?.first()?["name"].as_str())
+                        .flatten()
+                });
+            !egress.is_some_and(|name| depends_on_unloaded_provider(&raw, name.trim(), &unloaded))
+        });
+        let Some(index) = index else {
+            let blocked = pending[0];
+            return Err(annotate_provider(
+                MethodError::new(
+                    "unsupported_config",
+                    "Cold-start provider routing depends on an unloaded provider",
+                ),
+                blocked.section,
+                blocked.name,
+            ));
+        };
+        let provider = pending.remove(index);
+        let (proxy, headers) = if provider.is_rule() {
+            let definition = &raw.rule_providers.as_ref().unwrap()[provider.name];
+            (
+                routes.rule_provider_proxy(&raw, definition),
+                definition.header.as_ref(),
+            )
+        } else {
+            let definition = &raw.proxy_providers.as_ref().unwrap()[provider.name];
+            (
+                routes.download_proxy(definition.proxy.as_deref()),
+                definition.header.as_ref(),
+            )
+        };
+        let proxy = proxy.map_err(|error| provider.error(error))?;
+        let headers = headers.map(raw::flatten_header_map).unwrap_or_default();
+        let url = protocol::field(provider.mapping, "url")
+            .map_err(|error| annotate_provider(error, provider.section, provider.name))?;
+        let bytes = meow_config::internal_http::fetch(url, proxy.as_ref(), &headers)
+            .await
+            .map_err(|error| {
+                annotate_provider(
+                    update_error(provider.name, error),
+                    provider.section,
+                    provider.name,
+                )
+            })?;
+        seed_candidate_provider(&routes, &mut rules, provider, &bytes).await?;
+        new_caches.push((provider, provider.path.clone(), bytes));
+    }
+    if !rules.is_empty() {
+        let rules = Arc::new(rules);
+        let context = routes
+            .rule_provider_context(&raw, Arc::clone(&rules))
+            .await?;
+        for (name, bytes) in rules.iter() {
+            let provider = providers
+                .iter()
+                .find(|provider| provider.is_rule() && provider.name == name)
+                .unwrap();
+            let definition = &raw.rule_providers.as_ref().unwrap()[name];
+            meow_config::validate_candidate_rule_provider(definition, bytes, &context)
+                .map_err(|error| provider.error(error))?;
+        }
+    }
+    for (provider, path, bytes) in new_caches {
+        stage
+            .materialize(path, &bytes)
+            .map_err(|error| provider.error(error))?;
+    }
+    if files.as_object().is_some_and(|files| !files.is_empty()) {
+        document[REWRITE_PROVIDER_FILES] = files;
+    }
+    Ok(stage)
+}
+
+async fn seed_candidate_provider(
+    routes: &meow_config::CandidateProviderRoutes,
+    rules: &mut meow_config::rule_provider::PrefetchedPayloads,
+    provider: &CandidateProvider<'_>,
+    bytes: &[u8],
+) -> protocol::Result<()> {
+    if provider.is_rule() {
+        rules.insert(provider.name.to_owned(), bytes.to_vec());
+    } else {
+        routes
+            .seed_proxy_provider(provider.name, bytes)
+            .await
+            .map_err(|error| provider.error(error))?;
+    }
+    Ok(())
+}
+
+fn managed_http_cache(path: &Value) -> bool {
+    path.as_str()
+        .and_then(|path| path.strip_prefix("providers/rewrite/"))
+        .and_then(|path| path.strip_suffix(".yaml"))
+        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+fn depends_on_unloaded_provider(
+    raw: &raw::RawConfig,
+    name: &str,
+    unloaded: &HashSet<&str>,
+) -> bool {
+    let mut visited = HashSet::new();
+    let mut names = vec![name];
+    while let Some(name) = names.pop() {
+        if !visited.insert(name) {
+            continue;
+        }
+        if let Some(group) = raw
+            .proxy_groups
+            .iter()
+            .flatten()
+            .find(|group| group.name == name)
+        {
+            if group
+                .use_providers
+                .iter()
+                .flatten()
+                .any(|name| unloaded.contains(name.as_str()))
+            {
+                return true;
+            }
+            names.extend(group.proxies.iter().flatten().map(String::as_str));
+        }
+        if let Some(proxy) = raw
+            .proxies
+            .iter()
+            .flatten()
+            .find(|proxy| proxy["name"] == name)
+        {
+            names.extend(proxy["dialer-proxy"].as_str());
+        }
+    }
+    false
 }
 
 pub async fn clear_effect(core: &Core, arguments: &Value) -> protocol::Result<()> {

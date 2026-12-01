@@ -1,0 +1,8 @@
+{
+  "build": {
+    "beforeBuildCommand": "npm run build && node scripts/stage-core.mjs"
+  },
+  "bundle": {
+    "externalBin": ["binaries/FlClashCore"]
+  }
+}

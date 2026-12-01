@@ -1,9 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { join } from 'node:path';
 
-const navItems = ['首页', '订阅', '记录', '设置'];
+const navItems = ['概览', '代理', '配置', '设置'];
 const designSize = { width: 440, height: 956 };
 const shortSize = { width: 320, height: 640 };
+const desktopSize = { width: 1280, height: 800 };
 
 function openHome(page: Page, fixture: string) {
   return page.goto(`/home?fixture=${fixture}`);
@@ -18,34 +19,35 @@ test.describe('after first launch', () => {
     await page.addInitScript(() => localStorage.setItem('flclashx.disclaimer', '1'));
   });
 
-  for (const size of [shortSize, designSize]) {
+  for (const size of [shortSize, designSize, desktopSize]) {
     test(`tabs_survive_short_window_and_keyboard ${size.width}×${size.height}`, async ({ page }) => {
       await page.setViewportSize(size);
       await openHome(page, 'connected');
       const mainNav = page.getByRole('navigation', { name: '主导航' });
       await expect(mainNav.getByRole('link')).toHaveText(navItems);
-      await expect(mainNav.getByRole('link', { name: '首页' })).toHaveAttribute('aria-current', 'page');
+      await expect(mainNav.getByRole('link', { name: '概览' })).toHaveAttribute('aria-current', 'page');
       await expect(mainNav).toBeInViewport();
 
-      await mainNav.getByRole('link', { name: '首页' }).focus();
+      await mainNav.getByRole('link', { name: '概览' }).focus();
       for (const name of navItems.slice(1)) {
         await page.keyboard.press('Tab');
         const currentLink = mainNav.getByRole('link', { name });
         await expect(currentLink).toBeFocused();
         await page.keyboard.press('Enter');
-        await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+        const heading = name === '配置' ? /^(订阅)?配置$/ : name;
+        await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
         await expect(currentLink).toHaveAttribute('aria-current', 'page');
         await expect(currentLink).toBeFocused();
         await expect(mainNav).toBeInViewport();
       }
 
-      await mainNav.getByRole('link', { name: '首页' }).click();
+      await mainNav.getByRole('link', { name: '概览' }).click();
       const currentNode = page.getByRole('link', { name: /已选节点.*自动选择.*香港 01/ });
       await currentNode.focus();
       await page.keyboard.press('Enter');
-      await expect(page).toHaveURL(/\/nodes$/);
-      await expect(page.getByRole('heading', { name: '节点选择' })).toBeFocused();
-      await expect(mainNav.getByRole('link', { name: '首页' })).toHaveAttribute('aria-current', 'page');
+      await expect(page).toHaveURL(/\/nodes\?source=9007199254740995&group=/);
+      await expect(page.getByRole('heading', { name: '代理', level: 1 })).toBeFocused();
+      await expect(mainNav.getByRole('link', { name: '代理' })).toHaveAttribute('aria-current', 'page');
       await expect(mainNav).toBeInViewport();
     });
   }
@@ -58,10 +60,10 @@ test.describe('after first launch', () => {
     await expect(page.getByText('接管未生效', { exact: true })).toBeVisible();
     await expect(toggle).not.toBeChecked();
     await confirmTakeover(page);
-    await expect(page.getByText('已连接', { exact: true })).toBeVisible();
+    await expect(page.getByText('已保护 · 运行中', { exact: true })).toBeVisible();
     await expect(toggle).toBeChecked();
     await toggle.click();
-    await expect(page.getByText('已断开', { exact: true })).toBeVisible();
+    await expect(page.getByText('未连接', { exact: true })).toBeVisible();
     await expect(toggle).not.toBeChecked();
   });
 
@@ -114,6 +116,35 @@ test.describe('after first launch', () => {
     await expect(toggle).toBeEnabled();
   });
 
+  test('keeps Stop pending when the Start events are queued behind its receipt', async ({ page }) => {
+    await openHome(page, 'queuedStartAtStopReceipt');
+    const toggle = page.getByRole('switch', { name: '连接' });
+    const root = page.locator('html');
+    await toggle.click();
+    await expect(root).toHaveAttribute('data-receipt', 'start');
+    await page.getByRole('button', { name: '停止', exact: true }).click();
+    await expect(root).toHaveAttribute('data-receipt', 'stop');
+    await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:deliver-start')));
+    await expect(toggle).toBeChecked();
+    await expect(toggle).toBeDisabled();
+    await confirmTakeover(page);
+    await expect(toggle).not.toBeChecked();
+    await expect(toggle).toBeEnabled();
+  });
+
+  test('releases Stop after the host coalesces it in the already suspended state', async ({ page }) => {
+    await openHome(page, 'stopAfterSuspend');
+    const toggle = page.getByRole('switch', { name: '连接' });
+    await expect(toggle).toBeChecked();
+    await toggle.evaluate((element: HTMLElement) => {
+      window.dispatchEvent(new Event('flclash:e2e:suspend'));
+      element.click();
+    });
+    await expect(page.locator('html')).toHaveAttribute('data-receipt', 'stop');
+    await expect(page.getByText('连接已挂起', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '停止', exact: true })).toBeEnabled();
+  });
+
   test('keeps Stop pending when a fresh snapshot still reports the same failed phase', async ({ page }) => {
     await page.clock.install();
     await openHome(page, 'failedWithTakeover');
@@ -123,9 +154,10 @@ test.describe('after first launch', () => {
     await expect(root).toHaveAttribute('data-snapshot-reads', '1');
     await toggle.click();
     await expect(root).toHaveAttribute('data-receipt', 'stop');
+    await expect(root).toHaveAttribute('data-snapshot-reads', '2');
     await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:traffic')));
     await page.clock.runFor(4_100);
-    await expect(root).toHaveAttribute('data-snapshot-reads', '2');
+    await expect(root).toHaveAttribute('data-snapshot-reads', '3');
     await expect(toggle).toBeChecked();
     await expect(toggle).toBeDisabled();
     await confirmTakeover(page);
@@ -169,10 +201,10 @@ test.describe('after first launch', () => {
     await expect(page.getByText('等待授权', { exact: true })).toBeVisible();
     await expect(page.getByRole('switch', { name: '连接' })).not.toBeChecked();
     await page.getByRole('button', { name: '停止' }).click();
-    await expect(page.getByText('已断开', { exact: true })).toBeVisible();
+    await expect(page.getByText('未连接', { exact: true })).toBeVisible();
     await confirmTakeover(page);
     await expect(page.getByRole('switch', { name: '连接' })).not.toBeChecked();
-    await expect(page.getByText('已断开', { exact: true })).toBeVisible();
+    await expect(page.getByText('未连接', { exact: true })).toBeVisible();
   });
 
   test('shows denied permission and rollback separately', async ({ page }) => {
@@ -204,20 +236,21 @@ test.describe('after first launch', () => {
     await page.setViewportSize({ width: 360, height: 640 });
     await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBe(scroll);
     const nav = page.getByRole('navigation', { name: '主导航' });
-    await expect(nav.getByRole('link', { name: '首页' })).toHaveAttribute('aria-current', 'page');
+    await expect(nav.getByRole('link', { name: '概览' })).toHaveAttribute('aria-current', 'page');
     await expect(nav).toBeInViewport();
   });
 
   test('connected design comparison at full, short and enlarged-text sizes', async ({ page }) => {
     await page.setViewportSize(designSize);
     await openHome(page, 'connected');
+    await expect(page.getByRole('heading', { name: 'FlClash', level: 1, exact: true })).toBeVisible();
     await expect(page.getByText('3.6 MB/s', { exact: true })).toBeVisible();
     await expect(page.getByText('520 KB/s', { exact: true })).toBeVisible();
     await expect(page.getByText('32 ms', { exact: true })).toBeVisible();
     await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:traffic')));
     await expect(page.getByRole('img', { name: '近期下载与上传速率' })).toBeVisible();
-    await expect(page.getByRole('link', { name: /当前订阅.*青屿网络/ })).toBeVisible();
-    await expect(page.getByRole('link', { name: /wikipedia\.org/ })).toBeInViewport();
+    await expect(page.getByRole('button', { name: '当前订阅，青屿网络' })).toBeVisible();
+    await expect(page.getByRole('link', { name: /wikipedia\.org/ })).toBeVisible();
 
     const screenshotDir = process.env.FLCLASH_E2E_SCREENSHOTS;
     if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'home-440x956-light.png') });

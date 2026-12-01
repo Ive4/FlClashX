@@ -93,7 +93,11 @@ the Flutter JSON shape, but do not provide lossless per-query history, original 
 short-lived connection under a large burst. Cache observations carry a neutral initiator and delay. Automatic
 backend health-check delay notifications are not equivalent to Mihomo's hook; explicit delay tests return results.
 Memory reporting provides RSS; the old Go heap/stack counters have no Rust equivalent and return zero.
-Encrypted profile import currently supports age X25519 identities, rather than every identity type supported by Go.
+
+Encrypted profile decryption accepts the X25519 and ML-KEM-768/X25519 age identities supported by Mihomo.
+Encrypted proxy provider payloads still require native provider integration. A nonempty `proxy-providers.*.age-secret-key`
+returns an explicit unsupported field error without the key.
+
 Public external-controller configuration mutations (`PUT`/`PATCH /configs`) return an explicit unsupported response;
 configuration changes must use FlClash's transaction owner. Other supported controller APIs remain available.
 

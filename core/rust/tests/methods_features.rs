@@ -212,6 +212,68 @@ fn profile_age_passthrough_is_exact_for_unencrypted_content() {
     assert!(profile::decrypt_bytes(b"-----BEGIN AGE ENCRYPTED FILE-----\n", "").is_err());
 }
 
+const AGE_PROFILE: &str = "mixed-port: 17890\nrules:\n  - MATCH,DIRECT\n";
+const AGE_CLASSIC_KEY: &str = include_str!("fixtures/age/classic.key");
+const AGE_HYBRID_KEY: &str = include_str!("fixtures/age/hybrid.key");
+const AGE_HYBRID_WRONG_KEY: &str = include_str!("fixtures/age/wrong-hybrid.key");
+const AGE_CLASSIC: &[u8] = include_bytes!("fixtures/age/classic.age.armor");
+const AGE_HYBRID: &[u8] = include_bytes!("fixtures/age/hybrid.age.armor");
+
+#[test]
+fn profile_age_decrypts_classic_mihomo_subscription() {
+    assert_eq!(
+        profile::decrypt_bytes(AGE_CLASSIC, AGE_CLASSIC_KEY).unwrap(),
+        AGE_PROFILE.as_bytes()
+    );
+}
+
+#[test]
+fn profile_age_decrypts_hybrid_mihomo_subscription_through_legacy_method() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), AGE_HYBRID).unwrap();
+    let identities = format!(
+        "# Subscription identities\n{AGE_CLASSIC_KEY}{AGE_HYBRID_WRONG_KEY}{AGE_HYBRID_KEY}"
+    );
+    let args = json!({"path": file.path(), "age-secret-key": identities});
+    assert_eq!(extras::decrypt(&args).unwrap(), AGE_PROFILE);
+}
+
+#[test]
+fn profile_age_validates_hybrid_identity_and_authenticates_binary_payload() {
+    use std::io::Read;
+
+    let mut binary = Vec::new();
+    age::armor::ArmoredReader::new(AGE_HYBRID)
+        .read_to_end(&mut binary)
+        .unwrap();
+    assert_eq!(
+        profile::decrypt_bytes(&binary, AGE_HYBRID_KEY).unwrap(),
+        AGE_PROFILE.as_bytes()
+    );
+    assert!(profile::decrypt_bytes(&binary, AGE_HYBRID_WRONG_KEY).is_err());
+    assert!(profile::decrypt_bytes(&binary, "AGE-SECRET-KEY-PQ-1INVALID").is_err());
+    *binary.last_mut().unwrap() ^= 1;
+    assert!(profile::decrypt_bytes(&binary, AGE_HYBRID_KEY).is_err());
+}
+
+#[test]
+fn encrypted_provider_key_reports_unsupported_path_without_secret() {
+    let secret = AGE_HYBRID_KEY.trim();
+    let error = extras::validate(&json!({
+        "proxy-providers": {
+            "encrypted": { "type": "file", "path": "nodes.age", "age-secret-key": secret }
+        }
+    }))
+    .unwrap_err();
+    assert_eq!(error.code, "unsupported_config");
+    assert_eq!(
+        error.details["path"],
+        "proxy-providers.encrypted.age-secret-key"
+    );
+    assert!(!error.details.to_string().contains(secret));
+    assert!(!error.message.contains(secret));
+}
+
 #[test]
 fn numeric_short_ids_fail_without_silently_changing_the_literal() {
     assert!(

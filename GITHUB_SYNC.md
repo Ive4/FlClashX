@@ -81,14 +81,14 @@ Go 编解码不依赖 CGO，四个平台使用相同的 XZ 和 schema 2 加密�
 
 ```powershell
 flutter pub get
-go -C core test ./backupcodec
+cargo test --manifest-path core/rust/Cargo.toml --locked --test methods_features backup_codec_preserves_compression_and_authenticated_encryption_contract
 flutter analyze --no-fatal-infos
 flutter test test/common/github_sync_test.dart test/common/backup_xz_test.dart test/common/backup_merge_test.dart test/common/backup_task_test.dart test/providers/backup_action_test.dart
 ```
 
 测试覆盖 XZ 参考样本与真实压缩、加密往返/错误密码/篡改、合并冲突与覆盖策略、授权轮询/降频、取消/拒绝/过期、备份发现过滤、非公开上传、云端变化检查，以及 raw 下载的令牌隔离与地址限制。真实浏览器授权、系统安全存储和跨设备恢复仍需使用注册的 OAuth App 联调。
 
-Flutter 测试会构建一个临时 Go 编解码程序，需要 `go` 在 PATH 上；使用 mise 时先进入项目的 Go 环境，也可通过 `FLCLASHX_TEST_GO` 指定 Go 可执行文件。测试不启动代理、不接触实际配置或系统凭据。
+备份测试通过 Cargo 构建锁定依赖的 Rust Core，也可用 `FLCLASHX_TEST_RUST_BACKUP_CODEC` 指定已构建的 `FlClashCore` 可执行文件。测试只运行它的 `--backup-codec` 模式，在独立进程中处理合成样本。
 
 协议参考：
 - https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps

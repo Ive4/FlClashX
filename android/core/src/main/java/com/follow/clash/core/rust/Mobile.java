@@ -18,6 +18,7 @@ public final class Mobile {
         return AVAILABLE;
     }
 
+    public static native byte[] backupCodec(byte[] request);
     public static native void invokeMethod(String data, ResultHandler handler);
     public static native void quickSetup(String initParams, String setupParams, ResultHandler handler);
     public static native void setEventListener(ResultHandler handler);

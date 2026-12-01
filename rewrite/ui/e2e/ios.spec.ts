@@ -1,0 +1,371 @@
+import { expect, test, type Page } from '@playwright/test';
+import { join } from 'node:path';
+
+const primaryId = '9007199254740995';
+const secondaryId = '9007199254740993';
+
+async function capture(page: Page, filename: string) {
+  const directory = process.env.FLCLASH_E2E_SCREENSHOTS;
+  if (directory) await page.screenshot({ path: join(directory, filename) });
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('flclashx.disclaimer', '1'));
+});
+
+test('shares the centered glass tab bar and comfortable hit areas across window sizes', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.emulateMedia({ colorScheme: 'light' });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setEmulatedMedia', {
+    features: [
+      { name: 'prefers-color-scheme', value: 'light' },
+      { name: 'prefers-reduced-transparency', value: 'no-preference' },
+    ],
+  });
+  await page.goto('/home?fixture=connected');
+
+  const heading = page.getByRole('heading', { name: 'FlClash', level: 1, exact: true });
+  const main = page.getByRole('main');
+  const navigation = page.getByRole('navigation', { name: '主导航' });
+  const tabs = navigation.getByRole('link');
+  const expected = ['概览', '代理', '配置', '设置'];
+  await expect(heading).toBeVisible();
+  await expect(tabs).toHaveText(expected);
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(242, 242, 247)');
+  await expect(navigation.locator('..')).toHaveCSS('backdrop-filter', 'blur(20px) saturate(1.8)');
+  await expect(navigation).toBeInViewport();
+  const content = main.locator('.page-width').first();
+  const desktop = await content.boundingBox();
+  if (!desktop) throw new Error('The desktop page must have a visible content container');
+  expect(desktop.width).toBeLessThanOrEqual(720);
+  expect(Math.abs(desktop.x - (1280 - desktop.width) / 2)).toBeLessThanOrEqual(10);
+  await cdp.send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }],
+  });
+  await expect(navigation.locator('..')).toHaveCSS('backdrop-filter', 'none');
+  await cdp.detach();
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.addStyleTag({ content: 'html { font-size: 200%; }' });
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await expect(navigation).toBeInViewport();
+  await expect(tabs).toHaveText(expected);
+  for (const tab of await tabs.all()) {
+    const box = await tab.boundingBox();
+    if (!box) throw new Error('Each tab must have a visible hit area');
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    await tab.click();
+    await expect(tab).toHaveAttribute('aria-current', 'page');
+    expect(await main.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  }
+});
+
+test('tests and selects nodes within the chosen source even when group names match', async ({ page }) => {
+  await page.setViewportSize({ width: 440, height: 956 });
+  await page.goto('/home?fixture=connected');
+  await page.getByRole('link', { name: '代理', exact: true }).click();
+  const primary = page.getByRole('button', { name: /^(?=.*自动选择)(?=.*青屿网络)/ });
+  const secondary = page.getByRole('button', { name: /^(?=.*自动选择)(?=.*星河网络)/ });
+  const hongKong = page.getByRole('button', { name: /^香港 01/ });
+  await primary.click();
+  await expect(hongKong).toHaveAttribute('aria-pressed', 'true');
+  const unknownDelay = page.getByRole('button', { name: /^香港 04/ });
+  await expect(unknownDelay.getByText('—', { exact: true })).toBeVisible();
+  await expect(page.getByText('32 ms', { exact: true })).toHaveCSS('font-variant-numeric', 'tabular-nums');
+  await capture(page, 'ios-proxies-440x956.png');
+
+  const testGroup = page.getByRole('button', { name: '一键测速' });
+  const root = page.locator('html');
+  await testGroup.click();
+  await expect(root).toHaveAttribute('data-runtime-command', 'testDelay');
+  await expect(root).toHaveAttribute('data-runtime-source', primaryId);
+  const next = page.getByRole('button', { name: /^香港 02/ });
+  await expect(next.getByText('160 ms', { exact: true })).toBeVisible();
+  await next.click();
+  await expect(root).toHaveAttribute('data-runtime-command', 'selectNode');
+  await expect(root).toHaveAttribute('data-runtime-source', primaryId);
+  await expect(next).toHaveAttribute('aria-pressed', 'true');
+  await expect(hongKong).toHaveAttribute('aria-pressed', 'false');
+
+  await secondary.click();
+  await expect(page.getByRole('button', { name: /^东京 02/ })).toBeVisible();
+  await expect(hongKong).toHaveCount(0);
+  await testGroup.click();
+  await expect(root).toHaveAttribute('data-runtime-source', secondaryId);
+  await expect(page.getByText('63 ms', { exact: true })).toBeVisible();
+});
+
+test.describe('node shortcuts', () => {
+  test.use({ hasTouch: true });
+
+  test('uses the same contextual sheet for mouse right-click and touch long press', async ({ page }) => {
+    await page.setViewportSize({ width: 440, height: 956 });
+    await page.goto('/nodes?fixture=connected');
+    await page.getByRole('button', { name: /^(?=.*自动选择)(?=.*青屿网络)/ }).click();
+    const node = page.getByRole('button', { name: /^香港 02/ });
+    const sheet = page.getByRole('dialog', { name: '香港 02' });
+    await node.click({ button: 'right' });
+    await expect(sheet.getByRole('button', { name: '测速', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+
+    const target = await node.boundingBox();
+    if (!target) throw new Error('The node must be visible for a touch action');
+    const session = await page.context().newCDPSession(page);
+    try {
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: target.x + target.width / 2, y: target.y + target.height / 2 }],
+      });
+      await expect(sheet.getByRole('button', { name: '测速', exact: true })).toBeVisible();
+    } finally {
+      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await session.detach();
+    }
+    await expect(sheet).toBeVisible();
+    await sheet.getByRole('button', { name: '测速', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-runtime-target', '香港 02');
+    await page.keyboard.press('Escape');
+    await expect(node).toHaveAttribute('aria-pressed', 'false');
+  });
+});
+
+test('requests a mode change through the host and confirms a TUN reconnect separately', async ({ page }) => {
+  await page.goto('/home?fixture=reconnect');
+  const globalMode = page.getByRole('button', { name: '全局', exact: true });
+  const root = page.locator('html');
+  await globalMode.click();
+  await expect(root).toHaveAttribute('data-runtime-command', 'setMode');
+  await expect(globalMode).toHaveAttribute('aria-pressed', 'true');
+
+  const tun = page.getByRole('switch', { name: 'TUN 模式' });
+  await expect(tun).toBeChecked();
+  await tun.click();
+  await expect(root).toHaveAttribute('data-settings-command', 'save');
+  const reconnect = page.getByRole('dialog', { name: '重新连接' });
+  await reconnect.getByRole('button', { name: '稍后' }).click();
+  await page.getByRole('link', { name: '设置', exact: true }).click();
+  await page.getByRole('link', { name: '概览', exact: true }).click();
+  await expect(tun).toBeChecked();
+  await page.getByRole('button', { name: '重新连接', exact: true }).click();
+  await reconnect.getByRole('button', { name: '重新连接', exact: true }).click();
+  await expect(root).toHaveAttribute('data-settings-command', 'confirmReconnect');
+  await expect(reconnect).toHaveCount(0);
+  await expect(tun).not.toBeChecked();
+});
+
+test('opens the subscription picker and sends the source selection through the host', async ({ page }) => {
+  await page.setViewportSize({ width: 440, height: 956 });
+  await page.goto('/home?fixture=connected');
+  const capsule = page.getByRole('button', { name: '当前订阅，青屿网络' });
+  await capsule.click();
+  const picker = page.getByRole('dialog', { name: '切换订阅' });
+  await expect(picker.getByRole('button', { name: /星河网络/ })).toBeVisible();
+  await capture(page, 'ios-subscription-picker-440x956.png');
+  await page.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
+  await expect(capsule).toBeFocused();
+
+  await capsule.click();
+  await picker.getByRole('button', { name: /星河网络/ }).click();
+  const root = page.locator('html');
+  await expect(root).toHaveAttribute('data-profile-command', 'setEnabled');
+  await expect(root).toHaveAttribute('data-profile-target', secondaryId);
+  await expect(capsule).toBeVisible();
+  await picker.getByRole('button', { name: '应用配置' }).click();
+  await expect(root).toHaveAttribute('data-profile-command', 'apply');
+  await expect(picker.getByText('配置已应用', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: '当前订阅，星河网络' })).toBeVisible();
+});
+
+test('refreshes and edits a single subscription while preserving the current source identity', async ({ page }) => {
+  await page.setViewportSize({ width: 440, height: 956 });
+  await page.goto('/home?fixture=connected');
+  await page.getByRole('link', { name: '配置', exact: true }).click();
+  const card = page.getByRole('article').filter({ hasText: '青屿网络' });
+  const root = page.locator('html');
+  await expect(card.getByText('当前使用', { exact: true })).toBeVisible();
+  await capture(page, 'ios-profiles-440x956.png');
+  await card.getByRole('button', { name: /^更新/ }).click();
+  await expect(root).toHaveAttribute('data-profile-command', 'refresh');
+  await expect(root).toHaveAttribute('data-profile-target', primaryId);
+
+  await card.getByRole('button', { name: /^编辑/ }).click();
+  const edit = page.getByRole('dialog', { name: /^编辑/ });
+  await edit.getByRole('textbox', { name: /名称/ }).fill('青屿网络 · 已编辑');
+  await edit.getByRole('button', { name: /^保存/ }).click();
+  await expect(root).toHaveAttribute('data-profile-command', 'saveDraft');
+  await expect(root).toHaveAttribute('data-profile-target', primaryId);
+  const updated = page.getByRole('article').filter({ hasText: '青屿网络 · 已编辑' });
+  await expect(updated.getByText('当前使用', { exact: true })).toBeVisible();
+});
+
+test('keeps advanced settings and the real records view accessible from the settings tab', async ({ page }) => {
+  await page.setViewportSize({ width: 440, height: 956 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/home?fixture=connected');
+  await page.getByRole('link', { name: '设置', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '连接与代理', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '分流与规则', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '日志与诊断', exact: true })).toBeVisible();
+  await capture(page, 'ios-settings-440x956-dark.png');
+  await page.getByRole('link', { name: /连接记录|^记录$/ }).click();
+  await expect(page).toHaveURL(/\/records$/);
+  await expect(page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '设置' }))
+    .toHaveAttribute('aria-current', 'page');
+});
+
+test('discards a late native file grant after leaving the import page', async ({ page }) => {
+  await page.goto('/profiles/import?fixture=filePending');
+  const root = page.locator('html');
+  await page.getByRole('button', { name: '选择文件' }).click();
+  await expect(root).toHaveAttribute('data-file-picker', 'open');
+  await page.getByRole('link', { name: '设置', exact: true }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:file')));
+  await expect(root).toHaveAttribute('data-file-picker', 'returned');
+  await expect(root).not.toHaveAttribute('data-profile-command', /.+/);
+});
+
+test('keeps the actual mode and settings after rejected writes', async ({ page }) => {
+  await page.goto('/home?fixture=uiErrors');
+  const tun = page.getByRole('switch', { name: 'TUN 模式' });
+  await tun.click();
+  await expect(page.getByRole('alert')).toHaveText('版本已变化，请重新读取');
+  await expect(tun).toBeChecked();
+  await page.getByRole('link', { name: '代理', exact: true }).click();
+  await page.getByRole('button', { name: '一键测速' }).click();
+  await expect(page.getByRole('alert')).toHaveText('网络或宿主暂不可用');
+  await expect(page.getByRole('button', { name: /^香港 01/ })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('link', { name: '配置', exact: true }).click();
+  const card = page.getByRole('article').filter({ hasText: '青屿网络' });
+  await card.getByRole('button', { name: '更新' }).click();
+  await expect(card.getByRole('alert')).toHaveText('网络或宿主暂不可用');
+  await expect(card.getByText('当前使用', { exact: true })).toBeVisible();
+});
+
+test('reflects a saved appearance setting and can return to system mode', async ({ page }) => {
+  const nav = page.getByRole('navigation', { name: '主导航' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.goto('/settings/appearance?fixture=connected');
+  await page.getByRole('button', { name: '深色', exact: true }).click();
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await nav.getByRole('link', { name: '概览', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'FlClash', exact: true })).toBeVisible();
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await nav.getByRole('link', { name: '设置', exact: true }).click();
+  await page.getByRole('link', { name: '外观', exact: true }).click();
+  await page.getByRole('button', { name: '跟随系统' }).click();
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(242, 242, 247)');
+});
+
+test('checks four pages at phone and desktop widths in both themes and long names at 200% text', async ({ page }) => {
+  const tabs = ['概览', '代理', '配置', '设置'];
+  const filenames = ['overview', 'proxies', 'profiles', 'settings'];
+  const nav = page.getByRole('navigation', { name: '主导航' });
+  const main = page.getByRole('main');
+  const cdp = await page.context().newCDPSession(page);
+  await page.goto('/home?fixture=connected');
+  const viewports = [{ width: 390, height: 844 }, { width: 1280, height: 900 }];
+  for (const size of viewports) {
+    await page.setViewportSize(size);
+    for (const color of ['light', 'dark']) {
+      await cdp.send('Emulation.setEmulatedMedia', {
+        features: [
+          { name: 'prefers-color-scheme', value: color },
+          { name: 'prefers-reduced-transparency', value: 'no-preference' },
+        ],
+      });
+      for (const [index, label] of tabs.entries()) {
+        const tab = nav.getByRole('link', { name: label, exact: true });
+        await tab.click();
+        await expect(tab).toHaveAttribute('aria-current', 'page');
+        const content = [
+          page.getByRole('switch', { name: '连接' }),
+          page.getByRole('button', { name: /^香港 01/ }),
+          page.getByRole('article').filter({ hasText: '青屿网络' }),
+          page.getByRole('heading', { name: '日志与诊断' }),
+        ][index];
+        if (content) await expect(content).toBeVisible();
+        if (label === '概览' && color === 'light' && size.width === 390) {
+          await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:traffic')));
+          await expect(page.getByRole('img', { name: '近期下载与上传速率' })).toBeVisible();
+        }
+        expect(await main.evaluate((element) => element.scrollWidth)).toBe(size.width);
+        const container = await main.locator('.page-width').first().boundingBox();
+        if (!container) throw new Error('Each page must use the shared content width');
+        expect(container.width).toBeLessThanOrEqual(720);
+        expect(Math.abs(container.x - (size.width - container.width) / 2)).toBeLessThanOrEqual(10);
+        await expect(nav).toBeInViewport();
+        await page.mouse.move(1, 1);
+        await capture(page, `ios-${filenames[index]}-${size.width}x${size.height}-${color}.png`);
+      }
+    }
+  }
+  await cdp.detach();
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto('/home?fixture=longLabels');
+  await page.addStyleTag({ content: 'html { font-size: 200%; }' });
+  const capsule = page.getByRole('button', { name: /^当前订阅，青屿网络LongSubscriptionName/ });
+  await expect(capsule).toBeVisible();
+  await capsule.click();
+  await expect(page.getByRole('dialog', { name: '切换订阅' }).getByRole('button', { name: /^青屿网络LongSubscriptionName/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await nav.getByRole('link', { name: '代理', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^香港节点LongNodeName/ })).toBeVisible();
+  expect(await main.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+  await nav.getByRole('link', { name: '配置', exact: true }).click();
+  await expect(page.getByText(/^青屿网络LongSubscriptionName/)).toBeVisible();
+  expect(await main.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+test('filters and exports diagnostics through the existing records commands', async ({ page }) => {
+  await page.goto('/records?fixture=diagnostics&feed=logs');
+  const root = page.locator('html');
+  await expect(page.getByRole('link', { name: /内核已就绪/ })).toBeVisible();
+  await page.getByRole('searchbox', { name: '搜索记录' }).fill('不存在');
+  await page.getByRole('button', { name: '搜索', exact: true }).click();
+  await expect(page.getByText('暂无记录', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '暂停刷新' }).click();
+  await expect(page.getByRole('button', { name: '继续刷新' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: '导出日志', exact: true }).click();
+  const sheet = page.getByRole('dialog', { name: '导出日志' });
+  await sheet.getByLabel('起始时间').fill('2026-11-29T00:00');
+  await sheet.getByLabel('结束时间').fill('2026-12-01T00:00');
+  await sheet.getByRole('button', { name: '导出', exact: true }).click();
+  await expect(root).toHaveAttribute('data-record-command', 'exportLogs');
+  await expect(root).toHaveAttribute('data-record-range', /^\{"from":"[^"]+Z","until":"[^"]+Z"\}$/);
+  await expect(page.getByText('已导出 1 条日志', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: 'DNS', exact: true }).click();
+  await expect(page.getByRole('link', { name: /example\.test/ })).toBeVisible();
+  await page.getByRole('button', { name: '清空 DNS', exact: true }).click();
+  await expect(root).toHaveAttribute('data-record-command', 'clearDns');
+  await expect(page.getByText('暂无记录', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '活跃', exact: true }).click();
+  await page.getByRole('link', { name: /github\.com/ }).click();
+  await page.getByRole('button', { name: '关闭连接', exact: true }).click();
+  await expect(root).toHaveAttribute('data-record-command', 'close');
+  await expect(page.getByRole('button', { name: '关闭连接', exact: true })).toHaveCount(0);
+});
+
+test('keeps shared drawers within asymmetric landscape insets and above the keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 560, height: 390 });
+  await page.goto('/home?fixture=connected');
+  await page.addStyleTag({
+    content: ':root { --ios-safe-left: 46px; --ios-safe-right: 8px; --ios-keyboard-inset: 100px !important; }',
+  });
+  await page.getByRole('button', { name: '当前订阅，青屿网络' }).click();
+  const dialog = page.getByRole('dialog', { name: '切换订阅' });
+  await expect(dialog.getByRole('button', { name: '关闭' })).toBeInViewport();
+  await expect.poll(async () => {
+    const box = await dialog.boundingBox();
+    return !!box && box.x >= 46 && box.x + box.width <= 552 && box.y + box.height <= 291;
+  }).toBe(true);
+});

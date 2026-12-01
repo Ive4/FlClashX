@@ -55,11 +55,24 @@ Matcher _failure(GitHubSyncFailure failure) => isA<GitHubSyncException>()
     .having((error) => error.failure, 'failure', failure);
 
 void main() {
-  useGoBackupCodec();
+  useRustBackupCodec();
   setUpAll(() async {
     _encrypted = await encodeGitHubBackup(
       Uint8List.fromList([1, 2, 3]),
       _password,
+    );
+  });
+
+  test('decrypts the legacy schema 2 reference envelope', () async {
+    // The fixed bytes are from core/backupcodec/codec_test.go.
+    const envelope =
+        '{"salt":"AAECAwQFBgcICQoLDA0ODw==","nonce":"EBESExQVFhcYGRob",'
+        '"compression":"tar+xz","app":"FlClashX","schema":2,"iterations":600000,'
+        '"ciphertext":"0Z7sVm7ocoS5eVlrKIQMJZYJ96KSLg==","kdf":"PBKDF2-SHA256",'
+        '"mac":"bIwH30eBbF60CsDN8Mda0A==","cipher":"AES-256-GCM"}';
+    expect(
+      await decodeGitHubBackup(envelope, _password),
+      utf8.encode('cross-platform fixture'),
     );
   });
 

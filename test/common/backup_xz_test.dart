@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import '../helpers/backup_codec.dart';
 
 void main() {
-  useGoBackupCodec();
+  useRustBackupCodec();
   test('reads an XZ fixture produced by reference liblzma', () async {
     final bytes = base64Decode(
       '/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4AIbACRdACMbBGbnKW+r+kmXGQ4tFXwSXgKUJbz5Pu5lbaKuwmWkzsoAAAAbnc0CT8kyZAABQJwEAAAA94OZV7HEZ/sCAAAAAARZWg==',

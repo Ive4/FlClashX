@@ -1,0 +1,406 @@
+#![cfg(windows)]
+
+use std::{
+    io::{ErrorKind, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+
+use flclash_contracts::{
+    model::{ErrorCode, RequestId},
+    runtime::{AppEvent, RUNTIME_EVENT},
+    wire::{READ_COMMAND, SNAPSHOT_COMMAND, WRITE_COMMAND, WriteRequest},
+};
+use flclash_desktop_host::{
+    AttachRequest, DetachDisposition, HostIntent, TrayAction,
+    ipc::{BackgroundReply, BackgroundRequest, IpcServer},
+};
+use flclash_tauri::{
+    AppCommandService, DesktopService, forward_runtime_events, register_app_commands,
+};
+use serde_json::{Value, json};
+use tauri::{
+    Listener, WebviewWindow, WebviewWindowBuilder,
+    async_runtime::{block_on, spawn},
+    ipc::CallbackFn,
+    test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets},
+    webview::InvokeRequest,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use uuid::Uuid;
+
+const WAIT: Duration = Duration::from_secs(5);
+
+#[test]
+fn diagnostic_host_opens_without_reading_a_damaged_profile() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("profile.yaml"), [0xff]).unwrap();
+    block_on(async {
+        let core = home.path().join("missing-core.exe");
+        let service = DesktopService::open(core, home.path().into(), true).unwrap();
+        let request: WriteRequest = serde_json::from_value(json!({
+            "requestId":"00000000-0000-4000-8000-000000000001",
+            "action":{"kind":"runtime","action":{"kind":"setConnection","running":true}},
+        }))
+        .unwrap();
+        match service.write(request).await {
+            Err(error) => assert_eq!(error.code, ErrorCode::UnsupportedConfig),
+            Ok(_) => panic!("diagnostic host started Core"),
+        }
+        service.shutdown().await.unwrap();
+    });
+}
+
+fn invoke(window: &WebviewWindow<MockRuntime>, command: &str, args: Value) -> Result<Value, Value> {
+    get_ipc_response(
+        window,
+        InvokeRequest {
+            cmd: command.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: "http://tauri.localhost".parse().unwrap(),
+            body: args.into(),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.into(),
+        },
+    )
+    .map(|response| response.deserialize().unwrap())
+}
+
+fn write(
+    window: &WebviewWindow<MockRuntime>,
+    id: u16,
+    domain: &str,
+    action: Value,
+) -> Result<Value, Value> {
+    invoke(
+        window,
+        WRITE_COMMAND,
+        json!({"request": {
+            "requestId": format!("00000000-0000-4000-8000-{id:012}"),
+            "action": {"kind": domain, "action": action},
+        }}),
+    )
+}
+
+fn read(window: &WebviewWindow<MockRuntime>, domain: &str, query: Value) -> Result<Value, Value> {
+    invoke(
+        window,
+        READ_COMMAND,
+        json!({"request": {"kind": domain, "query": query}}),
+    )
+}
+
+fn page(window: &WebviewWindow<MockRuntime>, cursor: Value, limit: u16) -> Result<Value, Value> {
+    read(
+        window,
+        "records",
+        json!({"kind":"page", "query":{
+            "feed":"active", "filters":{}, "sort":"newest", "cursor":cursor, "limit":limit,
+        }}),
+    )
+    .map(|reply| reply["reply"]["page"].clone())
+}
+
+fn tunnel(proxy: SocketAddr, target: SocketAddr) -> TcpStream {
+    let mut stream = TcpStream::connect_timeout(&proxy, WAIT).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    stream.set_write_timeout(Some(WAIT)).unwrap();
+    write!(
+        stream,
+        "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = Vec::new();
+    while !response.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap();
+        response.push(byte[0]);
+        assert!(response.len() <= 4096);
+    }
+    assert!(response.starts_with(b"HTTP/1.1 200"), "{response:?}");
+    stream.write_all(b"test").unwrap();
+    let mut echo = [0; 4];
+    stream.read_exact(&mut echo).unwrap();
+    assert_eq!(&echo, b"test");
+    stream
+}
+
+fn peer(probe_started: mpsc::Sender<()>) -> (SocketAddr, tauri::async_runtime::JoinHandle<()>) {
+    let listener = block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let address = listener.local_addr().unwrap();
+    let worker = spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let probe_started = probe_started.clone();
+            tokio::spawn(async move {
+                let mut bytes = [0; 4096];
+                while let Ok(count) = stream.read(&mut bytes).await {
+                    if count == 0 {
+                        break;
+                    }
+                    if bytes.starts_with(b"GET /slow ") {
+                        let _ = probe_started.send(());
+                        tokio::time::sleep(Duration::from_secs(8)).await;
+                    }
+                    let reply = if bytes.starts_with(b"GET ") {
+                        b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .as_slice()
+                    } else {
+                        &bytes[..count]
+                    };
+                    if stream.write_all(reply).await.is_err() || bytes.starts_with(b"GET ") {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (address, worker)
+}
+
+fn verify_background_reattach(service: &DesktopService, proxy: SocketAddr, target: SocketAddr) {
+    let mut stream = tunnel(proxy, target);
+    block_on(async {
+        let background = service.background();
+        let server = IpcServer::listen_background(background.clone())
+            .await
+            .unwrap();
+        let first = server.endpoint();
+        let claim = AttachRequest {
+            expected: background.status().window,
+            client_id: Uuid::new_v4(),
+        };
+        let BackgroundReply::Attached { session: original } = first
+            .background_exchange(&BackgroundRequest::Attach { request: claim })
+            .await
+            .unwrap()
+        else {
+            panic!("initial window must attach to the running host");
+        };
+        assert!(original.core_pid.is_some());
+
+        let refused = background.detach(original.window, false);
+        assert_eq!(refused.disposition, DetachDisposition::TrayUnavailable);
+        assert!(refused.status.attached);
+        let detached = background.detach(original.window, true);
+        assert_eq!(detached.disposition, DetachDisposition::Detached);
+
+        let reopened = server.endpoint();
+        let claim = AttachRequest {
+            expected: detached.status.window,
+            client_id: Uuid::new_v4(),
+        };
+        let BackgroundReply::Attached { session: next } = reopened
+            .background_exchange(&BackgroundRequest::Attach { request: claim })
+            .await
+            .unwrap()
+        else {
+            panic!("reopened window must attach");
+        };
+        assert_eq!(next.core_pid, original.core_pid);
+        assert_eq!(next.cursor.session_id, original.cursor.session_id);
+        let status = background.status();
+        let old_exit = BackgroundRequest::Action {
+            credential: original.credential,
+            action: TrayAction {
+                window: status.window,
+                fence: status.fence,
+                request_id: RequestId(Uuid::new_v4()),
+                intent: HostIntent::Exit,
+            },
+        };
+        assert!(matches!(
+            first.background_exchange(&old_exit).await.unwrap(),
+            BackgroundReply::Error { error } if error.code == ErrorCode::PermissionDenied
+        ));
+    });
+    stream.write_all(b"still-running").unwrap();
+    let mut echo = [0; 13];
+    stream.read_exact(&mut echo).unwrap();
+    assert_eq!(&echo, b"still-running");
+}
+
+#[test]
+#[ignore = "requires the verified R1.2 Core sidecar"]
+fn real_core_stays_owned_by_the_composed_host() {
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let (probe_started, slow_probes) = mpsc::channel();
+    let (target, echo) = peer(probe_started);
+    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = reservation.local_addr().unwrap();
+    std::fs::write(home.path().join("profile.yaml"), format!(
+        "mixed-port: {}\nconnection-notes: true\ndelay-test-timeout: 5000\ndns: {{enable: false}}\n\
+         proxy-groups:\n- {{name: Exit, type: select, proxies: [DIRECT, REJECT]}}\n\
+         - {{name: Probe, type: url-test, url: 'http://{target}/generate_204', interval: 0, lazy: true, proxies: [DIRECT, REJECT]}}\n\
+         - {{name: Slow, type: url-test, url: 'http://{target}/slow', interval: 0, lazy: true, proxies: [DIRECT]}}\n\
+         rules: ['MATCH,Exit']\n", proxy.port(),
+    )).unwrap();
+    let service =
+        block_on(async { DesktopService::open(core, home.path().into(), false) }).unwrap();
+    let app = register_app_commands(mock_builder(), Arc::new(service.clone()))
+        .build(mock_context(noop_assets()))
+        .unwrap();
+    let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let (sender, events) = mpsc::channel();
+    window.listen_any(RUNTIME_EVENT, move |event| {
+        let event: AppEvent = serde_json::from_str(event.payload()).unwrap();
+        let _ = sender.send(event);
+    });
+    let handle = app.handle().clone();
+    let feed = service.events();
+    let publisher = spawn(async move { forward_runtime_events(&handle, feed).await.unwrap() });
+    let before = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    assert_eq!(before["state"]["config"]["primaryProfile"], "1");
+
+    let start = json!({"kind":"setConnection", "running":true});
+    drop(reservation);
+    let started = write(&window, 1, "runtime", start.clone()).unwrap();
+    assert_eq!(started["reply"]["receipt"]["disposition"], "applied");
+    assert_eq!(write(&window, 1, "runtime", start).unwrap(), started);
+    let running = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    assert_eq!(running["state"]["phase"]["kind"], "running");
+    assert_eq!(running["state"]["takeover"]["localListener"], "on");
+    assert_eq!(running["state"]["takeover"]["systemProxy"], "off");
+    verify_background_reattach(&service, proxy, target);
+
+    let groups = read(&window, "runtime", json!({"kind":"detail"})).unwrap();
+    let group = groups["detail"]["groups"][0]["group"].clone();
+    assert_eq!(group["name"], "Exit");
+    let select = |id, name| {
+        write(
+            &window,
+            id,
+            "runtime",
+            json!({"kind":"selectNode","node":{"group":group,"name":name}}),
+        )
+    };
+    assert_eq!(
+        select(2, "REJECT").unwrap()["reply"]["reply"]["node"]["name"],
+        "REJECT"
+    );
+    assert_eq!(
+        select(3, "DIRECT").unwrap()["reply"]["reply"]["node"]["name"],
+        "DIRECT"
+    );
+    let reply = write(
+        &window,
+        4,
+        "runtime",
+        json!({"kind":"testDelay",
+        "target":{"kind":"node","node":{"group":{"sourceId":"1","name":"Probe"},"name":"DIRECT"}}}),
+    )
+    .unwrap();
+    assert!(
+        reply["reply"]["reply"]["samples"][0]["delayMs"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let group_delay = write(
+        &window,
+        9,
+        "runtime",
+        json!({"kind":"testDelay",
+        "target":{"kind":"group","group":{"sourceId":"1","name":"Probe"}}}),
+    )
+    .unwrap();
+    assert_eq!(
+        group_delay["reply"]["reply"]["samples"][0]["node"]["name"],
+        "DIRECT"
+    );
+    let slow = json!({"kind":"testDelay", "target":{"kind":"node","node":{
+        "group":{"sourceId":"1","name":"Slow"}, "name":"DIRECT",
+    }}});
+    assert_eq!(
+        write(&window, 10, "runtime", slow.clone()).unwrap_err()["code"],
+        "network_unavailable"
+    );
+    slow_probes.recv_timeout(WAIT).unwrap();
+    let after_timeout = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    assert_eq!(after_timeout["state"]["phase"]["kind"], "running");
+    assert_eq!(
+        after_timeout["state"]["core"]["nodeCount"],
+        running["state"]["core"]["nodeCount"]
+    );
+
+    let mut first = tunnel(proxy, target);
+    let mut second = tunnel(proxy, target);
+    let initial = page(&window, Value::Null, 1).unwrap();
+    assert_eq!(initial["completeness"], "complete");
+    let row = &initial["rows"][0];
+    assert_eq!(row["destination"], target.to_string());
+    assert_eq!(row["uploaded"], "4");
+    assert_eq!(row["downloaded"], "4");
+    assert_eq!(row["active"], true);
+    let id = row["id"].clone();
+    let detail = read(&window, "records", json!({"kind":"detail","id":id})).unwrap();
+    assert_eq!(&detail["reply"]["row"], row);
+    assert_eq!(
+        write(&window, 5, "records", json!({"kind":"close","id":id})).unwrap()["reply"]["kind"],
+        "closed"
+    );
+    assert_eq!(
+        write(&window, 6, "records", json!({"kind":"close","id":id})).unwrap_err()["code"],
+        "validation_failed"
+    );
+    assert_eq!(
+        read(&window, "records", json!({"kind":"detail","id":id})).unwrap_err()["code"],
+        "validation_failed"
+    );
+    let continuation = page(&window, initial["cursor"].clone(), 1).unwrap();
+    assert_ne!(continuation["rows"][0]["id"], id);
+    assert_eq!(continuation["cursor"], Value::Null);
+    assert_eq!(
+        write(&window, 7, "records", json!({"kind":"closeAll"})).unwrap()["reply"]["kind"],
+        "closedAll"
+    );
+    for stream in [&mut first, &mut second] {
+        let mut byte = [0];
+        let error = stream.read_exact(&mut byte).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset
+        ));
+    }
+    assert_eq!(
+        write(&window, 8, "records", json!({"kind":"clearDns"})).unwrap()["reply"]["kind"],
+        "dnsCleared"
+    );
+
+    let mut cursor = before["cursor"]["sequence"].clone();
+    let end = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    while cursor != end["cursor"]["sequence"] {
+        let next = serde_json::to_value(events.recv_timeout(WAIT).unwrap()).unwrap();
+        assert_eq!(next["cursor"]["sessionId"], before["cursor"]["sessionId"]);
+        assert_eq!(next["previousSequence"], cursor);
+        cursor = next["cursor"]["sequence"].clone();
+    }
+    let probe_window = window.clone();
+    let pending_probe = std::thread::spawn(move || write(&probe_window, 11, "runtime", slow));
+    slow_probes.recv_timeout(WAIT).unwrap();
+    let stopped = write(
+        &window,
+        12,
+        "runtime",
+        json!({"kind":"setConnection","running":false}),
+    )
+    .unwrap();
+    assert_eq!(stopped["reply"]["receipt"]["disposition"], "applied");
+    assert_eq!(
+        pending_probe.join().unwrap().unwrap_err()["code"],
+        "stale_session"
+    );
+    block_on(service.shutdown()).unwrap();
+    assert_eq!(
+        page(&window, initial["cursor"].clone(), 1).unwrap_err()["code"],
+        "stale_session"
+    );
+    assert!(TcpStream::connect_timeout(&proxy, WAIT).is_err());
+    publisher.abort();
+    echo.abort();
+}

@@ -1,0 +1,4 @@
+# Synthetic profile 名 á 😀
+rules:
+  - DOMAIN,example.invalid,DIRECT
+  - DOMAIN-SUFFIX,example.invalid,REJECT

@@ -14,7 +14,7 @@ import 'package:path/path.dart';
 import '../helpers/backup_codec.dart';
 
 void main() {
-  useGoBackupCodec();
+  useRustBackupCodec();
 
   group('cloud application rules', () {
     const conflict = 'windows:PROCESS-NAME:shared.exe';

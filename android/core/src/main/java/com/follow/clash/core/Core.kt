@@ -44,7 +44,8 @@ object Core {
     private inline fun <T> dispatch(go: () -> T, rust: () -> T): T =
         if (engine == CoreEngine.GO) go() else rust()
 
-    fun backupCodec(request: ByteArray): ByteArray = Mobile.backupCodec(request)
+    fun backupCodec(request: ByteArray): ByteArray =
+        dispatch({ Mobile.backupCodec(request) }, { RustMobile.backupCodec(request) })
 
     fun forceGC() = dispatch(Mobile::forceGC, RustMobile::forceGC)
 

@@ -41,14 +41,29 @@ pub async fn run(engine: Arc<Engine>, arguments: &Value) -> Result<Value> {
 }
 
 pub async fn request(engine: Arc<Engine>, arguments: &Value) -> Result<Answer> {
-    request_using(engine, arguments, false).await
+    request_using(engine, arguments, false, None).await
 }
 
 pub async fn delay(engine: Arc<Engine>, arguments: &Value) -> Result<Value> {
-    Ok(request_using(engine, arguments, true).await?.value)
+    Ok(request_using(engine, arguments, true, None).await?.value)
 }
 
-async fn request_using(engine: Arc<Engine>, arguments: &Value, delay: bool) -> Result<Answer> {
+pub(crate) async fn member_delay(
+    engine: Arc<Engine>,
+    arguments: &Value,
+    member: Arc<dyn ProxyAdapter>,
+) -> Result<Value> {
+    Ok(request_using(engine, arguments, true, Some(member))
+        .await?
+        .value)
+}
+
+async fn request_using(
+    engine: Arc<Engine>,
+    arguments: &Value,
+    delay: bool,
+    member: Option<Arc<dyn ProxyAdapter>>,
+) -> Result<Answer> {
     static SLOTS: OnceLock<Semaphore> = OnceLock::new();
     static DELAYS: OnceLock<Semaphore> = OnceLock::new();
     let timeout = budget(arguments);
@@ -87,7 +102,9 @@ async fn request_using(engine: Arc<Engine>, arguments: &Value, delay: bool) -> R
                 ..Default::default()
             };
             metadata.dst_ip = host.parse().ok();
-            let (adapter, rule, payload) = if name.is_empty() {
+            let (adapter, rule, payload) = if let Some(member) = &member {
+                (Arc::clone(member), String::new(), String::new())
+            } else if name.is_empty() {
                 let target = engine
                     .state
                     .tunnel

@@ -9,7 +9,7 @@ export function useAppRead(
   client: AppClient,
   request: ReadRequest,
   scope: string | null,
-  { enabled, interval }: { enabled: boolean; interval?: number },
+  { enabled, interval, refresh }: { enabled: boolean; interval?: number; refresh?: number },
 ): Result {
   const [response, setResponse] = useState<{ scope: string; result: Result }>();
 
@@ -35,7 +35,7 @@ export function useAppRead(
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [client, request, scope, enabled, interval]);
+  }, [client, request, scope, enabled, interval, refresh]);
 
   if (scope === null) return { kind: 'idle' };
   if (response?.scope !== scope) return { kind: enabled ? 'loading' : 'idle' };

@@ -4,3 +4,26 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+[dependencies]
+rquickjs = { version = "=0.12.2", default-features = false, features = ["std"] }
+anyhow = "1"
+base64 = "0.23"
+flate2 = "1"
+flclash-contracts = { path = "../contracts" }
+meow-common.workspace = true
+percent-encoding = "2"
+hex = "0.4"
+rusqlite = { version = "0.40", features = ["bundled", "fallible_uint"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+tempfile = "3"
+url = "2"
+zeroize = "1"
+
+[target.'cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))'.dependencies]
+rquickjs = { version = "=0.12.2", default-features = false, features = ["bindgen"] }
+
+[dev-dependencies]
+serde-saphyr = "=2.0.0"

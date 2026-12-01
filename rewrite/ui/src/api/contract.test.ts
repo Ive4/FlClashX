@@ -178,6 +178,58 @@ test('subscribes before snapshot and repairs a dropped frame across a host resta
   assert.equal(snapshots, 2);
 });
 
+test('releases the runtime listener when the first snapshot is still outstanding', async () => {
+  const mock = new MockAppClient(noConfiguration);
+  const controller = new AbortController();
+  const snapshotStarted = Promise.withResolvers<void>();
+  const snapshotReply = Promise.withResolvers<AppSnapshot>();
+  let unlistens = 0;
+  const received: AppSnapshot[] = [];
+  const client: AppClient = {
+    read: mock.read.bind(mock),
+    write: mock.write.bind(mock),
+    subscribe: async (listener) => {
+      const stop = await mock.subscribe(listener);
+      return () => { unlistens++; stop(); };
+    },
+    snapshot: () => {
+      snapshotStarted.resolve();
+      return snapshotReply.promise;
+    },
+  };
+  const follow = followRuntime(client, (snapshot) => received.push(snapshot), (error) => { throw error; }, controller.signal);
+  await snapshotStarted.promise;
+  controller.abort();
+  const immediateUnlistens = unlistens;
+  snapshotReply.resolve(noConfiguration);
+  (await follow)();
+
+  assert.equal(immediateUnlistens, 1);
+  assert.equal(unlistens, 1);
+  assert.deepEqual(received, []);
+});
+
+test('releases a listener that is registered after the runtime view has closed', async () => {
+  const controller = new AbortController();
+  const mock = new MockAppClient(noConfiguration);
+  const subscribed = Promise.withResolvers<() => void>();
+  let snapshotReads = 0;
+  let unlistens = 0;
+  const client: AppClient = {
+    read: mock.read.bind(mock),
+    write: mock.write.bind(mock),
+    subscribe: () => subscribed.promise,
+    snapshot: async () => { snapshotReads++; return noConfiguration; },
+  };
+  const follow = followRuntime(client, () => {}, (error) => { throw error; }, controller.signal);
+  controller.abort();
+  subscribed.resolve(() => { unlistens++; });
+  (await follow)();
+
+  assert.equal(unlistens, 1);
+  assert.equal(snapshotReads, 0);
+});
+
 test('confirms a newly observed session against the host snapshot', async () => {
   const mock = new MockAppClient(noConfiguration);
   const observed = Promise.withResolvers<AppSnapshot>();

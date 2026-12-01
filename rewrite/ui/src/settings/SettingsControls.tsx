@@ -1,0 +1,203 @@
+import { memo, useId, useRef, useState } from 'react';
+
+import { newRequestId, type AppClient } from '../api/bridge';
+import type {
+  ApplyReceipt, AppSnapshot, Mode, ReadRequest, SessionId, SettingsAction, SettingsPatch,
+} from '../api/generated';
+import { Button } from '../components/ui/button';
+import { IosGroupTile } from '../components/ui/ios-grouped';
+import { IosSheet } from '../components/ui/ios-sheet';
+import { Switch } from '../components/ui/switch';
+import { takeoverStatusLabels } from '../home/connection-state';
+import { errorMessage } from '../shell/errors';
+import { useAppRead } from '../shell/use-app-read';
+
+const settingsRequest = { kind: 'settings', query: { kind: 'get' } } satisfies ReadRequest;
+const modes: readonly { value: Mode; label: string }[] = [
+  { value: 'rule', label: '规则' },
+  { value: 'global', label: '全局' },
+  { value: 'direct', label: '直连' },
+];
+
+export const ModeTile = memo(function ModeTile({
+  client, mode, enabled,
+}: { client: AppClient; mode: Mode; enabled: boolean }) {
+  const labelId = useId();
+  const [pending, setPending] = useState(false);
+  const inFlight = useRef(false);
+  const [error, setError] = useState<string>();
+
+  async function change(value: Mode) {
+    if (!enabled || inFlight.current || mode === value) return;
+    inFlight.current = true;
+    setPending(true);
+    setError(undefined);
+    try {
+      await client.write({ requestId: newRequestId(), action: { kind: 'runtime', action: { kind: 'setMode', mode: value } } });
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      inFlight.current = false;
+      setPending(false);
+    }
+  }
+
+  return (
+    <IosGroupTile
+      className="flex-wrap"
+      label={<span id={labelId}>出站模式</span>}
+      detail={error && <span role="alert" className="text-error">{error}</span>}
+      trailing={(
+        <div className="ios-segments ml-auto" role="group" aria-labelledby={labelId} aria-busy={pending}>
+          {modes.map(({ value, label }) => (
+            <Button
+              key={value}
+              variant="plain"
+              className="ios-segment"
+              aria-pressed={mode === value}
+              disabled={!enabled || pending}
+              onClick={() => void change(value)}
+            >{label}</Button>
+          ))}
+        </div>
+      )}
+    />
+  );
+});
+
+export function useSettingsView(client: AppClient, session: SessionId | null, enabled: boolean, externalRefresh = 0) {
+  const [reloadIndex, setReloadIndex] = useState(0);
+  const [pending, setPending] = useState(false);
+  const inFlight = useRef(false);
+  const [error, setError] = useState<string>();
+  const read = useAppRead(client, settingsRequest, session, { enabled, refresh: reloadIndex + externalRefresh });
+  const settings = read.kind === 'success' && read.reply.kind === 'settings' ? read.reply.settings : null;
+
+  function reload() {
+    setReloadIndex((value) => value + 1);
+  }
+
+  async function submit(action: SettingsAction): Promise<ApplyReceipt | null> {
+    if (!enabled || inFlight.current) return null;
+    inFlight.current = true;
+    setPending(true);
+    setError(undefined);
+    try {
+      const answer = await client.write({ requestId: newRequestId(), action: { kind: 'settings', action } });
+      if (answer.kind !== 'settings') return null;
+      if (answer.reply.receipt.issues.length) {
+        setError(errorMessage(answer.reply.receipt.issues[0]));
+        return null;
+      }
+      return answer.reply.receipt;
+    } catch (reason) {
+      setError(errorMessage(reason));
+      return null;
+    } finally {
+      reload();
+      inFlight.current = false;
+      setPending(false);
+    }
+  }
+
+  return {
+    settings, read, reload, pending, error,
+    save: (patch: SettingsPatch) => settings
+      ? submit({ kind: 'save', expected: settings.revision, patch })
+      : Promise.resolve(null),
+    confirmReconnect: (receipt: ApplyReceipt) => submit({
+      kind: 'confirmReconnect', revision: receipt.savedRevision,
+    }),
+  };
+}
+
+export function ReconnectSheet({
+  settings, receipt, onClose, onConfirmed,
+}: {
+  settings: ReturnType<typeof useSettingsView>;
+  receipt: ApplyReceipt;
+  onClose: () => void;
+  onConfirmed: () => void;
+}) {
+  return (
+    <IosSheet title="重新连接" onClose={onClose}>
+      <p className="mb-3 text-muted">设置已保存。重新连接会短暂中断现有连接。</p>
+      {settings.error && <p role="alert" className="mb-2 text-error">{settings.error}</p>}
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="plain" onClick={onClose}>稍后</Button>
+        <Button disabled={settings.pending} onClick={async () => {
+          const confirmed = await settings.confirmReconnect(receipt);
+          if (confirmed && confirmed.effect !== 'reconnectRequired') onConfirmed();
+        }}>重新连接</Button>
+      </div>
+    </IosSheet>
+  );
+}
+
+export const TunTile = memo(function TunTile({
+  client, session, enabled, supported, status, reconnect, onReconnect,
+}: {
+  client: AppClient;
+  session: SessionId;
+  enabled: boolean;
+  supported: boolean;
+  status: AppSnapshot['state']['takeover']['tun'];
+  reconnect: ApplyReceipt | undefined;
+  onReconnect: (receipt: ApplyReceipt | undefined) => void;
+}) {
+  const labelId = useId();
+  const view = useSettingsView(client, session, enabled && supported);
+  const observedOn = status === 'on';
+  const configuredOn = view.settings?.network.tun ?? observedOn;
+  const [showReconnect, setShowReconnect] = useState(false);
+  const detail = !supported ? '此设备不支持 TUN' : reconnect ? '待重新连接'
+    : view.read.kind === 'error' ? '暂无法读取 TUN 设置'
+      : configuredOn && status === 'off' ? '下次连接时接管系统流量'
+        : `接管系统流量 · ${takeoverStatusLabels[status]}`;
+
+  async function change(tun: boolean) {
+    if (!view.settings) return;
+    const saved = await view.save({ network: { ...view.settings.network, tun } });
+    if (saved?.effect === 'reconnectRequired') {
+      onReconnect(saved);
+      setShowReconnect(true);
+    }
+  }
+
+  return (
+    <>
+      <IosGroupTile
+        label={<span id={labelId}>TUN 模式</span>}
+        detail={<>
+          {detail}
+          {view.error && <span className="block text-error" role="alert">{view.error}</span>}
+          {supported && view.read.kind === 'error' && (
+            <Button variant="plain" className="-ml-2" disabled={!enabled} onClick={view.reload}>重新读取</Button>
+          )}
+          {reconnect && !showReconnect && (
+            <Button variant="plain" className="-ml-2" onClick={() => setShowReconnect(true)}>重新连接</Button>
+          )}
+        </>}
+        trailing={(
+          <Switch
+            aria-labelledby={labelId}
+            checked={reconnect ? observedOn : configuredOn}
+            disabled={!enabled || !supported || !view.settings || view.pending || !!reconnect || status === 'applying'}
+            onCheckedChange={(value) => void change(value)}
+          />
+        )}
+      />
+      {reconnect && showReconnect && (
+        <ReconnectSheet
+          settings={view}
+          receipt={reconnect}
+          onClose={() => setShowReconnect(false)}
+          onConfirmed={() => {
+            onReconnect(undefined);
+            setShowReconnect(false);
+          }}
+        />
+      )}
+    </>
+  );
+});

@@ -21,7 +21,7 @@ import '../helpers/backup_codec.dart';
 /// functions the isolate calls. Those take every path as an argument, so each
 /// test runs against its own temporary tree.
 void main() {
-  useGoBackupCodec();
+  useRustBackupCodec();
   late Directory root;
 
   setUpAll(() async {

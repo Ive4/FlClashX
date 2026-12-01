@@ -53,29 +53,33 @@ export async function followRuntime(
   client: AppClient,
   onSnapshot: (snapshot: AppSnapshot) => void,
   onError: (error: unknown) => void,
+  signal?: AbortSignal,
 ): Promise<() => void> {
   const pending: AppEvent[] = [];
   const retiredSessions = new Set<SessionId>();
   let current: AppSnapshot | undefined;
   let draining = true;
   let closed = false;
+  let unlisten: (() => void) | undefined;
 
-  const unlisten = await client.subscribe((event) => {
+  function enqueue(event: AppEvent) {
     if (closed) return;
     pending.push(event);
     if (current && !draining) {
       void drain().catch((error: unknown) => {
+        if (closed) return;
         close();
         onError(error);
       });
     }
-  });
+  }
 
   function close() {
     if (closed) return;
     closed = true;
     pending.length = 0;
-    unlisten();
+    signal?.removeEventListener('abort', close);
+    unlisten?.();
   }
 
   function publish(snapshot: AppSnapshot) {
@@ -127,11 +131,23 @@ export async function followRuntime(
     }
   }
 
+  if (signal?.aborted) {
+    close();
+    return close;
+  }
+  signal?.addEventListener('abort', close, { once: true });
   try {
+    const stop = await client.subscribe(enqueue);
+    if (closed) {
+      stop();
+      return close;
+    }
+    unlisten = stop;
     await resnapshot();
     await drain();
     return close;
   } catch (error) {
+    if (closed) return close;
     close();
     throw error;
   }

@@ -1,0 +1,87 @@
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use flclash_contracts::{
+    model::{AppError, ErrorCode},
+    runtime::AppSnapshot,
+    wire::{
+        NativeAction, NativeReply, ReadReply, ReadRequest, WriteAction, WriteReply, WriteRequest,
+    },
+};
+use serde::Deserialize;
+use tauri::{
+    AppHandle, Builder, Runtime, State,
+    ipc::{CommandArg, CommandItem, InvokeError},
+};
+
+/// The composed host owns write idempotency for repeated request IDs.
+#[async_trait]
+pub trait AppCommandService: Send + Sync + 'static {
+    async fn snapshot(&self) -> Result<AppSnapshot, AppError>;
+    async fn read(&self, request: ReadRequest) -> Result<ReadReply, AppError>;
+    async fn write(&self, request: WriteRequest) -> Result<WriteReply, AppError>;
+}
+
+/// Wire the host's ordered `AppEvent`s to `main` in `Builder::setup` using
+/// [`RUNTIME_EVENT`](flclash_contracts::runtime::RUNTIME_EVENT).
+pub fn register_app_commands<R: Runtime>(
+    builder: Builder<R>,
+    service: Arc<dyn AppCommandService>,
+) -> Builder<R> {
+    app_command_handlers(builder.manage(service))
+}
+
+pub fn app_command_handlers<R: Runtime>(builder: Builder<R>) -> Builder<R> {
+    builder.invoke_handler(tauri::generate_handler![app_snapshot, app_read, app_write])
+}
+
+struct RequestArg<T>(T);
+
+impl<'de, R: Runtime, T: Deserialize<'de>> CommandArg<'de, R> for RequestArg<T> {
+    fn from_command(command: CommandItem<'de, R>) -> Result<Self, InvokeError> {
+        T::deserialize(command)
+            .map(Self)
+            .map_err(|_| AppError::new(ErrorCode::ValidationFailed).into())
+    }
+}
+
+#[tauri::command]
+async fn app_snapshot(
+    service: State<'_, Arc<dyn AppCommandService>>,
+) -> Result<AppSnapshot, AppError> {
+    service.snapshot().await
+}
+
+#[tauri::command]
+async fn app_read(
+    service: State<'_, Arc<dyn AppCommandService>>,
+    request: RequestArg<ReadRequest>,
+) -> Result<ReadReply, AppError> {
+    service.read(request.0).await
+}
+
+#[tauri::command]
+async fn app_write<R: Runtime>(
+    app: AppHandle<R>,
+    service: State<'_, Arc<dyn AppCommandService>>,
+    request: RequestArg<WriteRequest>,
+) -> Result<WriteReply, AppError> {
+    let exit = matches!(
+        request.0.action,
+        WriteAction::Native {
+            action: NativeAction::Exit {}
+        }
+    );
+    let reply = service.write(request.0).await?;
+    if exit
+        && matches!(
+            reply,
+            WriteReply::Native {
+                reply: NativeReply::Ack { .. }
+            }
+        )
+    {
+        app.exit(0);
+    }
+    Ok(reply)
+}

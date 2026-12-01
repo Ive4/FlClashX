@@ -85,9 +85,8 @@ impl Engine {
         let socket_policy = crate::socket_policy::install(document)?;
         let dns_http3 = crate::dns_http3::install(document)?;
         let interface_binding = outbound_binding(document)?;
-        let mut document = document.clone();
-        crate::profile::normalize_geodata_paths(&mut document, home);
-        let raw = meow_config::parse_raw_yaml(&serde_saphyr::to_string(&document)?)?;
+        let raw = meow_config::parse_raw_yaml(&engine_yaml(document.clone(), home)?)?;
+        let managed_providers = raw.flclash_require_provider_payloads == Some(true);
         let config = meow_config::build_config(raw, Some(home)).await?;
         let tunnel = Tunnel::new_with_slot(Arc::clone(&config.dns.resolver_slot));
         tunnel.set_dialer_registry(config.provider_dialer_registry.clone());
@@ -110,15 +109,17 @@ impl Engine {
                 .into_iter()
                 .collect::<DashMap<_, _>>(),
         );
-        meow_config::proxy_provider::spawn_deferred_initial_fetches(&proxy_providers);
         let rule_providers = Arc::new(RwLock::new(config.rule_providers));
         let rule_refresh =
             Arc::new(meow_config::rule_provider_refresh::RefreshSupervisor::default());
         let proxy_refresh = Arc::new(
             meow_config::proxy_provider_refresh::ProxyProviderRefreshSupervisor::default(),
         );
-        rule_refresh.reconcile(&rule_providers);
-        proxy_refresh.reconcile(&proxy_providers, config.raw.proxy_providers.as_ref());
+        if !managed_providers {
+            meow_config::proxy_provider::spawn_deferred_initial_fetches(&proxy_providers);
+            rule_refresh.reconcile(&rule_providers);
+            proxy_refresh.reconcile(&proxy_providers, config.raw.proxy_providers.as_ref());
+        }
         tunnel.reconcile_health_checks(&meow_config::extract_health_check_specs(
             config.raw.proxy_groups.as_deref().unwrap_or(&[]),
             config.raw.default_delay_timeout(),
@@ -185,28 +186,33 @@ impl Engine {
     }
 
     pub async fn reload(&self, document: &Value) -> Result<()> {
-        use base64::Engine as _;
+        self.reload_candidate(document).await?;
+        if document[crate::extras::REQUIRE_PROVIDER_PAYLOADS] == true {
+            self.resume_provider_refresh();
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn reload_candidate(&self, document: &Value) -> Result<()> {
         let process_lookup = process_lookup_mode(document)?;
         crate::direct_dns::validate(document)?;
         let socket_policy = crate::socket_policy::install(document)?;
         let dns_http3 = crate::dns_http3::install(document)?;
         let interface_binding = outbound_binding(document)?;
+        let home = self
+            .state
+            .config_path
+            .as_deref()
+            .and_then(|path| Path::new(path).parent())
+            .context("Core home is unavailable")?;
         let mut routing = document.clone();
-        if let Some(home) = meow_common::meow_home_dir() {
-            crate::profile::normalize_geodata_paths(&mut routing, &home);
-        }
         routing["tun"] = json!({"enable": false});
-        let yaml = serde_saphyr::to_string(&routing)?;
-        self.api(
-            "PUT",
-            "/configs",
-            json!({"payload": base64::engine::general_purpose::STANDARD.encode(yaml)}),
-        )
-        .await?;
+        let yaml = engine_yaml(routing, home)?;
+        let staged = crate::profile::StagedFile::bytes(&home.join("reload.yaml"), yaml.as_bytes())?;
+        self.api("PUT", "/configs", json!({"path":staged.temporary_path()}))
+            .await?;
         self.state.tunnel.set_process_lookup_mode(process_lookup);
-        if let Some(home) = meow_common::meow_home_dir() {
-            crate::ownership::schedule(&home);
-        }
+        crate::ownership::schedule(home);
         if let Some(binding) = &interface_binding {
             binding.commit();
         }
@@ -214,6 +220,16 @@ impl Engine {
         *self.socket_policy.write() = Some(socket_policy);
         *self.dns_http3.write() = Some(dns_http3);
         Ok(())
+    }
+
+    pub(crate) fn resume_provider_refresh(&self) {
+        let state = &self.state;
+        meow_config::proxy_provider::spawn_deferred_initial_fetches(&state.proxy_providers);
+        state.rule_provider_refresh.reconcile(&state.rule_providers);
+        state.proxy_provider_refresh.reconcile(
+            &state.proxy_providers,
+            state.raw_config.read().proxy_providers.as_ref(),
+        );
     }
 
     pub async fn start_listeners(&self, document: &Value) -> Result<()> {
@@ -272,12 +288,21 @@ impl Engine {
                     raw.secret.as_ref().is_some_and(|secret| !secret.is_empty()),
                     "External controller requires a secret"
                 );
-                let socket = TcpListener::bind(address).await?;
+                let managed = document.get(crate::core::REWRITE_REVISION).is_some();
+                let socket = if managed {
+                    TcpListener::bind(controller_loopback(address)?).await?
+                } else {
+                    TcpListener::bind(address).await?
+                };
                 let state = &self.state;
                 let external = Arc::new(AppState {
                     tunnel: state.tunnel.clone(),
                     secret: raw.secret.clone(),
-                    config_path: state.config_path.clone(),
+                    config_path: if managed {
+                        None
+                    } else {
+                        state.config_path.clone()
+                    },
                     raw_config: Arc::clone(&state.raw_config),
                     log_tx: state.log_tx.clone(),
                     proxy_providers: Arc::clone(&state.proxy_providers),
@@ -292,7 +317,10 @@ impl Engine {
                 });
                 let secret = external.secret.clone().unwrap_or_default();
                 let router = meow_api::routes::create_router(external).layer(
-                    middleware::from_fn_with_state(secret, reject_controller_config_mutation),
+                    middleware::from_fn_with_state(
+                        (secret, managed),
+                        reject_controller_config_mutation,
+                    ),
                 );
                 staged.0.push(tokio::spawn(async move {
                     if let Err(error) = axum::serve(socket, router).await {
@@ -554,6 +582,22 @@ impl Engine {
     }
 
     pub fn configured_delay_timeout(&self, name: &str, url: &str) -> Option<u64> {
+        self.matching_delay_timeout(url, |proxy| proxy.name() == name)
+    }
+
+    pub(crate) fn configured_member_delay_timeout(
+        &self,
+        member: &Arc<dyn Proxy>,
+        url: &str,
+    ) -> Option<u64> {
+        self.matching_delay_timeout(url, |proxy| Arc::ptr_eq(proxy, member))
+    }
+
+    fn matching_delay_timeout(
+        &self,
+        url: &str,
+        matches_member: impl Fn(&Arc<dyn Proxy>) -> bool,
+    ) -> Option<u64> {
         let url = url.trim();
         let provider_timeout = self
             .state
@@ -562,9 +606,8 @@ impl Engine {
             .filter_map(|provider| {
                 let health = provider.health_check.as_ref()?;
                 let timeout = health.timeout.filter(|timeout| *timeout > 0)?;
-                (health.url.trim() == url
-                    && provider.proxies().iter().any(|proxy| proxy.name() == name))
-                .then_some(timeout)
+                (health.url.trim() == url && provider.proxies().iter().any(&matches_member))
+                    .then_some(timeout)
             })
             .max();
         let raw = self.state.raw_config.read();
@@ -579,10 +622,7 @@ impl Engine {
                 }
                 let proxy = self.state.tunnel.proxy(&group.name)?;
                 (proxy.test_url().map(str::trim) == Some(url)
-                    && proxy
-                        .member_proxies()?
-                        .iter()
-                        .any(|member| member.name() == name))
+                    && proxy.member_proxies()?.iter().any(&matches_member))
                 .then_some(timeout)
             })
             .max();
@@ -620,13 +660,29 @@ impl Engine {
 }
 
 async fn reject_controller_config_mutation(
-    State(secret): State<String>,
+    State((secret, managed)): State<(String, bool)>,
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    if request.uri().path() != "/configs"
-        || !matches!(*request.method(), Method::PUT | Method::PATCH)
-    {
+    let path = request.uri().path();
+    let method = request.method();
+    let configuration_write = match path {
+        "/configs" => matches!(*method, Method::PUT | Method::PATCH),
+        "/rules" | "/api/config/save" | "/api/subscriptions" | "/api/proxy-groups" if managed => {
+            !matches!(*method, Method::GET | Method::HEAD)
+        }
+        _ if managed
+            && (path.starts_with("/rules/") || path.starts_with("/api/subscriptions/")) =>
+        {
+            !matches!(*method, Method::GET | Method::HEAD)
+        }
+        _ if managed && path.starts_with("/api/proxy-groups/") => {
+            let group_route = path.trim_start_matches("/api/proxy-groups/");
+            matches!(*method, Method::PUT | Method::DELETE) && !group_route.contains('/')
+        }
+        _ => false,
+    };
+    if !configuration_write {
         return next.run(request).await;
     }
     let token = request
@@ -652,6 +708,29 @@ async fn reject_controller_config_mutation(
         })),
     )
         .into_response()
+}
+
+fn engine_yaml(mut document: Value, home: &Path) -> Result<String> {
+    crate::profile::normalize_geodata_paths(&mut document, home);
+    let yaml = serde_saphyr::to_string(&document)?;
+    anyhow::ensure!(
+        yaml.len() as u64 <= crate::profile::MAX_PROFILE_BYTES,
+        "Runtime config exceeds 128 MiB"
+    );
+    Ok(yaml)
+}
+
+pub(crate) fn controller_loopback(address: &str) -> Result<std::net::SocketAddr> {
+    let address = address
+        .strip_prefix("localhost:")
+        .map(|port| format!("127.0.0.1:{port}"))
+        .unwrap_or_else(|| address.to_owned());
+    let address: std::net::SocketAddr = address.parse().context("Invalid controller address")?;
+    anyhow::ensure!(
+        address.ip().is_loopback(),
+        "External controller must listen on loopback"
+    );
+    Ok(address)
 }
 
 fn outbound_binding(document: &Value) -> Result<Option<meow_common::OutboundIfaceGuard>> {

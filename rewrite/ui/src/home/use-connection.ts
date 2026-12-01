@@ -11,43 +11,47 @@ type Operation = {
   phase: RuntimePhase['kind'];
 };
 type Submission =
-  | { kind: 'pending' | 'accepted'; operation: Operation }
+  | { kind: 'pending'; operation: Operation }
+  | { kind: 'accepted'; operation: Operation; stopRead: number | null }
   | { kind: 'error'; operation: Operation; message: string };
 
 const failedAction = { start: '连接请求失败', stop: '停止请求失败', permission: '授权请求失败' };
 
-function hasTransition(operation: Operation, snapshot: AppSnapshot) {
-  if (operation.kind === 'permission'
-    || BigInt(snapshot.cursor.sequence) <= BigInt(operation.before.sequence)) return false;
+function hasTransition(submission: Submission, snapshot: AppSnapshot, readGeneration: number) {
+  if (submission.kind === 'error') return false;
+  const { operation } = submission;
   const phase = snapshot.state.phase.kind;
-  if (phase === operation.phase) return false;
-  return operation.kind === 'start'
-    ? phase === 'starting' || phase === 'awaitingPermission' || phase === 'running' || phase === 'failed'
-    : (phase === 'stopped' || phase === 'suspended') && !connectionState(snapshot).active;
+  const sequence = BigInt(snapshot.cursor.sequence);
+  const before = BigInt(operation.before.sequence);
+  if (operation.kind === 'stop') {
+    return submission.kind === 'accepted' && submission.stopRead !== null
+      && readGeneration >= submission.stopRead && sequence >= before
+      && (phase === 'stopped' || phase === 'suspended') && !connectionState(snapshot).active;
+  }
+  return operation.kind === 'start' && sequence > before && phase !== operation.phase
+    && (phase === 'starting' || phase === 'awaitingPermission' || phase === 'running' || phase === 'failed');
 }
 
 export function useConnection(client: AppClient, {
-  snapshot, getLiveSnapshot, refresh,
+  snapshot, readGeneration, getLiveSnapshot, refresh,
 }: {
   snapshot: AppSnapshot | null;
+  readGeneration: number;
   getLiveSnapshot: () => AppSnapshot | null;
-  refresh: () => void;
+  refresh: () => number;
 }) {
   const [submission, setSubmission] = useState<Submission | null>(null);
   const latest = useRef<Operation | null>(null);
   const current = submission && snapshot?.cursor.sessionId === submission.operation.before.sessionId
     ? submission
     : null;
-  const transitioned = !!snapshot && !!current && current.kind !== 'error' && hasTransition(current.operation, snapshot);
+  const transitioned = !!snapshot && !!current && hasTransition(current, snapshot, readGeneration);
 
   useEffect(() => {
-    const alreadyStopped = current?.kind === 'accepted' && current.operation.kind === 'stop'
-      && snapshot?.state.phase.kind === 'stopped' && !connectionState(snapshot).active
-      && getLiveSnapshot() === snapshot;
-    if (transitioned || alreadyStopped) {
+    if (transitioned) {
       setSubmission((stored) => stored === current ? null : stored);
     }
-  }, [current, getLiveSnapshot, snapshot, transitioned]);
+  }, [current, transitioned]);
 
   useEffect(() => {
     if (current?.kind !== 'accepted' || transitioned) return;
@@ -71,7 +75,8 @@ export function useConnection(client: AppClient, {
       if (reply.kind === 'runtime' && reply.reply.kind === 'host') {
         const { disposition } = reply.reply.receipt;
         if (disposition !== 'superseded') {
-          setSubmission((stored) => stored?.operation === operation ? { kind: 'accepted', operation } : stored);
+          const stopRead = kind === 'stop' ? refresh() : null;
+          setSubmission((stored) => stored?.operation === operation ? { kind: 'accepted', operation, stopRead } : stored);
           return;
         }
       }

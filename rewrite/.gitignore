@@ -4,3 +4,4 @@
 /ui/playwright-report/
 /ui/test-results/
 /src-tauri/gen/schemas/
+/src-tauri/binaries/

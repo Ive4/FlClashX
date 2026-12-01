@@ -219,19 +219,16 @@ async fn fused_setup_applies_valid_sources_and_preserves_config_on_rejection() {
     assert!(core.active().unwrap().proxy("flclash-8-exit").is_ok());
     assert!(core.active().unwrap().proxy("flclash-7-broken").is_err());
 
-    base["application-routes"] = json!([{
-        "name":"app-route", "rule":"PROCESS-NAME,chat,app-route",
-        "sources":[{"id":8,"group":"exit","keyword":"node"}],
+    base["sources"] = json!([{
+        "id":8,
+        "yaml":"unsupported-feature: true\nrules: ['MATCH,REJECT']",
     }]);
     let rejected = invoke(&core, "setupConfig", json!({"base":base}), 3).await;
     assert_eq!(
         rejected["error"]["code"], "unsupported_config",
         "{rejected}"
     );
-    assert_eq!(
-        rejected["error"]["details"]["path"],
-        "proxy-groups.app-route"
-    );
+    assert_eq!(rejected["error"]["details"]["path"], "unsupported-feature");
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert!(core.active().unwrap().proxy("flclash-8-exit").is_ok());
     core.shutdown().await;
@@ -311,6 +308,348 @@ fn staged_file_drop_leaves_the_last_good_config_intact() {
         .commit()
         .unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"new");
+}
+
+const REWRITE_SOURCE: &str = r#"
+proxies:
+  - {name: first, type: socks5, server: 127.0.0.1, port: 1080}
+  - {name: second, type: socks5, server: 127.0.0.1, port: 1081}
+proxy-groups:
+  - {name: exit, type: select, proxies: [first, second]}
+rules: ['DOMAIN,a.example,exit', 'MATCH,exit']
+"#;
+
+async fn rewrite_request(core: &Core, method: &str, arguments: Value) -> Value {
+    Box::pin(invoke(core, method, arguments, core.next_sequence())).await
+}
+
+async fn initialize_rewrite(core: &Core, home: &std::path::Path) {
+    let response = rewrite_request(core, "initClash", json!({"home-dir":home})).await;
+    assert_eq!(response["result"], true, "{response}");
+}
+
+async fn compile_rewrite(core: &Core, sources: Value, overrides: Value) -> Value {
+    rewrite_request(
+        core,
+        "buildProfile",
+        json!({"rewrite":{"sources":sources,"overrides":overrides}}),
+    )
+    .await
+}
+
+async fn activate_rewrite(core: &Core, expected: Value, revision: &str, compiled: &Value) -> Value {
+    assert!(compiled.get("error").is_none(), "{compiled}");
+    rewrite_request(
+        core,
+        "setupConfig",
+        json!({"rewrite":{
+            "expected":expected,"revision":revision,"document":compiled["result"]["document"]
+        }}),
+    )
+    .await
+}
+
+async fn config_snapshot(core: &Core) -> Value {
+    let response = rewrite_request(core, "getConfigSnapshot", Value::Null).await;
+    assert!(response.get("error").is_none(), "{response}");
+    response["result"].clone()
+}
+
+#[tokio::test]
+async fn rewrite_fusion_preserves_source_order_and_reports_bad_sources() {
+    let core = Core::new();
+    let b = "proxy-groups: [{name: exit, type: select, proxies: [DIRECT]}]\nrules: ['DOMAIN,b.example,exit','MATCH,DIRECT']";
+    let result = compile_rewrite(
+        &core,
+        json!([
+            {"id":"9007199254740993","yaml":REWRITE_SOURCE},
+            {"id":"4","yaml":"broken: ["},
+            {"id":"18446744073709551616","yaml":b}
+        ]),
+        json!({"mode":"global"}),
+    )
+    .await;
+    assert_eq!(
+        result["result"]["activeSourceIds"],
+        json!(["9007199254740993", "18446744073709551616"])
+    );
+    assert_eq!(result["result"]["matchFallbackSource"], "9007199254740993");
+    assert_eq!(result["result"]["issues"][0]["profile_id"], "4");
+    let document = &result["result"]["document"];
+    assert_eq!(document["mode"], "global");
+    assert_eq!(
+        document["rules"],
+        json!([
+            "DOMAIN,a.example,flclash-9007199254740993-exit",
+            "DOMAIN,b.example,flclash-18446744073709551616-exit",
+            "MATCH,flclash-9007199254740993-exit",
+        ])
+    );
+    let result = compile_rewrite(
+        &core,
+        json!([
+            {"id":"4","yaml":"broken: ["},
+            {"id":"5","yaml":"proxy-groups: no"}
+        ]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(result["error"]["code"], "core_error", "{result}");
+
+    let result = compile_rewrite(
+        &core,
+        json!([
+            {"id":"4","yaml":"rules: ['MATCH,unknown']"},
+            {"id":"5","yaml":b},
+            {"id":"6","format":"proxyList","yaml":"socks5://127.0.0.1:1083#local"}
+        ]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(result["result"]["matchFallbackSource"], "5", "{result}");
+    assert_eq!(result["result"]["issues"][0]["field"], "rules");
+    assert_eq!(
+        result["result"]["document"]["proxies"][0]["name"],
+        "flclash-6-local"
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn rewrite_provider_rejection_preserves_revision_selection_and_runtime_file() {
+    let home = tempfile::tempdir().unwrap();
+    let runtime_path = home.path().join("config.yaml");
+    let provider_path = home.path().join("provider.yaml");
+    let provider = b"proxies: [{name: remote, type: socks5, server: 127.0.0.1, port: 1082}]\n";
+    std::fs::write(&provider_path, provider).unwrap();
+    let core = Core::new();
+    initialize_rewrite(&core, home.path()).await;
+
+    let source = format!(
+        "{REWRITE_SOURCE}\nproxy-providers:\n  feed: {{type: file, path: provider.yaml}}\n"
+    );
+    let base = json!([{"id":"7","yaml":source}]);
+    let first = compile_rewrite(&core, base.clone(), Value::Null).await;
+    let applied = activate_rewrite(&core, Value::Null, "1", &first).await;
+    assert_eq!(applied["result"]["runningRevision"], "1", "{applied}");
+    let selection = rewrite_request(
+        &core,
+        "changeProxy",
+        json!({"group-name":"flclash-7-exit","proxy-name":"flclash-7-second"}),
+    )
+    .await;
+    assert_eq!(selection["result"]["changed"], true, "{selection}");
+    assert!(core.active().unwrap().proxy("flclash-7-remote").is_ok());
+
+    let mut draft = base;
+    draft.as_array_mut().unwrap().push(json!({
+        "id":"8","yaml":"proxy-providers: {broken: {type: file, path: missing.yaml}}"
+    }));
+    let second = compile_rewrite(&core, draft, Value::Null).await;
+    let bytes = std::fs::read(&runtime_path).unwrap();
+    let before = config_snapshot(&core).await;
+    let rejected = activate_rewrite(&core, json!("1"), "2", &second).await;
+    assert_eq!(
+        rejected["error"]["code"], "provider_update_error",
+        "{rejected}"
+    );
+    assert_eq!(rejected["error"]["details"]["profileId"], "8");
+    assert_eq!(config_snapshot(&core).await, before);
+    assert_eq!(std::fs::read(&runtime_path).unwrap(), bytes);
+    assert_eq!(std::fs::read(&provider_path).unwrap(), provider);
+    assert!(!home.path().join("missing.yaml").exists());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn rewrite_recovers_the_durable_revision_and_rejects_stale_activations() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    let sources = json!([{"id":"7","yaml":REWRITE_SOURCE}]);
+    let core = Core::new();
+    initialize_rewrite(&core, home.path()).await;
+    let first = compile_rewrite(&core, sources.clone(), json!({"mode":"rule"})).await;
+    let applied = activate_rewrite(&core, Value::Null, "9", &first).await;
+    assert_eq!(applied["result"]["effect"], "reload", "{applied}");
+    let selection = rewrite_request(
+        &core,
+        "changeProxy",
+        json!({"group-name":"flclash-7-exit","proxy-name":"flclash-7-second"}),
+    )
+    .await;
+    assert_eq!(selection["result"]["changed"], true, "{selection}");
+
+    let second = compile_rewrite(&core, sources.clone(), json!({"mode":"direct"})).await;
+    let third = compile_rewrite(&core, sources, json!({"mode":"global"})).await;
+    let update = rewrite_request(
+        &core,
+        "updateConfig",
+        json!({"rewrite":{
+            "expected":"9","revision":"10","document":second["result"]["document"]
+        }}),
+    );
+    let competing = activate_rewrite(&core, json!("9"), "11", &third);
+    let (update, competing) = tokio::join!(update, competing);
+    let (revision, mode) = if update["result"]["effect"] == "liveUpdate" {
+        assert_eq!(
+            competing["error"]["code"], "version_conflict",
+            "{competing}"
+        );
+        ("10", "direct")
+    } else {
+        assert_eq!(update["error"]["code"], "version_conflict", "{update}");
+        assert_eq!(competing["result"]["effect"], "liveUpdate", "{competing}");
+        ("11", "global")
+    };
+    let snapshot = config_snapshot(&core).await;
+    assert_eq!(snapshot["runningRevision"], revision);
+    assert_eq!(snapshot["observation"]["mode"], mode);
+    let bytes = std::fs::read(&path).unwrap();
+    core.shutdown().await;
+
+    let new_core = Core::new();
+    initialize_rewrite(&new_core, home.path()).await;
+    assert_eq!(
+        config_snapshot(&new_core).await["runningRevision"],
+        Value::Null
+    );
+    assert_eq!(
+        activate_rewrite(&new_core, Value::Null, "12", &second).await["error"]["code"],
+        "version_conflict"
+    );
+    for _ in 0..2 {
+        let recovered = rewrite_request(
+            &new_core,
+            "setupConfig",
+            json!({"rewrite":{"recover":true}}),
+        )
+        .await;
+        assert_eq!(recovered["result"], true, "{recovered}");
+        assert_eq!(config_snapshot(&new_core).await, snapshot);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+    new_core.shutdown().await;
+}
+
+#[tokio::test]
+async fn changed_remote_provider_is_validated_without_replacing_the_working_cache() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let good = "proxies: [{name: remote, type: socks5, server: 127.0.0.1, port: 1082}]\n";
+    let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = peer.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = peer.accept().await {
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 4096 {
+                match stream.read_u8().await {
+                    Ok(byte) => request.push(byte),
+                    Err(_) => break,
+                }
+            }
+            let body = if request.starts_with(b"GET /good ") {
+                good
+            } else {
+                "proxies: ["
+            };
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes()).await;
+        }
+    });
+    let home = tempfile::tempdir().unwrap();
+    let core = Core::new();
+    initialize_rewrite(&core, home.path()).await;
+    let source = |path| {
+        json!([{"id":"7","yaml":format!(
+            "proxy-providers:\n  feed: {{type: http, url: 'http://{address}/{path}', path: shared.yaml}}\n{REWRITE_SOURCE}"
+        )}])
+    };
+
+    let first = compile_rewrite(&core, source("good"), Value::Null).await;
+    let first_path = first["result"]["document"]["proxy-providers"]["flclash-7-feed"]["path"]
+        .as_str()
+        .unwrap();
+    let applied = activate_rewrite(&core, Value::Null, "1", &first).await;
+    assert_eq!(applied["result"]["runningRevision"], "1", "{applied}");
+    let runtime = home.path().join("config.yaml");
+    let bytes = std::fs::read(&runtime).unwrap();
+    let before = config_snapshot(&core).await;
+
+    let second = compile_rewrite(&core, source("bad"), Value::Null).await;
+    let second_path = second["result"]["document"]["proxy-providers"]["flclash-7-feed"]["path"]
+        .as_str()
+        .unwrap();
+    assert_ne!(second_path, first_path);
+    let rejected = activate_rewrite(&core, json!("1"), "2", &second).await;
+    assert_eq!(
+        rejected["error"]["code"], "provider_update_error",
+        "{rejected}"
+    );
+    assert_eq!(std::fs::read(&runtime).unwrap(), bytes);
+    assert_eq!(config_snapshot(&core).await, before);
+    assert_eq!(
+        std::fs::read(home.path().join(first_path)).unwrap(),
+        good.as_bytes()
+    );
+    assert!(!home.path().join(second_path).exists());
+    assert!(!home.path().join("shared.yaml").exists());
+    core.shutdown().await;
+    server.abort();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn rewrite_renaming_failure_restores_previous_engine_and_selection() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let core = Core::new();
+    initialize_rewrite(&core, home.path()).await;
+    let first = compile_rewrite(
+        &core,
+        json!([{"id":"7","yaml":REWRITE_SOURCE}]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        activate_rewrite(&core, Value::Null, "1", &first).await["result"]["runningRevision"],
+        "1"
+    );
+    let selection = rewrite_request(
+        &core,
+        "changeProxy",
+        json!({"group-name":"flclash-7-exit","proxy-name":"flclash-7-second"}),
+    )
+    .await;
+    assert_eq!(selection["result"]["changed"], true, "{selection}");
+    let before = config_snapshot(&core).await;
+    let path = home.path().join("config.yaml");
+    let bytes = std::fs::read(&path).unwrap();
+    let without_delete_sharing = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&path)
+        .unwrap();
+    let candidate = compile_rewrite(
+        &core,
+        json!([{"id":"8","yaml":"rules: ['MATCH,REJECT']"}]),
+        Value::Null,
+    )
+    .await;
+    let rejected = activate_rewrite(&core, json!("1"), "2", &candidate).await;
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("Commit")),
+        "{rejected}"
+    );
+    assert_eq!(config_snapshot(&core).await, before);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    drop(without_delete_sharing);
+    core.shutdown().await;
 }
 
 #[test]
