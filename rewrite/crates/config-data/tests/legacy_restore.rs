@@ -1,6 +1,10 @@
 use flclash_config_data::{
     Download, DownloadRequest, DownloadSettings, GrantedFile, ImportIdentity, LegacyAgeMigration,
-    ProfileCodec, ProfileIo, ProfileStore, RefreshStatus, SourceAccessError,
+    LegacyArchive, ProfileCodec, ProfileIo, ProfileStore, RefreshStatus, SourceAccessError,
+    SourceKind,
+};
+use flclash_contracts::backup::{
+    ApplicationRuleSyncMode, ConflictPolicy, RestorePreviewId, RestoreRequest, RestoreScope,
 };
 use flclash_contracts::model::{
     CredentialRef, ErrorCode, FileGrant, ProfileId, ProfileRevision, RequestId,
@@ -9,7 +13,7 @@ use rusqlite::{Connection, params};
 use std::{
     collections::HashMap,
     fs,
-    io::Cursor,
+    io::{Cursor, Write},
     path::Path,
     sync::{Arc, Mutex},
     time::Duration,
@@ -725,6 +729,130 @@ fn rejects_a_view_in_place_of_the_legacy_profiles_table() {
         .err()
         .unwrap();
     assert_eq!(error.field.as_deref(), Some("legacySchema"));
+}
+
+#[test]
+fn archives_restore_plain_local_yaml_disabled_and_keep_unsupported_profiles_in_backup() {
+    const LOCAL: i64 = 9_007_199_254_740_995;
+    const FILE: &[u8] = b"\xef\xbb\xbf# original\r\nrules: ['MATCH,DIRECT']\r\n";
+    const RULE_FILE: &[u8] = b"rule-providers:\n  file: {type: file, behavior: domain, path: fixture.txt}\nrules: ['RULE-SET,file,DIRECT']\n";
+    let (legacy, db) = Legacy::new();
+    for (offset, label, kind, cache, key) in [
+        (0, "Local YAML", "file", Some(FILE), None),
+        (1, "External resource", "file", Some(RULE_FILE), None),
+        (2, "Structured custom profile", "custom", Some(FILE), None),
+        (
+            3,
+            "Encrypted local YAML",
+            "file",
+            Some(CLASSIC),
+            Some(CLASSIC_KEY),
+        ),
+        (4, "Missing local YAML", "file", None, None),
+        (
+            5,
+            "Malformed local YAML",
+            "file",
+            Some(b"invalid: [".as_slice()),
+            None,
+        ),
+    ] {
+        let number = LOCAL + offset;
+        legacy.put(&db, number, label, "", key, cache, offset);
+        db.execute(
+            "UPDATE profiles SET type = ?1 WHERE id = ?2",
+            params![kind, number],
+        )
+        .unwrap();
+    }
+    drop(db);
+    assert!(legacy.stage().preview().profiles.is_empty());
+
+    let database = fs::read(legacy.0.path().join("database.sqlite")).unwrap();
+    let entries = [
+        (
+            "config.json",
+            br#"{"version":1,"currentProfileId":9007199254740995}"#.as_slice(),
+        ),
+        ("database.sqlite", database.as_slice()),
+        ("profiles/9007199254740995.yaml", FILE),
+        ("profiles/9007199254740996.yaml", RULE_FILE),
+        ("profiles/9007199254740997.yaml", FILE),
+        ("profiles/9007199254740998.yaml", CLASSIC),
+        ("profiles/9007199254741000.yaml", b"invalid: [".as_slice()),
+    ];
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut tar = tar::Builder::new(xz2::write::XzEncoder::new(Vec::new(), 1));
+    for (name, bytes) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+        let mut header = tar::Header::new_ustar();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o600);
+        tar.append_data(&mut header, name, bytes).unwrap();
+    }
+    let archives = [
+        zip.finish().unwrap().into_inner(),
+        tar.into_inner().unwrap().finish().unwrap(),
+    ];
+    for archive in archives {
+        let archive = LegacyArchive::read(archive.as_slice()).unwrap();
+        let staged = LegacyAgeMigration::stage_archive(&archive, codec()).unwrap();
+        let preview = staged.preview();
+        assert_eq!(
+            preview
+                .profiles
+                .iter()
+                .map(|p| p.id.clone())
+                .collect::<Vec<_>>(),
+            [id(LOCAL)]
+        );
+        assert!(preview.enabled_ids.is_empty());
+        assert!(
+            staged
+                .archive_issues(false)
+                .iter()
+                .any(|issue| issue.field.as_deref() == Some("legacyLocalProfiles"))
+        );
+
+        let destination = tempdir().unwrap();
+        let path = destination.path().join("profiles.sqlite3");
+        let io = Arc::new(FixtureIo::default());
+        let profiles = store(&path, &io);
+        assert!(profiles.list().unwrap().is_empty());
+        let expected = profiles.profile_config_revisions().unwrap().0;
+        let restore = RestoreRequest {
+            scope: RestoreScope {
+                profiles: true,
+                settings: false,
+                application_rules: false,
+            },
+            policy: ConflictPolicy::KeepExisting,
+            application_rule_sync_mode: ApplicationRuleSyncMode::LocalOnly,
+            preview_id: RestorePreviewId(request(12).0),
+        };
+        let receipt = profiles
+            .restore_legacy_age_profiles(request(13), &restore, &staged, Some(&expected), None)
+            .unwrap();
+        assert_eq!(receipt.restored_profile_ids, [id(LOCAL)]);
+        assert_eq!(
+            profiles
+                .legacy_restore_receipt(&request(13), &restore)
+                .unwrap(),
+            Some(receipt)
+        );
+        drop(profiles);
+        let reopened = store(&path, &io);
+        let metadata = reopened.metadata(&id(LOCAL)).unwrap();
+        assert_eq!(metadata.kind, SourceKind::Local);
+        assert!(!metadata.enabled && !metadata.auto_update);
+        assert!(reopened.remote(&id(LOCAL)).unwrap().is_none());
+        let cache = reopened.cache(&id(LOCAL)).unwrap().unwrap();
+        assert_eq!(cache.original, FILE);
+        assert!(cache.resources.is_empty());
+        assert_eq!(io.0.lock().unwrap().writes, 0);
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

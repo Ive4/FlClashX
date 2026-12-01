@@ -692,19 +692,20 @@ test('shows each age identity failure and retries the original import request', 
 test('previews legacy age subscriptions and confirms restoration explicitly', async ({ page }) => {
   await page.goto('/settings?fixture=connected');
   await page.getByRole('link', { name: '恢复旧版订阅' }).click();
+  await expect(page.getByText(/本地配置恢复后默认停用/)).toBeVisible();
   await expect(page.getByRole('button', { name: '确认恢复' })).toHaveCount(0);
   await page.getByRole('button', { name: '选择旧版数据库' }).click();
-  await expect(page.getByText('可恢复 2 个订阅')).toBeVisible();
+  await expect(page.getByText('可恢复 2 个配置')).toBeVisible();
   await expect(page.getByText('配置 9007199254740993 需要重新授权 age 身份')).toBeVisible();
-  await expect(page.getByText('已恢复 2 个订阅')).toHaveCount(0);
+  await expect(page.getByText('已恢复 2 个配置')).toHaveCount(0);
   await page.getByRole('button', { name: '确认恢复' }).click();
-  await expect(page.getByText('已恢复 2 个订阅')).toBeVisible();
+  await expect(page.getByText('已恢复 2 个配置')).toBeVisible();
   await expect(page.getByRole('button', { name: '确认恢复' })).toHaveCount(0);
 });
 
 test('opts into restoring User-Agent settings and selects a restored preset', async ({ page }) => {
   await page.goto('/settings/legacy-restore?fixture=connected');
-  const profiles = page.getByRole('switch', { name: '订阅和缓存' });
+  const profiles = page.getByRole('switch', { name: '订阅、缓存和本地配置' });
   const userAgent = page.getByRole('switch', { name: '订阅下载 User-Agent 和预设' });
   await expect(profiles).toBeChecked();
   await expect(userAgent).not.toBeChecked();
@@ -712,7 +713,7 @@ test('opts into restoring User-Agent settings and selects a restored preset', as
   await expect(page.getByRole('button', { name: '选择旧版数据库或备份' })).toBeDisabled();
   await userAgent.click();
   await page.getByRole('button', { name: '选择旧版数据库或备份' }).click();
-  await expect(page.getByText('可恢复 2 个订阅')).toHaveCount(0);
+  await expect(page.getByText('可恢复 2 个配置')).toHaveCount(0);
   const omission = page.getByText('备份中格式不支持的 User-Agent 预设已跳过。');
   await expect(omission).toBeVisible();
   await page.getByRole('button', { name: '确认恢复' }).click();

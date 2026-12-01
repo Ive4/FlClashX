@@ -3,14 +3,15 @@ use crate::{
     credentials::PendingCredential,
     profiles::{
         all_rows, conflict, db, insert_profile_row, json_encode, profile_error, put_cache,
-        storage_error,
+        storage_error, unsupported_authored_resource,
     },
     requests::RequestBatch,
-    sources::{MAX_PROFILE_BYTES, ValidatedSource, bounded_read, invalid, is_age},
+    sources::{MAX_PROFILE_BYTES, ProfileCounts, ValidatedSource, bounded_read, invalid, is_age},
     subscription_settings::{restore_legacy_subscription_settings, valid_user_agent},
 };
 use flclash_contracts::{
     backup::{RestoreReceipt, RestoreRequest},
+    config::ConfigFormat,
     model::{AppError, ErrorCode, ProfileId, ProfileRevision, RequestId},
 };
 use rusqlite::{Connection, Transaction, limits::Limit, params};
@@ -32,7 +33,7 @@ const WAL: &str = "database.sqlite-wal";
 const JOURNAL: &str = "database.sqlite-journal";
 const MAX_LEGACY_ROW_BYTES: i32 = 1024 * 1024;
 
-/// An in-memory snapshot of age-backed subscriptions from a user-selected legacy directory.
+/// A confirmed restore can use this exact snapshot of a selected directory or archive.
 pub struct LegacyAgeMigration {
     schema: i64,
     profiles: Vec<LegacyProfile>,
@@ -127,6 +128,7 @@ pub struct LegacyAgeReceipt {
 struct LegacyProfile {
     id: i64,
     label: String,
+    kind: SourceKind,
     url: Zeroizing<String>,
     identity: Option<Zeroizing<String>>,
     last_success: Option<i64>,
@@ -140,6 +142,21 @@ struct LegacyProfile {
 impl LegacyProfile {
     fn profile_id(&self) -> ProfileId {
         ProfileId(self.id.to_string())
+    }
+
+    fn can_restore_local(&self, codec: ProfileCodec) -> bool {
+        if self.identity.is_some() {
+            return false;
+        }
+        self.cache
+            .as_deref()
+            .filter(|bytes| !is_age(bytes))
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|text| codec.parse_yaml(text).ok())
+            .is_some_and(|document| {
+                ProfileCounts::from_document(&document, false).is_ok()
+                    && unsupported_authored_resource(&document, false).is_none()
+            })
     }
 }
 
@@ -207,7 +224,7 @@ impl LegacyAgeMigration {
         directory: &Path,
         mut file: File,
         codec: ProfileCodec,
-        include_plain: bool,
+        from_archive: bool,
     ) -> Result<Self, AppError> {
         let root = fs::canonicalize(directory).map_err(|_| invalid("legacyDirectory"))?;
         require_checkpoint(&root)?;
@@ -242,7 +259,7 @@ impl LegacyAgeMigration {
                 && row.get::<_, String>(1)? == "profiles"
                 && row.get::<_, String>(2)? == "table")
         })?;
-        if !(if include_plain { 22..=26 } else { 23..=26 }).contains(&schema) || tables != [true] {
+        if !(if from_archive { 22..=26 } else { 23..=26 }).contains(&schema) || tables != [true] {
             return Err(invalid("legacySchema"));
         }
         let hidden = all_rows(&tx, "PRAGMA main.table_xinfo('profiles')", [], |row| {
@@ -254,13 +271,19 @@ impl LegacyAgeMigration {
         let profiles = all_rows(
             &tx,
             "SELECT id, label, url, age_secret_key, last_update_date, auto_update,
-                    auto_update_duration_millis, subscription_info
-             FROM profiles WHERE type = 'url' ORDER BY \"order\" IS NULL, \"order\", id",
-            [],
+                    auto_update_duration_millis, subscription_info, type = 'file'
+             FROM profiles WHERE type = 'url' OR (?1 AND type = 'file')
+             ORDER BY \"order\" IS NULL, \"order\", id",
+            [from_archive],
             |row| {
                 Ok(LegacyProfile {
                     id: row.get(0)?,
                     label: row.get(1)?,
+                    kind: if row.get(8)? {
+                        SourceKind::Local
+                    } else {
+                        SourceKind::Remote
+                    },
                     url: Zeroizing::new(row.get(2)?),
                     identity: row
                         .get::<_, Option<String>>(3)?
@@ -275,9 +298,9 @@ impl LegacyAgeMigration {
                 })
             },
         )?;
-        let omitted_local_profiles = include_plain
+        let mut omitted_local_profiles = from_archive
             && db(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM profiles WHERE type != 'url')",
+                "SELECT EXISTS(SELECT 1 FROM profiles WHERE type NOT IN ('url', 'file'))",
                 [],
                 |row| row.get::<_, bool>(0),
             ))?;
@@ -293,7 +316,7 @@ impl LegacyAgeMigration {
         for mut profile in profiles {
             let path = format!("profiles/{}.yaml", profile.id);
             let mut cache = files.open(path)?;
-            if !include_plain
+            if !from_archive
                 && profile.identity.is_none()
                 && !cache
                     .as_mut()
@@ -314,19 +337,28 @@ impl LegacyAgeMigration {
                 if total_bytes > MAX_PROFILE_BYTES {
                     return Err(invalid("legacySize"));
                 }
-                profile.needs_age_identity = is_age(&bytes)
+                profile.needs_age_identity = profile.kind == SourceKind::Remote
+                    && is_age(&bytes)
                     && profile
                         .identity
                         .as_ref()
                         .is_none_or(|key| codec.decrypt_age(&bytes, key).is_err());
                 profile.cache = Some(bytes);
             }
+            if profile.kind == SourceKind::Local && !profile.can_restore_local(codec) {
+                omitted_local_profiles = true;
+                continue;
+            }
             selected.push(profile);
         }
-        let ids: HashSet<_> = selected.iter().map(|profile| profile.id).collect();
+        let remotes: HashSet<_> = selected
+            .iter()
+            .filter(|profile| profile.kind == SourceKind::Remote)
+            .map(|profile| profile.id)
+            .collect();
         let enabled_ids = read_enabled(&mut files)?
             .into_iter()
-            .filter(|id| ids.contains(id))
+            .filter(|id| remotes.contains(id))
             .map(|id| ProfileId(id.to_string()))
             .collect();
         files.verify()?;
@@ -531,9 +563,6 @@ impl ProfileStore {
                 for profile in legacy.profiles.iter().filter(|_| restore_profiles) {
                     let id = profile.profile_id();
                     let for_profile = |error| profile_error(error, &id);
-                    let mut remote = RemoteSubscription::new(profile.url.to_string());
-                    remote.auto_update = profile.auto_update;
-                    remote.interval = Duration::from_millis(profile.interval_ms);
                     let collision: bool = db(tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM profiles WHERE id = ?1 OR label = ?2)",
                         params![profile.id, profile.label],
@@ -542,6 +571,35 @@ impl ProfileStore {
                     if collision {
                         return Err(for_profile(conflict("legacyProfiles")));
                     }
+                    if profile.kind == SourceKind::Local {
+                        let bytes = profile
+                            .cache
+                            .clone()
+                            .ok_or_else(|| for_profile(invalid("legacyCache")))?;
+                        let cache = self
+                            .validate_source(
+                                bytes,
+                                None,
+                                Some(ConfigFormat::Yaml),
+                                false,
+                                Vec::new(),
+                            )
+                            .map_err(for_profile)?;
+                        insert_profile_row(
+                            tx,
+                            Some(profile.id),
+                            &profile.label,
+                            SourceKind::Local,
+                            None,
+                        )
+                        .map_err(for_profile)?;
+                        put_cache(tx, profile.id, 1, &cache).map_err(for_profile)?;
+                        receipt.migrated_ids.push(id);
+                        continue;
+                    }
+                    let mut remote = RemoteSubscription::new(profile.url.to_string());
+                    remote.auto_update = profile.auto_update;
+                    remote.interval = Duration::from_millis(profile.interval_ms);
                     let (mut remote, basic) = self.protect_remote(remote).map_err(for_profile)?;
                     pending.extend(basic);
                     if let Some(identity) = profile

@@ -500,37 +500,8 @@ impl ProfileStore {
             .codec
             .parse_yaml(&source.content)
             .map_err(|_| profile_error(invalid("content"), &draft.id))?;
-        if document["interface-name"]
-            .as_str()
-            .is_some_and(|name| !name.is_empty())
-        {
-            return Err(unsupported("interface-name"));
-        }
-        if document["proxies"]
-            .as_array()
-            .is_some_and(|proxies| proxies.iter().any(|proxy| !proxy["plugin"].is_null()))
-        {
-            return Err(unsupported("proxies.plugin"));
-        }
-        if document["proxy-providers"]
-            .as_object()
-            .is_some_and(|providers| !providers.is_empty())
-            || document["rule-providers"]
-                .as_object()
-                .is_some_and(|providers| {
-                    providers
-                        .values()
-                        .any(|provider| match provider["type"].as_str() {
-                            Some("inline") => false,
-                            Some("http") => !running,
-                            _ => true,
-                        })
-                })
-            || ["mmdb-path", "asn-path", "geosite-path"]
-                .iter()
-                .any(|path| !document["geodata"][*path].is_null())
-        {
-            return Err(unsupported("resources"));
+        if let Some(field) = unsupported_authored_resource(&document, running) {
+            return Err(unsupported(field));
         }
         Ok(source)
     }
@@ -1043,6 +1014,45 @@ pub(crate) fn insert_profile(
 ) -> Result<i64, AppError> {
     let label = unique_label(tx, label, None)?;
     insert_profile_row(tx, None, &label, kind, remote)
+}
+
+pub(crate) fn unsupported_authored_resource(
+    document: &serde_json::Value,
+    running: bool,
+) -> Option<&'static str> {
+    if document["interface-name"]
+        .as_str()
+        .is_some_and(|name| !name.is_empty())
+    {
+        return Some("interface-name");
+    }
+    if document["proxies"]
+        .as_array()
+        .is_some_and(|proxies| proxies.iter().any(|proxy| !proxy["plugin"].is_null()))
+    {
+        return Some("proxies.plugin");
+    }
+    if document["proxy-providers"]
+        .as_object()
+        .is_some_and(|providers| !providers.is_empty())
+        || document["rule-providers"]
+            .as_object()
+            .is_some_and(|providers| {
+                providers
+                    .values()
+                    .any(|provider| match provider["type"].as_str() {
+                        Some("inline") => false,
+                        Some("http") => !running,
+                        _ => true,
+                    })
+            })
+        || ["mmdb-path", "asn-path", "geosite-path"]
+            .iter()
+            .any(|path| !document["geodata"][*path].is_null())
+    {
+        return Some("resources");
+    }
+    None
 }
 
 pub(crate) fn insert_profile_row(

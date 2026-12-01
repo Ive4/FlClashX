@@ -1,18 +1,25 @@
 use super::*;
 
 #[test]
-fn selected_archive_previews_plain_and_age_caches_then_confirms_once() {
+fn selected_archive_previews_remote_and_local_profiles_then_confirms_once() {
     let home = tempfile::tempdir().unwrap();
     let source = tempfile::tempdir().unwrap();
     let database = legacy_database(source.path());
     let plain_id = 9007199254740995_i64;
+    let local_id = 9007199254740999_i64;
     let db = rusqlite::Connection::open(&database).unwrap();
     db.execute(
         "INSERT INTO profiles VALUES (?1,'url','Plain subscription','https://example.invalid/plain',NULL,NULL,0,3600000,NULL,1)",
         [plain_id],
     ).unwrap();
+    db.execute(
+        "INSERT INTO profiles VALUES (?1,'file','Local YAML','',NULL,NULL,0,3600000,NULL,2)",
+        [local_id],
+    )
+    .unwrap();
     drop(db);
     let plain = b"mixed-port: 17892\nrules: ['MATCH,DIRECT']\n";
+    let local = b"# preserved YAML\r\nrules: ['MATCH,DIRECT']\r\n";
     let archive = source.path().join("legacy.zip");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
     let settings = br#"{"version":1,"currentProfileId":9007199254740995,"patchClashConfig":{"global-ua":"Isolated/9.1"},"appSettingProps":{"userAgents":["OptInPreset/1.0"]}}"#;
@@ -23,6 +30,7 @@ fn selected_archive_previews_plain_and_age_caches_then_confirms_once() {
         ("profiles/9007199254740993.yaml", CLASSIC),
         ("profiles/9007199254740997.yaml", CLASSIC),
         ("profiles/9007199254740995.yaml", plain.as_slice()),
+        ("profiles/9007199254740999.yaml", local.as_slice()),
         (
             "scripts/42.js",
             b"function main(c) { return c; }".as_slice(),
@@ -49,12 +57,22 @@ fn selected_archive_previews_plain_and_age_caches_then_confirms_once() {
     )
     .unwrap()["reply"]["preview"]
         .clone();
-    assert_eq!(preview["compatibleProfileIds"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        preview["compatibleProfileIds"].as_array().unwrap().len(),
+        4,
+        "{preview}"
+    );
     assert!(
         preview["compatibleProfileIds"]
             .as_array()
             .unwrap()
             .contains(&json!(plain_id.to_string()))
+    );
+    assert!(
+        preview["compatibleProfileIds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(local_id.to_string()))
     );
     assert!(
         preview["issues"]
@@ -83,7 +101,7 @@ fn selected_archive_previews_plain_and_age_caches_then_confirms_once() {
             .as_array()
             .unwrap()
             .len(),
-        3
+        4
     );
     assert_eq!(write(&window, 1323, "backup", restore).unwrap(), completed);
     let db = rusqlite::Connection::open(home.path().join("profiles.sqlite3")).unwrap();
@@ -92,6 +110,11 @@ fn selected_archive_previews_plain_and_age_caches_then_confirms_once() {
         [plain_id], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
     assert_eq!(stored, plain);
+    let persisted_local: (Vec<u8>, i64, Option<i64>, bool) = db.query_row(
+        "SELECT c.original, p.kind, p.enabled_order, p.auto_update FROM profiles AS p JOIN profile_cache AS c ON c.profile_id = p.id WHERE p.id = ?1",
+        [local_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ).unwrap();
+    assert_eq!(persisted_local, (local.to_vec(), 0, None, false));
     let saved = read(&window, "settings", json!({"kind":"get"})).unwrap();
     let network = &saved["settings"]["network"];
     assert_eq!(network["subscriptionUserAgent"], json!({"kind":"default"}));
@@ -372,7 +395,8 @@ fn settings_only_archive_restores_the_legacy_single_preset_without_selecting_it(
     write_archive(
         &serde_json::to_vec(&json!({"version":1,"appSettingProps":{
             "userAgents":["NextPreset/2.0","SinglePreset/1.0",long_preset],
-        }})).unwrap(),
+        }}))
+        .unwrap(),
     );
     write(&window, 1395, "backup", restore_action(&prepare(1393))).unwrap();
     let merged = settings();
@@ -383,10 +407,19 @@ fn settings_only_archive_restores_the_legacy_single_preset_without_selecting_it(
     );
     write(&window, 1398, "backup", restore_action(&prepare(1396))).unwrap();
     assert_eq!(settings(), merged);
-    write(&window, 1399, "settings", json!({"kind":"save",
-        "expected":merged["revision"],
-        "patch":{"network":{"subscriptionUserAgent":{"kind":"custom","value":long_preset}}},
-    })).unwrap();
-    assert_eq!(settings()["network"]["subscriptionUserAgent"]["value"], long_preset);
+    write(
+        &window,
+        1399,
+        "settings",
+        json!({"kind":"save",
+            "expected":merged["revision"],
+            "patch":{"network":{"subscriptionUserAgent":{"kind":"custom","value":long_preset}}},
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        settings()["network"]["subscriptionUserAgent"]["value"],
+        long_preset
+    );
     block_on(service.shutdown()).unwrap();
 }
