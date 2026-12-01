@@ -44,16 +44,59 @@ pub fn app_command_handlers<R: Runtime>(builder: Builder<R>) -> Builder<R> {
     builder.invoke_handler(tauri::generate_handler![app_snapshot, app_read, app_write])
 }
 
-struct Viewer(Option<(BackgroundHost, AttachmentCredential)>);
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum WindowReadiness {
+    Closed,
+    Opening(AttachmentCredential),
+    Open(AttachmentCredential),
+}
+
+#[derive(Clone)]
+pub struct ViewerReadiness(tokio::sync::watch::Sender<WindowReadiness>);
+
+impl Default for ViewerReadiness {
+    fn default() -> Self {
+        Self(tokio::sync::watch::channel(WindowReadiness::Closed).0)
+    }
+}
+
+impl ViewerReadiness {
+    pub fn opening(&self, credential: AttachmentCredential) {
+        self.0.send_replace(WindowReadiness::Opening(credential));
+    }
+
+    pub fn opened(&self, credential: AttachmentCredential) {
+        self.0.send_replace(WindowReadiness::Open(credential));
+    }
+
+    pub fn clear(&self) {
+        self.0.send_replace(WindowReadiness::Closed);
+    }
+
+    async fn ready(&self, credential: AttachmentCredential, wait: bool) -> bool {
+        let open = WindowReadiness::Open(credential);
+        if !wait {
+            return *self.0.borrow() == open;
+        }
+        let mut state = self.0.subscribe();
+        state
+            .wait_for(|value| *value != WindowReadiness::Opening(credential))
+            .await
+            .is_ok_and(|value| *value == open)
+    }
+}
+
+struct Viewer(Option<(BackgroundHost, AttachmentCredential, ViewerReadiness)>);
 
 impl Viewer {
-    fn authorize(&self) -> Result<Option<AttachmentCredential>, AppError> {
-        match &self.0 {
-            None => Ok(None),
-            Some((host, credential)) if host.authorizes_viewer(*credential) => {
-                Ok(Some(*credential))
-            }
-            Some(_) => Err(AppError::new(ErrorCode::StaleSession)),
+    async fn authorize(&self, wait: bool) -> Result<Option<AttachmentCredential>, AppError> {
+        let Some((host, credential, readiness)) = &self.0 else {
+            return Ok(None);
+        };
+        if readiness.ready(*credential, wait).await && host.authorizes_viewer(*credential) {
+            Ok(Some(*credential))
+        } else {
+            Err(AppError::new(ErrorCode::StaleSession))
         }
     }
 }
@@ -72,7 +115,14 @@ impl<'de, R: Runtime> CommandArg<'de, R> for Viewer {
             .and_then(|header| header.to_str().ok())
             .and_then(|value| value.parse().ok())
             .ok_or_else(|| AppError::new(ErrorCode::StaleSession))?;
-        Ok(Self(Some((host.inner().clone(), credential))))
+        let readiness = view
+            .try_state::<ViewerReadiness>()
+            .ok_or_else(|| AppError::new(ErrorCode::StaleSession))?;
+        Ok(Self(Some((
+            host.inner().clone(),
+            credential,
+            readiness.inner().clone(),
+        ))))
     }
 }
 
@@ -91,7 +141,7 @@ async fn app_snapshot(
     viewer: Viewer,
     service: State<'_, Arc<dyn AppCommandService>>,
 ) -> Result<AppSnapshot, AppError> {
-    viewer.authorize()?;
+    viewer.authorize(true).await?;
     service.snapshot().await
 }
 
@@ -101,7 +151,7 @@ async fn app_read(
     service: State<'_, Arc<dyn AppCommandService>>,
     request: RequestArg<ReadRequest>,
 ) -> Result<ReadReply, AppError> {
-    viewer.authorize()?;
+    viewer.authorize(true).await?;
     service.read(request.0).await
 }
 
@@ -118,7 +168,7 @@ async fn app_write<R: Runtime>(
             action: NativeAction::Exit {}
         }
     );
-    let reply = match viewer.authorize()? {
+    let reply = match viewer.authorize(false).await? {
         Some(credential) => service.write_attached(request.0, credential).await?,
         None => service.write(request.0).await?,
     };
@@ -133,4 +183,87 @@ async fn app_write<R: Runtime>(
         app.exit(0);
     }
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DesktopService;
+    use flclash_desktop_host::AttachRequest;
+    use std::{future::poll_fn, pin::pin, task::Poll};
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn first_snapshot_waits_for_open_and_includes_changes_while_the_window_was_building() {
+        let home = tempfile::tempdir().unwrap();
+        let service =
+            DesktopService::open(home.path().join("unused-core"), home.path().into(), false)
+                .unwrap();
+        let background = service.background();
+        let session = background
+            .attach(AttachRequest {
+                expected: background.status().window,
+                client_id: Uuid::new_v4(),
+            })
+            .unwrap();
+        let readiness = ViewerReadiness::default();
+        let viewer = || {
+            Viewer(Some((
+                background.clone(),
+                session.credential,
+                readiness.clone(),
+            )))
+        };
+        let app = mock_builder()
+            .manage(Arc::new(service.clone()) as Arc<dyn AppCommandService>)
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        readiness.opening(session.credential);
+        assert_eq!(
+            viewer().authorize(false).await.unwrap_err().code,
+            ErrorCode::StaleSession
+        );
+        let mut initial = pin!(app_snapshot(viewer(), app.state()));
+        poll_fn(|cx| {
+            assert!(initial.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let request = |action| {
+            serde_json::from_value(serde_json::json!({
+                "requestId": Uuid::new_v4(), "action": {"kind":"profiles","action":action}
+            }))
+            .unwrap()
+        };
+        let imported = service
+            .write(request(serde_json::json!({
+                "kind":"import","items":[{"kind":"text","content":"mode: rule"}]
+            })))
+            .await
+            .unwrap();
+        let profile =
+            &serde_json::to_value(imported).unwrap()["reply"]["results"][0]["profile"]["id"];
+        service
+            .write(request(
+                serde_json::json!({"kind":"setEnabled","ids":[profile]}),
+            ))
+            .await
+            .unwrap();
+        let changed = service.snapshot().await.unwrap();
+        assert!(changed.cursor.sequence > session.cursor.sequence);
+        readiness.opened(session.credential);
+        assert_eq!(initial.await.unwrap().cursor, changed.cursor);
+
+        readiness.opening(session.credential);
+        let mut cancelled = pin!(app_snapshot(viewer(), app.state()));
+        poll_fn(|cx| {
+            assert!(cancelled.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        readiness.clear();
+        assert_eq!(cancelled.await.unwrap_err().code, ErrorCode::StaleSession);
+        service.shutdown().await.unwrap();
+    }
 }

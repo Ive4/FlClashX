@@ -25,7 +25,8 @@ use flclash_desktop_host::{
     ipc::{BackgroundReply, BackgroundRequest, IpcServer},
 };
 use flclash_tauri::{
-    AppCommandService, DesktopService, forward_runtime_events, register_app_commands,
+    AppCommandService, DesktopService, ViewerReadiness, forward_runtime_events,
+    register_app_commands,
 };
 use serde_json::{Value, json};
 use tauri::{
@@ -108,8 +109,11 @@ fn registered_main_commands_require_the_current_viewer_even_when_the_window_labe
         DesktopService::open(home.path().join("unused-core"), home.path().into(), true).unwrap()
     });
     let background = service.background();
+    let readiness = ViewerReadiness::default();
     let app = register_app_commands(
-        mock_builder().manage(background.clone()),
+        mock_builder()
+            .manage(background.clone())
+            .manage(readiness.clone()),
         Arc::new(service.clone()),
     )
     .build(mock_context(noop_assets()))
@@ -129,6 +133,7 @@ fn registered_main_commands_require_the_current_viewer_even_when_the_window_labe
         .build()
         .unwrap();
     let first = attach();
+    readiness.opened(first.credential);
     let snapshot = |window: &WebviewWindow<MockRuntime>, credential| {
         invoke_as(window, SNAPSHOT_COMMAND, json!({}), credential)
     };
@@ -149,6 +154,7 @@ fn registered_main_commands_require_the_current_viewer_even_when_the_window_labe
         "stale_session"
     );
     let next = attach();
+    readiness.opened(next.credential);
     assert_eq!(
         invoke_as(&main, WRITE_COMMAND, exit, Some(first.credential)).unwrap_err()["code"],
         "stale_session"
@@ -1388,8 +1394,12 @@ fn verify_background_reattach(service: &DesktopService, proxy: SocketAddr, targe
         ));
         (original, next)
     });
+    let readiness = ViewerReadiness::default();
+    readiness.opened(next.credential);
     let app = register_app_commands(
-        mock_builder().manage(service.background()),
+        mock_builder()
+            .manage(service.background())
+            .manage(readiness),
         Arc::new(service.clone()),
     )
     .build(mock_context(noop_assets()))

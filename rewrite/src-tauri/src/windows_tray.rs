@@ -7,6 +7,7 @@ use flclash_desktop_host::{
         Icon, NativeCommand, NativeInvocation, NativeTray, NativeTrayOptions, TrayLabels,
     },
 };
+use flclash_tauri::ViewerReadiness;
 use tauri::{
     AppHandle, Emitter, EventTarget, Manager, RunEvent, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
@@ -30,6 +31,7 @@ enum Viewer {
 
 struct Shell {
     background: BackgroundHost,
+    readiness: ViewerReadiness,
     tray: Option<NativeTray>,
     viewer: Viewer,
     fallback_exit: Option<String>,
@@ -79,21 +81,37 @@ fn create_tray(app: &AppHandle, background: BackgroundHost) -> Result<NativeTray
 pub(super) fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     let background = app.state::<BackgroundHost>().inner().clone();
     let session = attach(&background)?;
-    let window = create_window(app, &session)?;
+    let readiness = ViewerReadiness::default();
+    readiness.opening(session.credential);
+    app.manage(readiness.clone());
+    let window = create_window(app, &session).inspect_err(|_| {
+        readiness.clear();
+        background.detach(session.window, true);
+    })?;
     let tray = create_tray(app, background.clone())
         .map_err(|error| eprintln!("Tray unavailable: {error}"))
         .ok();
+    let credential = session.credential;
+    let token = session.window;
     let mut shell = Shell {
         background,
+        readiness: readiness.clone(),
         tray,
         viewer: Viewer::Open(session),
         fallback_exit: None,
     };
-    if shell.tray.is_none() {
-        shell.install_exit_menu(&window)?;
+    let prepare = if shell.tray.is_none() {
+        shell.install_exit_menu(&window)
+    } else {
+        Ok(())
+    };
+    if let Err(error) = prepare.and_then(|_| window.show()) {
+        readiness.clear();
+        shell.background.detach(token, true);
+        return Err(error.into());
     }
     SHELL.with_borrow_mut(|current| *current = Some(shell));
-    window.show()?;
+    readiness.opened(credential);
     Ok(())
 }
 
@@ -149,6 +167,7 @@ impl Shell {
                 let Ok(session) = attach(&self.background) else {
                     return;
                 };
+                self.readiness.opening(session.credential);
                 self.viewer = Viewer::Opening(session.clone());
                 self.refresh();
                 let app = app.clone();
@@ -175,7 +194,7 @@ impl Shell {
     ) {
         let current =
             matches!(&self.viewer, Viewer::Opening(pending) if pending.window == session.window);
-        if !current || exiting(app) || !self.background.authorizes_viewer(session.credential) {
+        if !current {
             if let Ok(window) = window {
                 let _ = window.destroy();
             }
@@ -183,12 +202,29 @@ impl Shell {
         }
         match window {
             Ok(window) => {
+                if exiting(app)
+                    || !self.background.authorizes_viewer(session.credential)
+                    || window.show().is_err()
+                {
+                    self.readiness.clear();
+                    self.background.detach(session.window, true);
+                    self.viewer = Viewer::Closing {
+                        show_requested: false,
+                    };
+                    self.refresh();
+                    if window.destroy().is_err() {
+                        request_exit(app, 0);
+                    }
+                    return;
+                }
+                let credential = session.credential;
                 self.viewer = Viewer::Open(session);
-                let _ = window.show();
+                self.readiness.opened(credential);
                 let _ = window.set_focus();
             }
             Err(error) => {
                 eprintln!("Cannot reopen main window: {error}");
+                self.readiness.clear();
                 self.background.detach(session.window, true);
                 self.viewer = Viewer::Detached;
                 self.refresh();
@@ -208,6 +244,7 @@ impl Shell {
             .as_ref()
             .map(|tray| tray.detach(session.window).disposition);
         if disposition == Some(DetachDisposition::Detached) {
+            self.readiness.clear();
             self.viewer = Viewer::Closing {
                 show_requested: false,
             };
@@ -225,6 +262,7 @@ impl Shell {
     }
 
     fn destroyed(&mut self, app: &AppHandle) {
+        self.readiness.clear();
         let old = std::mem::replace(&mut self.viewer, Viewer::Detached);
         self.fallback_exit = None;
         let reopen = matches!(
@@ -294,6 +332,9 @@ pub(super) async fn publish(
 
 pub(super) fn handle_event(app: &AppHandle, event: &RunEvent) -> bool {
     if matches!(event, RunEvent::Exit) {
+        if let Some(readiness) = app.try_state::<ViewerReadiness>() {
+            readiness.clear();
+        }
         SHELL.with_borrow_mut(Option::take);
         return false;
     }
