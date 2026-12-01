@@ -12,6 +12,7 @@ mod profiles;
 mod refresh;
 mod refresh_workers;
 mod requests;
+mod saved_script;
 mod script_draft;
 mod sources;
 mod subscription_settings;

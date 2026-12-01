@@ -216,6 +216,8 @@ pub struct ProfileDetail {
     pub summary: ProfileSummary,
     pub draft: ProfileDraft,
     pub issues: Vec<AppError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_script_revision: Option<ProfileRevision>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

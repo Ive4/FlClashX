@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const TIME_LIMIT: Duration = Duration::from_secs(10);
+pub const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 const STACK_LIMIT: usize = 1024 * 1024;
 const MAX_JSON_NESTING: usize = 10_000;

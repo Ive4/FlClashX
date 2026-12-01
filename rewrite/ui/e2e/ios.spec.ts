@@ -279,7 +279,7 @@ test('uses the current UTF-16 draft for bracket navigation and saves through the
     element instanceof HTMLTextAreaElement && [element.selectionStart, element.selectionEnd],
   )).toEqual([latest.lastIndexOf(']'), latest.lastIndexOf(']') + 1]);
   await expect(content).toHaveValue(latest);
-  await edit.getByRole('button', { name: '保存' }).click();
+  await edit.getByRole('button', { name: '保存', exact: true }).click();
   await expect(edit).toHaveCount(0);
   await expect(root).toHaveAttribute('data-released-editor', oldEditor);
   await expect(root).toHaveAttribute('data-profile-command', 'saveDraft');
@@ -308,7 +308,7 @@ test('saves a draft on a WebView without the editor worker or native scalar norm
     setter?.call(element, '\uFEFFmode: rule\n# \uD800😃');
     element.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  await dialog.getByRole('button', { name: '保存' }).click();
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await editProfile.click();
   await expect(content).toHaveValue('\uFEFFmode: rule\n# \uFFFD😃');
@@ -368,7 +368,7 @@ test('previews a script result in the editor and saves only after confirmation',
   await expect(editor).toHaveValue('mode: rule\n');
   await run.click();
   await expect(editor).toHaveValue('mode: direct\n');
-  await dialog.getByRole('button', { name: '保存' }).click();
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await edit.click();
   await expect(editor).toHaveValue('mode: direct\n');
@@ -386,6 +386,28 @@ test('keeps a newer textarea edit when an earlier script preview completes', asy
   await expect(dialog.getByRole('button', { name: '运行 JavaScript' })).toBeEnabled();
   await expect(editor).toHaveValue('mode: global\n');
   await expect(dialog.getByText('脚本结果已载入，请检查后保存草稿')).toHaveCount(0);
+});
+
+test('saves a selected JavaScript file and runs the saved script only on request', async ({ page }) => {
+  await page.goto('/profiles?fixture=scriptPreview');
+  const edit = page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ });
+  await edit.click();
+  const dialog = page.getByRole('dialog', { name: '编辑订阅' });
+  const editor = dialog.getByRole('textbox', { name: '配置内容' });
+  const runSaved = dialog.getByRole('button', { name: '运行已保存脚本' });
+  await expect(runSaved).toHaveCount(0);
+  await dialog.getByRole('button', { name: '选择并保存脚本' }).click();
+  await expect(runSaved).toBeVisible();
+  await expect(editor).toHaveValue('mode: rule\n');
+  await dialog.getByRole('button', { name: '关闭' }).click();
+  await edit.click();
+  await expect(editor).toHaveValue('mode: rule\n');
+  await runSaved.click();
+  await expect(editor).toHaveValue('mode: direct\n');
+  await expect(dialog.getByRole('status')).toHaveText('脚本结果已载入，请检查后保存草稿');
+  await dialog.getByRole('button', { name: '关闭' }).click();
+  await edit.click();
+  await expect(editor).toHaveValue('mode: rule\n');
 });
 
 test('matches a bracket after streaming a large seed and edit through the worker', async ({ page }) => {

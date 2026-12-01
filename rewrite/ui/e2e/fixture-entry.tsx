@@ -548,8 +548,9 @@ async function writeProfiles(action: ProfileAction): Promise<ProfileWriteReply> 
         issues: action.ids.map((profile_id) => ({ ...contractError('network_unavailable', true), profile_id })),
         profiles: [],
       };
-      const refreshed = requested.map(({ summary, draft }): ProfileSummary => {
-        const detail = profileDetail(summary.id, draft, nextRevision());
+      const refreshed = requested.map((profile): ProfileSummary => {
+        const { summary, draft } = profile;
+        const detail = { ...profile, ...profileDetail(summary.id, draft, nextRevision()) };
         profiles.set(summary.id, detail);
         return detail.summary;
       });
@@ -559,15 +560,34 @@ async function writeProfiles(action: ProfileAction): Promise<ProfileWriteReply> 
       dataset.profileTarget = action.id;
       const profile = getProfile(action.id);
       if (profile.summary.draftRevision !== action.expected) throw contractError('version_conflict', true);
-      const updated = profileDetail(action.id, action.draft, nextRevision());
+      const updated = { ...profile, ...profileDetail(action.id, action.draft, nextRevision()) };
       profiles.set(action.id, updated);
       return { kind: 'saveDraft', profile: updated.summary };
     }
-    case 'previewScript': {
-      if (!scriptGrants.delete(action.grant)) {
+    case 'saveScript': {
+      if (scriptGrants.get(action.grant) !== action.id) {
         throw { ...contractError('validation_failed'), field: 'scriptFile' };
       }
-      if (getProfile(action.id).summary.draftRevision !== action.expected) throw contractError('version_conflict');
+      scriptGrants.delete(action.grant);
+      const profile = getProfile(action.id);
+      if (profile.summary.draftRevision !== action.expected || profile.savedScriptRevision !== action.scriptRevision) {
+        throw contractError('version_conflict');
+      }
+      const scriptRevision = nextRevision();
+      profiles.set(action.id, { ...profile, savedScriptRevision: scriptRevision });
+      return { kind: 'saveScript', id: action.id, expected: action.expected, scriptRevision };
+    }
+    case 'previewScript':
+    case 'previewSavedScript': {
+      const profile = getProfile(action.id);
+      if (action.kind === 'previewScript') {
+        if (scriptGrants.get(action.grant) !== null) throw { ...contractError('validation_failed'), field: 'scriptFile' };
+        scriptGrants.delete(action.grant);
+      }
+      if (action.kind === 'previewSavedScript' && profile.savedScriptRevision !== action.scriptRevision) {
+        throw { ...contractError('version_conflict'), field: 'scriptRevision' };
+      }
+      if (profile.summary.draftRevision !== action.expected) throw contractError('version_conflict');
       if (fixtureName === 'scriptPending') {
         dataset.scriptPreview = 'pending';
         await new Promise<void>((resolve) => window.addEventListener('flclash:e2e:script', () => resolve(), { once: true }));
@@ -576,8 +596,9 @@ async function writeProfiles(action: ProfileAction): Promise<ProfileWriteReply> 
       if (action.content.includes('bad input')) {
         throw { ...contractError('validation_failed'), field: 'scriptOutput' };
       }
-      return { kind: 'previewScript', id: action.id, expected: action.expected,
-        content: action.content.replace('mode: rule', 'mode: direct') };
+      const preview = { id: action.id, expected: action.expected, content: action.content.replace('mode: rule', 'mode: direct') };
+      return action.kind === 'previewScript' ? { kind: 'previewScript', ...preview }
+        : { kind: 'previewSavedScript', ...preview, scriptRevision: action.scriptRevision };
     }
     case 'setEnabled': {
       dataset.profileTarget = action.ids[0] ?? '';
@@ -604,7 +625,7 @@ async function writeProfiles(action: ProfileAction): Promise<ProfileWriteReply> 
   }
 }
 
-const scriptGrants = new Set<string>();
+const scriptGrants = new Map<string, ProfileId | null>();
 
 function publishNetwork(state: RuntimeState, receipt: ApplyReceipt) {
   const { takeover } = state;
@@ -716,7 +737,7 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       if (action.action.kind === 'selectScriptFile' && (fixtureName === 'scriptPreview' || fixtureName === 'scriptPending')) {
         const grant = crypto.randomUUID();
         if (!isFileGrant(grant)) throw new Error('Invalid script grant fixture');
-        scriptGrants.add(grant);
+        scriptGrants.set(grant, action.action.saveFor ?? null);
         return { kind: 'native', reply: { kind: 'file', grant } };
       }
       if (action.action.kind === 'selectFile' && (fixtureName === 'filePending' || fixtureName === 'connected')) {

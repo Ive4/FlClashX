@@ -22,12 +22,114 @@ fn diagnostic_host_refuses_script_picker_and_preview() {
                 "kind":"previewScript","id":"1","expected":"1","grant":Uuid::new_v4(),"content":"mode: rule",
             }),
         ),
+        (
+            902,
+            "profiles",
+            json!({"kind":"saveScript","id":"1","expected":"1","grant":Uuid::new_v4()}),
+        ),
+        (
+            903,
+            "profiles",
+            json!({"kind":"previewSavedScript","id":"1","expected":"1","scriptRevision":"1","content":"mode: rule"}),
+        ),
     ] {
         assert_eq!(
             write(&window, request, family, action).unwrap_err()["field"],
             "diagnosticMode"
         );
     }
+    block_on(service.shutdown()).unwrap();
+}
+
+#[test]
+fn script_snapshot_is_explicit_revision_fenced_and_durable() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("transform.js");
+    std::fs::write(&path, "function main() { return [1]; }").unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: path.clone(),
+        selections: Default::default(),
+    });
+    let (app, window, service) = profile_window(home.path(), dialogs.clone());
+    let yaml = "mode: rule\nrules: ['MATCH,DIRECT']\n";
+    let profile = write(&window, 950, "profiles", json!({
+        "kind":"import","items":[{"kind":"draft","draft":{"label":"Editable","format":"yaml","content":yaml,"resources":[]}}],
+    })).unwrap();
+    let profile = &profile["reply"]["results"][0]["profile"];
+    let id = &profile["id"];
+    let expected = &profile["draftRevision"];
+    let select = |window: &WebviewWindow<MockRuntime>, request, target: Option<Value>| {
+        let mut action = json!({"kind":"selectScriptFile"});
+        if let Some(target) = target {
+            action["saveFor"] = target;
+        }
+        write(window, request, "native", action).unwrap()["reply"]["grant"].clone()
+    };
+    let detail = |window: &WebviewWindow<MockRuntime>| {
+        read(window, "profiles", json!({"kind":"detail","id":id})).unwrap()["reply"]["detail"]
+            .clone()
+    };
+    let original = detail(&window);
+    let save =
+        |grant: Value| json!({"kind":"saveScript","id":id,"expected":expected,"grant":grant});
+    let one_shot = select(&window, 951, None);
+    assert_eq!(
+        write(&window, 953, "profiles", save(one_shot.clone())).unwrap_err()["field"],
+        "scriptFile"
+    );
+    assert_eq!(
+        write(
+            &window,
+            952,
+            "profiles",
+            json!({
+                "kind":"previewScript","id":id,"expected":expected,"grant":one_shot,"content":yaml,
+            })
+        )
+        .unwrap_err()["field"],
+        "scriptOutput"
+    );
+    assert_eq!(detail(&window), original);
+
+    let denied = select(&window, 963, Some(json!("999999")));
+    assert_eq!(
+        write(&window, 964, "profiles", save(denied)).unwrap_err()["field"],
+        "scriptFile"
+    );
+    let request = save(select(&window, 954, Some(id.clone())));
+    let saved = write(&window, 955, "profiles", request.clone()).unwrap();
+    let script_revision = &saved["reply"]["scriptRevision"];
+    assert_eq!(detail(&window)["savedScriptRevision"], *script_revision);
+    assert_eq!(detail(&window)["draft"], original["draft"]);
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+    std::fs::remove_file(&path).unwrap();
+
+    let (_app, window, service) = profile_window(home.path(), dialogs);
+    assert_eq!(write(&window, 955, "profiles", request).unwrap(), saved);
+    assert_eq!(detail(&window)["savedScriptRevision"], *script_revision);
+    let run = json!({"kind":"previewSavedScript","id":id,"expected":expected,"scriptRevision":script_revision,"content":yaml});
+    assert_eq!(
+        write(&window, 956, "profiles", run.clone()).unwrap_err()["field"],
+        "scriptOutput"
+    );
+
+    std::fs::write(&path, "function main( {").unwrap();
+    let mut replace = save(select(&window, 957, Some(id.clone())));
+    assert_eq!(
+        write(&window, 958, "profiles", replace.clone()).unwrap_err()["field"],
+        "scriptRevision"
+    );
+    replace["grant"] = select(&window, 959, Some(id.clone()));
+    replace["scriptRevision"] = script_revision.clone();
+    let replacement = write(&window, 960, "profiles", replace).unwrap();
+    assert_ne!(replacement["reply"]["scriptRevision"], *script_revision);
+    assert_eq!(
+        write(&window, 961, "profiles", run).unwrap_err()["field"],
+        "scriptRevision"
+    );
+    assert_eq!(detail(&window)["draft"], original["draft"]);
     block_on(service.shutdown()).unwrap();
 }
 
@@ -154,17 +256,41 @@ fn script_preview_validates_before_save_and_preserves_the_approved_relay() {
         assert_eq!(detail(), original);
         assert_eq!(snapshot()["state"]["config"]["latestApply"], *prior_apply);
     }
-    let grant = script(
-        940,
-        &format!(
-            "async function main(config) {{ if (!config['proxy-providers']) throw Error('legacy input missing'); config['mixed-port'] = {}; return config; }}",
-            next.port(),
-        ),
+    let body = format!(
+        "async function main(config) {{ if (!config['proxy-providers']) throw Error('legacy input missing'); config['mixed-port'] = {}; return config; }}",
+        next.port(),
     );
+    let grant = script(940, &body);
     let receipt = preview(941, &grant).unwrap();
     assert_eq!(receipt["reply"]["kind"], "previewScript");
     assert_eq!(preview(941, &grant).unwrap_err()["field"], "scriptFile");
     assert_eq!(detail(), original);
+
+    let grant = write(
+        &window,
+        948,
+        "native",
+        json!({"kind":"selectScriptFile","saveFor":id}),
+    )
+    .unwrap();
+    let saved = write(
+        &window,
+        949,
+        "profiles",
+        json!({
+            "kind":"saveScript","id":id,"expected":draft_revision,"grant":grant["reply"]["grant"],
+        }),
+    )
+    .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let rerun = write(&window, 962, "profiles", json!({
+        "kind":"previewSavedScript","id":id,"expected":draft_revision,"scriptRevision":saved["reply"]["scriptRevision"],"content":yaml,
+    })).unwrap();
+    assert_eq!(rerun["reply"]["content"], receipt["reply"]["content"]);
+    assert_eq!(
+        detail()["reply"]["detail"]["draft"],
+        original["reply"]["detail"]["draft"]
+    );
 
     let (probe, _) = mpsc::channel();
     let (target, echo) = peer(probe);

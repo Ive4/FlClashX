@@ -4,7 +4,7 @@ import { Link } from 'react-router';
 
 import { newRequestId, type AppClient } from '../api/bridge';
 import type {
-  ActiveConfig, ProfileDetail, ProfileId, ProfileSummary, ReadRequest, SessionId,
+  ActiveConfig, ProfileAction, ProfileDetail, ProfileId, ProfileSummary, ReadRequest, SessionId,
 } from '../api/generated';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
@@ -19,6 +19,7 @@ import { wellFormedProfileText } from './profile-edit';
 import { useProfileDocument } from './use-profile-document';
 
 type Feedback = { message: string; error?: boolean };
+type ScriptOperation = 'file' | 'save' | 'saved';
 
 function EditForm({
   detail, client, enabled, subscriber, onSaved,
@@ -28,17 +29,19 @@ function EditForm({
   const [error, setError] = useState<string>();
   const script = useRef<symbol | null>(null);
   const editGeneration = useRef(0);
-  const [scriptPending, setScriptPending] = useState(false);
+  const [scriptPending, setScriptPending] = useState<ScriptOperation>();
   const [scriptStatus, setScriptStatus] = useState<Feedback>();
+  const [savedScriptRevision, setSavedScriptRevision] = useState(detail.savedScriptRevision);
   const editor = useProfileDocument({ client, detail, enabled, subscriber });
   const canRunScript = detail.draft.format === 'yaml' && detail.draft.resources.length === 0
     && !detail.issues.some((issue) => issue.field === 'ageCredential');
 
   useLayoutEffect(() => {
-    setScriptPending(false);
+    setScriptPending(undefined);
     setScriptStatus(undefined);
+    setSavedScriptRevision(detail.savedScriptRevision);
     return () => { script.current = null; };
-  }, [client, detail.summary.id, detail.summary.draftRevision, enabled, subscriber]);
+  }, [client, detail.summary.id, detail.summary.draftRevision, detail.savedScriptRevision, enabled, subscriber]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -75,43 +78,58 @@ function EditForm({
     }
   }
 
-  async function runScript() {
+  async function handleScript(operation: ScriptOperation) {
     const textarea = editor.textarea.current;
     if (!textarea || !enabled || !canRunScript || busy.current || script.current) return;
     const original = textarea.value;
-    if (!original.trim()) {
+    if (operation !== 'save' && !original.trim()) {
       setScriptStatus({ message: '请填写配置内容', error: true });
       return;
     }
-    const operation = Symbol();
+    const ticket = Symbol();
     const generation = editGeneration.current;
-    const current = () => script.current === operation && editGeneration.current === generation
-      && textarea.value === original;
-    script.current = operation;
-    setScriptPending(true);
+    const current = () => script.current === ticket && (operation === 'save'
+      || (editGeneration.current === generation && textarea.value === original));
+    script.current = ticket;
+    setScriptPending(operation);
     setScriptStatus(undefined);
     try {
-      const selected = await client.write({
-        requestId: newRequestId(), action: { kind: 'native', action: { kind: 'selectScriptFile' } },
-      });
-      if (!current() || selected.kind !== 'native' || selected.reply.kind !== 'file' || !selected.reply.grant) return;
+      const target = { id: detail.summary.id, expected: detail.summary.draftRevision };
+      let action: ProfileAction;
+      if (operation === 'saved') {
+        if (!savedScriptRevision) return;
+        action = { kind: 'previewSavedScript', ...target, scriptRevision: savedScriptRevision, content: wellFormedProfileText(original) };
+      } else {
+        const selected = await client.write({
+          requestId: newRequestId(), action: { kind: 'native', action: {
+            kind: 'selectScriptFile', ...(operation === 'save' ? { saveFor: target.id } : {}),
+          } },
+        });
+        if (!current() || selected.kind !== 'native' || selected.reply.kind !== 'file' || !selected.reply.grant) return;
+        const { grant } = selected.reply;
+        action = operation === 'save'
+          ? { kind: 'saveScript', ...target, grant, ...(savedScriptRevision ? { scriptRevision: savedScriptRevision } : {}) }
+          : { kind: 'previewScript', ...target, grant, content: wellFormedProfileText(original) };
+      }
       const result = await client.write({
-        requestId: newRequestId(),
-        action: { kind: 'profiles', action: {
-          kind: 'previewScript', id: detail.summary.id, expected: detail.summary.draftRevision,
-          grant: selected.reply.grant, content: wellFormedProfileText(original),
-        } },
+        requestId: newRequestId(), action: { kind: 'profiles', action },
       });
-      if (!current() || result.kind !== 'profiles' || result.reply.kind !== 'previewScript') return;
+      if (!current() || result.kind !== 'profiles') return;
+      if (result.reply.kind === 'saveScript') {
+        setSavedScriptRevision(result.reply.scriptRevision);
+        setScriptStatus({ message: 'JavaScript 已保存到此订阅' });
+        return;
+      }
+      if (result.reply.kind !== 'previewScript' && result.reply.kind !== 'previewSavedScript') return;
       textarea.value = result.reply.content;
       editor.changed(textarea.value);
       setScriptStatus({ message: '脚本结果已载入，请检查后保存草稿' });
     } catch (reason) {
       if (current()) setScriptStatus({ message: profileScriptError(reason), error: true });
     } finally {
-      if (script.current === operation) {
+      if (script.current === ticket) {
         script.current = null;
-        setScriptPending(false);
+        setScriptPending(undefined);
       }
     }
   }
@@ -150,8 +168,14 @@ function EditForm({
       <div className="flex flex-wrap justify-between gap-2">
         <Button type="button" variant="outline" disabled={!enabled || pending || !editor.ready}
           onClick={() => void editor.findBracket()}>跳转到匹配括号</Button>
-        {canRunScript && <Button type="button" variant="outline" disabled={!enabled || pending || scriptPending}
-          onClick={() => void runScript()}>{scriptPending ? '正在运行脚本' : '运行 JavaScript'}</Button>}
+        {canRunScript && <>
+          <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
+            onClick={() => void handleScript('file')}>{scriptPending === 'file' ? '正在运行脚本' : '运行 JavaScript'}</Button>
+          <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
+            onClick={() => void handleScript('save')}>{scriptPending === 'save' ? '正在保存脚本' : savedScriptRevision ? '替换已保存脚本' : '选择并保存脚本'}</Button>
+          {savedScriptRevision && <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
+            onClick={() => void handleScript('saved')}>{scriptPending === 'saved' ? '正在运行脚本' : '运行已保存脚本'}</Button>}
+        </>}
         <Button type="submit" disabled={!enabled || pending}>{pending ? '正在保存' : '保存'}</Button>
       </div>
     </form>

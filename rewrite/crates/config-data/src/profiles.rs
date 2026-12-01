@@ -279,6 +279,7 @@ impl ProfileStore {
         db(tx.execute_batch(PROFILE_CONFIG_SCHEMA))?;
         add_text_column(&tx, "profile_config_versions", "latest_apply")?;
         drafts::install_schema(&tx)?;
+        crate::saved_script::install_schema(&tx)?;
         add_text_column(&tx, "profile_drafts", "credential")?;
         if !column_exists(&tx, "profile_applied_sources", "draft_revision")? {
             db(tx.execute_batch(

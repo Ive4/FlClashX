@@ -11,8 +11,10 @@ use flclash_config_data::{
     Download, DownloadRequest, DownloadSettings, GrantedFile, ImportIdentity, ProfileIo,
     SUBSCRIPTION_USERINFO_HEADER, SourceAccessError, SubscriptionRoute,
 };
-use flclash_config_data::{LegacyAgeMigration, LegacyArchive, ProfileCodec};
-use flclash_contracts::model::{AppError, CredentialRef, ErrorCode, FileGrant};
+use flclash_config_data::{
+    LegacyAgeMigration, LegacyArchive, ProfileCodec, profile_script::MAX_SCRIPT_BYTES,
+};
+use flclash_contracts::model::{AppError, CredentialRef, ErrorCode, FileGrant, ProfileId};
 use flclash_desktop_host::AttachmentCredential;
 use reqwest::header::{AUTHORIZATION, CONTENT_DISPOSITION, LOCATION};
 use same_file::Handle;
@@ -22,7 +24,7 @@ use zeroize::Zeroizing;
 
 pub trait ProfileDialogs: Send + Sync {
     fn select_profile_file(&self) -> Option<PathBuf>;
-    fn select_script_file(&self) -> Option<PathBuf> {
+    fn select_script_file(&self, _save: bool) -> Option<PathBuf> {
         self.select_profile_file()
     }
     fn select_identity(&self, index: usize) -> Result<ImportIdentity, SourceAccessError>;
@@ -40,9 +42,13 @@ impl ProfileDialogs for SystemProfileDialogs {
             .pick_file()
     }
 
-    fn select_script_file(&self) -> Option<PathBuf> {
+    fn select_script_file(&self, save: bool) -> Option<PathBuf> {
         rfd::FileDialog::new()
-            .set_title("选择 JavaScript 脚本")
+            .set_title(if save {
+                "选择要保存到此订阅的 JavaScript 脚本"
+            } else {
+                "选择 JavaScript 脚本"
+            })
             .add_filter("JavaScript", &["js"])
             .pick_file()
     }
@@ -90,10 +96,13 @@ struct Grant {
     purpose: GrantPurpose,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 enum GrantPurpose {
     Profile,
-    Script(Option<AttachmentCredential>),
+    Script {
+        viewer: Option<AttachmentCredential>,
+        save_for: Option<ProfileId>,
+    },
 }
 
 struct LegacyFile {
@@ -150,6 +159,7 @@ impl NativeProfileIo {
         &self,
         path: PathBuf,
         viewer: Option<AttachmentCredential>,
+        save_for: Option<ProfileId>,
     ) -> Result<FileGrant, AppError> {
         if !path
             .extension()
@@ -158,7 +168,7 @@ impl NativeProfileIo {
         {
             return Err(script_file_error());
         }
-        self.grant_file(path, GrantPurpose::Script(viewer))
+        self.grant_file(path, GrantPurpose::Script { viewer, save_for })
             .map_err(|error| match error {
                 SourceAccessError::PermissionDenied => AppError {
                     code: ErrorCode::PermissionDenied,
@@ -205,25 +215,27 @@ impl NativeProfileIo {
         &self,
         token: &FileGrant,
         viewer: Option<AttachmentCredential>,
+        save_for: Option<&ProfileId>,
     ) -> Result<String, AppError> {
-        const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
         let file = {
             let mut grants = self.grants.lock().unwrap();
             grants.retain(|grant| grant.issued.elapsed() < Duration::from_secs(600));
+            let purpose = GrantPurpose::Script {
+                viewer,
+                save_for: save_for.cloned(),
+            };
             let index = grants
                 .iter()
-                .position(|grant| {
-                    &grant.token == token && grant.purpose == GrantPurpose::Script(viewer)
-                })
+                .position(|grant| &grant.token == token && grant.purpose == purpose)
                 .ok_or_else(script_file_error)?;
             grants.remove(index).expect("existing script grant").file
         };
         let mut script = String::new();
         FileReader { file, offset: 0 }
-            .take(MAX_SCRIPT_BYTES + 1)
+            .take(MAX_SCRIPT_BYTES as u64 + 1)
             .read_to_string(&mut script)
             .map_err(|_| script_file_error())?;
-        if script.len() as u64 > MAX_SCRIPT_BYTES {
+        if script.len() > MAX_SCRIPT_BYTES {
             return Err(script_file_error());
         }
         Ok(script)
@@ -521,23 +533,23 @@ mod tests {
         let io = NativeProfileIo::default();
         let owner = Uuid::new_v4().to_string().parse().unwrap();
         let other = Uuid::new_v4().to_string().parse().unwrap();
-        let script = io.grant_script(path.clone(), Some(owner)).unwrap();
+        let script = io.grant_script(path.clone(), Some(owner), None).unwrap();
         assert!(io.open_grant(&script).is_err());
         assert_eq!(
-            io.take_script(&script, Some(other))
+            io.take_script(&script, Some(other), None)
                 .unwrap_err()
                 .field
                 .as_deref(),
             Some("scriptFile")
         );
         assert!(
-            io.take_script(&script, Some(owner))
+            io.take_script(&script, Some(owner), None)
                 .unwrap()
                 .starts_with("function main")
         );
-        assert!(io.take_script(&script, Some(owner)).is_err());
+        assert!(io.take_script(&script, Some(owner), None).is_err());
         let generic = io.grant(path).unwrap();
-        assert!(io.take_script(&generic, Some(owner)).is_err());
+        assert!(io.take_script(&generic, Some(owner), None).is_err());
         assert!(io.open_grant(&generic).is_ok());
     }
     use std::{

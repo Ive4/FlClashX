@@ -58,6 +58,7 @@ export function profileScriptError(error: unknown) {
       case 'scriptTimeout': return 'JavaScript 执行超时';
       case 'scriptOutput': return '脚本结果未通过配置验证';
       case 'scriptBusy': return '另一脚本正在运行，请稍后重试';
+      case 'scriptRevision': return '已保存的脚本已变更，请重新打开编辑页';
     }
   }
   return errorMessage(error);

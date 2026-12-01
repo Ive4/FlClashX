@@ -185,6 +185,20 @@ pub enum ProfileAction {
         grant: FileGrant,
         content: String,
     },
+    SaveScript {
+        id: ProfileId,
+        expected: ProfileRevision,
+        #[serde(rename = "scriptRevision", skip_serializing_if = "Option::is_none")]
+        script_revision: Option<ProfileRevision>,
+        grant: FileGrant,
+    },
+    PreviewSavedScript {
+        id: ProfileId,
+        expected: ProfileRevision,
+        #[serde(rename = "scriptRevision")]
+        script_revision: ProfileRevision,
+        content: String,
+    },
     SetEnabled {
         ids: Vec<ProfileId>,
     },
@@ -253,12 +267,19 @@ pub enum BackupAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum NativeAction {
-    OpenPermission { capability: PermissionCapability },
+    OpenPermission {
+        capability: PermissionCapability,
+    },
     ScanQr {},
     SelectFile {},
-    SelectScriptFile {},
+    SelectScriptFile {
+        #[serde(rename = "saveFor", skip_serializing_if = "Option::is_none")]
+        save_for: Option<ProfileId>,
+    },
     PrepareClearData {},
-    ConfirmClearData { token: ClearDataToken },
+    ConfirmClearData {
+        token: ClearDataToken,
+    },
     Exit {},
 }
 
@@ -410,6 +431,19 @@ pub enum ProfileWriteReply {
     PreviewScript {
         id: ProfileId,
         expected: ProfileRevision,
+        content: ScriptPreviewContent,
+    },
+    SaveScript {
+        id: ProfileId,
+        expected: ProfileRevision,
+        #[serde(rename = "scriptRevision")]
+        script_revision: ProfileRevision,
+    },
+    PreviewSavedScript {
+        id: ProfileId,
+        expected: ProfileRevision,
+        #[serde(rename = "scriptRevision")]
+        script_revision: ProfileRevision,
         content: ScriptPreviewContent,
     },
     SetEnabled {

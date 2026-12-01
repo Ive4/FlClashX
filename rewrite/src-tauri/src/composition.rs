@@ -86,6 +86,11 @@ struct Service {
 
 struct StoredProfiles(Arc<ProfileStore>);
 
+enum ScriptSource {
+    File(FileGrant),
+    Saved(ProfileRevision),
+}
+
 #[async_trait]
 impl AppliedProfileSource for StoredProfiles {
     async fn applied_inputs(&self) -> Result<Option<ProfileInputs>, AppError> {
@@ -337,17 +342,35 @@ impl DesktopService {
         action: ProfileAction,
         viewer: Option<AttachmentCredential>,
     ) -> WriteResult {
-        if let ProfileAction::PreviewScript {
-            id,
-            expected,
-            grant,
-            content,
-        } = action
-        {
-            return self
-                .preview_script(id, expected, grant, content, viewer)
-                .await;
-        }
+        let action = match action {
+            ProfileAction::PreviewScript {
+                id,
+                expected,
+                grant,
+                content,
+            } => {
+                return self
+                    .preview_script(id, expected, ScriptSource::File(grant), content, viewer)
+                    .await;
+            }
+            ProfileAction::PreviewSavedScript {
+                id,
+                expected,
+                script_revision,
+                content,
+            } => {
+                return self
+                    .preview_script(
+                        id,
+                        expected,
+                        ScriptSource::Saved(script_revision),
+                        content,
+                        viewer,
+                    )
+                    .await;
+            }
+            action => action,
+        };
         let store = self.profiles()?;
         let dialogs = self.0.dialogs.clone();
         let service = self.0.clone();
@@ -383,11 +406,51 @@ impl DesktopService {
                     expected,
                     draft,
                 } => store.save_draft_request(id, profile_id, expected, draft)?,
+                ProfileAction::SaveScript {
+                    id: profile_id,
+                    expected,
+                    script_revision,
+                    grant,
+                } => {
+                    service.require_regular_host()?;
+                    let previous = script_revision.as_ref();
+                    let script_revision = match store.saved_script_receipt(
+                        &id,
+                        &profile_id,
+                        &expected,
+                        previous,
+                        &grant,
+                    )? {
+                        Some(revision) => revision,
+                        None => {
+                            let script = service.profile_io.take_script(
+                                &grant,
+                                viewer,
+                                Some(&profile_id),
+                            )?;
+                            check_viewer(&service.host, viewer)?;
+                            service.require_regular_host()?;
+                            store.save_script_request(
+                                id,
+                                &profile_id,
+                                &expected,
+                                previous,
+                                &grant,
+                                &script,
+                            )?
+                        }
+                    };
+                    ProfileWriteReply::SaveScript {
+                        id: profile_id,
+                        expected,
+                        script_revision,
+                    }
+                }
                 ProfileAction::SetEnabled { ids } => store.set_enabled_request(id, &ids)?,
                 ProfileAction::Apply { expected, revision } => ProfileWriteReply::Apply {
                     receipt: apply_profile(&service, &store, id, &expected, &revision)?,
                 },
-                ProfileAction::PreviewScript { .. } => {
+                ProfileAction::PreviewScript { .. } | ProfileAction::PreviewSavedScript { .. } => {
                     unreachable!("preview has no draft transaction")
                 }
             };
@@ -420,7 +483,7 @@ impl DesktopService {
         &self,
         id: ProfileId,
         expected: ProfileRevision,
-        grant: FileGrant,
+        script_source: ScriptSource,
         content: String,
         viewer: Option<AttachmentCredential>,
     ) -> WriteResult {
@@ -441,7 +504,10 @@ impl DesktopService {
             let _permit = permit;
             check_viewer(&service.host, viewer)?;
             service.require_regular_host()?;
-            let script = service.profile_io.take_script(&grant, viewer)?;
+            let script = match &script_source {
+                ScriptSource::File(grant) => service.profile_io.take_script(grant, viewer, None)?,
+                ScriptSource::Saved(revision) => store.saved_script(&id, revision)?,
+            };
             let source =
                 store.transform_script_draft(id.clone(), expected.clone(), &content, &script)?;
             check_viewer(&service.host, viewer)?;
@@ -476,13 +542,20 @@ impl DesktopService {
             check_viewer(&service.host, viewer)?;
             service.require_regular_host()?;
             store.ensure_script_draft(&id, &expected)?;
-            Ok(WriteReply::Profiles {
-                reply: ProfileWriteReply::PreviewScript {
+            let reply = match script_source {
+                ScriptSource::File(_) => ProfileWriteReply::PreviewScript {
                     id,
                     expected,
                     content,
                 },
-            })
+                ScriptSource::Saved(script_revision) => ProfileWriteReply::PreviewSavedScript {
+                    id,
+                    expected,
+                    script_revision,
+                    content,
+                },
+            };
+            Ok(WriteReply::Profiles { reply })
         })
         .await
     }
@@ -802,7 +875,7 @@ impl DesktopService {
             WriteAction::Backup {
                 action: BackupAction::Preview { .. }
             } | WriteAction::Native {
-                action: NativeAction::SelectFile {} | NativeAction::SelectScriptFile {}
+                action: NativeAction::SelectFile {} | NativeAction::SelectScriptFile { .. }
             }
         );
         if needs_regular_host {
@@ -896,7 +969,7 @@ impl DesktopService {
             } | WriteAction::Native {
                 action: NativeAction::Exit {}
                     | NativeAction::SelectFile {}
-                    | NativeAction::SelectScriptFile {}
+                    | NativeAction::SelectScriptFile { .. }
             } | WriteAction::Records {
                 action: RecordAction::Close { .. }
                     | RecordAction::CloseAll {}
@@ -976,30 +1049,33 @@ impl DesktopService {
                             request.action,
                             WriteAction::Native {
                                 action: NativeAction::SelectFile {}
-                                    | NativeAction::SelectScriptFile {}
+                                    | NativeAction::SelectScriptFile { .. }
                             }
                         ) =>
                         {
                             blocking(move || {
                                 check_viewer(&service.host, viewer)?;
                                 service.require_regular_host()?;
-                                let script = matches!(
-                                    request.action,
-                                    WriteAction::Native {
-                                        action: NativeAction::SelectScriptFile {}
-                                    }
-                                );
-                                let selected = if script {
-                                    service.dialogs.select_script_file()
+                                let script = if let WriteAction::Native {
+                                    action: NativeAction::SelectScriptFile { save_for },
+                                } = request.action
+                                {
+                                    Some(save_for)
                                 } else {
-                                    service.dialogs.select_profile_file()
+                                    None
+                                };
+                                let selected = match &script {
+                                    Some(save_for) => {
+                                        service.dialogs.select_script_file(save_for.is_some())
+                                    }
+                                    None => service.dialogs.select_profile_file(),
                                 };
                                 check_viewer(&service.host, viewer)?;
                                 service.require_regular_host()?;
                                 let grant = selected
                                     .map(|path| {
-                                        if script {
-                                            service.profile_io.grant_script(path, viewer)
+                                        if let Some(save_for) = script {
+                                            service.profile_io.grant_script(path, viewer, save_for)
                                         } else {
                                             service.profile_io.grant(path).map_err(|_| {
                                                 AppError::new(ErrorCode::PermissionDenied)

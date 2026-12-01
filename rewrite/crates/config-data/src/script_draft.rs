@@ -2,7 +2,7 @@ use flclash_contracts::{
     config::{ConfigFormat, ConfigSource, ResourceRef},
     model::{AppError, ErrorCode, ProfileId, ProfileRevision},
 };
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
 use crate::{
@@ -22,51 +22,8 @@ impl ProfileStore {
         id: &ProfileId,
         expected: &ProfileRevision,
     ) -> Result<(), AppError> {
-        let for_profile = |error| profile_error(error, id);
-        let number = profile_number(id).map_err(for_profile)?;
-        let (summary, source, cache_format, protected, resources) = self.read(|connection| {
-            let sql = format!(
-                "SELECT {DRAFT_FIELDS}, p.kind, c.format AS cache_format,
-                    (p.age_credential IS NOT NULL OR p.basic_credential IS NOT NULL
-                     OR c.credential IS NOT NULL OR c.proxy_password IS NOT NULL
-                     OR coalesce(substr(c.original, 1, length(?2)) = CAST(?2 AS BLOB), 0)
-                     OR coalesce(substr(c.original, 1, length(?3)) = CAST(?3 AS BLOB), 0)) AS protected,
-                    coalesce(d.resources, c.resources) AS resources
-                 {PROFILE_JOIN} {DRAFT_JOIN} WHERE p.id = ?1"
-            );
-            db(connection.query_row(&sql, params![number, AGE_ARMOR_HEADER, AGE_BINARY_HEADER], |row| {
-                Ok((
-                    summary_row(row)?,
-                    row.get::<_, i64>("kind")?,
-                    row.get::<_, Option<i64>>("cache_format")?.map(decode_format).transpose()?,
-                    row.get::<_, bool>("protected")?,
-                    json_column::<Vec<ResourceRef>>(row, "resources")?,
-                ))
-            }).optional())?.ok_or_else(|| missing_profile(id))
-        }).map_err(for_profile)?;
-        if summary.draft_revision != *expected {
-            return Err(for_profile(conflict("expected")));
-        }
-        if protected {
-            return Err(script_error(
-                id,
-                "scriptProtected",
-                ErrorCode::UnsupportedConfig,
-            ));
-        }
-        // A legacy Local row can be a passwordless generated proxy or an imported YAML file.
-        if (source != SourceKind::Remote as i64 && source != SourceKind::Custom as i64)
-            || cache_format != Some(ConfigFormat::Yaml)
-            || summary.format != ConfigFormat::Yaml
-            || resources.is_some_and(|resources| !resources.is_empty())
-        {
-            return Err(script_error(
-                id,
-                "scriptSource",
-                ErrorCode::UnsupportedConfig,
-            ));
-        }
-        Ok(())
+        let number = profile_number(id).map_err(|error| profile_error(error, id))?;
+        self.read(|connection| ensure_script_draft(connection, id, expected, number))
     }
 
     pub fn transform_script_draft(
@@ -124,6 +81,68 @@ impl ProfileStore {
     }
 }
 
+pub(crate) fn ensure_script_draft(
+    connection: &Connection,
+    id: &ProfileId,
+    expected: &ProfileRevision,
+    number: i64,
+) -> Result<(), AppError> {
+    let for_profile = |error| profile_error(error, id);
+    let (summary, source, cache_format, protected, resources) = {
+        let sql = format!(
+            "SELECT {DRAFT_FIELDS}, p.kind, c.format AS cache_format,
+                (p.age_credential IS NOT NULL OR p.basic_credential IS NOT NULL
+                 OR c.credential IS NOT NULL OR c.proxy_password IS NOT NULL
+                 OR coalesce(substr(c.original, 1, length(?2)) = CAST(?2 AS BLOB), 0)
+                 OR coalesce(substr(c.original, 1, length(?3)) = CAST(?3 AS BLOB), 0)) AS protected,
+                coalesce(d.resources, c.resources) AS resources
+             {PROFILE_JOIN} {DRAFT_JOIN} WHERE p.id = ?1"
+        );
+        db(connection
+            .query_row(
+                &sql,
+                params![number, AGE_ARMOR_HEADER, AGE_BINARY_HEADER],
+                |row| {
+                    Ok((
+                        summary_row(row)?,
+                        row.get::<_, i64>("kind")?,
+                        row.get::<_, Option<i64>>("cache_format")?
+                            .map(decode_format)
+                            .transpose()?,
+                        row.get::<_, bool>("protected")?,
+                        json_column::<Vec<ResourceRef>>(row, "resources")?,
+                    ))
+                },
+            )
+            .optional())?
+        .ok_or_else(|| missing_profile(id))
+    }
+    .map_err(for_profile)?;
+    if summary.draft_revision != *expected {
+        return Err(for_profile(conflict("expected")));
+    }
+    if protected {
+        return Err(script_error(
+            id,
+            "scriptProtected",
+            ErrorCode::UnsupportedConfig,
+        ));
+    }
+    // A legacy Local row can be a passwordless generated proxy or an imported YAML file.
+    if (source != SourceKind::Remote as i64 && source != SourceKind::Custom as i64)
+        || cache_format != Some(ConfigFormat::Yaml)
+        || summary.format != ConfigFormat::Yaml
+        || resources.is_some_and(|resources| !resources.is_empty())
+    {
+        return Err(script_error(
+            id,
+            "scriptSource",
+            ErrorCode::UnsupportedConfig,
+        ));
+    }
+    Ok(())
+}
+
 fn check_document(document: &Value) -> Result<(), ()> {
     let counts = ProfileCounts::from_document(document, false).map_err(|_| ())?;
     if counts.proxy_providers > 0 || counts.rule_providers > 0 {
@@ -132,7 +151,7 @@ fn check_document(document: &Value) -> Result<(), ()> {
     Ok(())
 }
 
-fn script_error(id: &ProfileId, field: &str, code: ErrorCode) -> AppError {
+pub(crate) fn script_error(id: &ProfileId, field: &str, code: ErrorCode) -> AppError {
     AppError {
         field: Some(field.into()),
         profile_id: Some(id.clone()),

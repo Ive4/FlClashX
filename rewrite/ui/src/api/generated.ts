@@ -434,6 +434,19 @@ export type ProfileWriteReply =
       kind: 'previewScript';
     }
   | {
+      expected: ProfileRevision;
+      id: ProfileId;
+      kind: 'saveScript';
+      scriptRevision: ProfileRevision;
+    }
+  | {
+      content: string;
+      expected: ProfileRevision;
+      id: ProfileId;
+      kind: 'previewSavedScript';
+      scriptRevision: ProfileRevision;
+    }
+  | {
       kind: 'setEnabled';
       list: ProfileList;
     }
@@ -630,6 +643,20 @@ export type ProfileAction =
       kind: 'previewScript';
     }
   | {
+      expected: ProfileRevision;
+      grant: FileGrant;
+      id: ProfileId;
+      kind: 'saveScript';
+      scriptRevision?: ProfileRevision | null;
+    }
+  | {
+      content: string;
+      expected: ProfileRevision;
+      id: ProfileId;
+      kind: 'previewSavedScript';
+      scriptRevision: ProfileRevision;
+    }
+  | {
       ids: ProfileId[];
       kind: 'setEnabled';
     }
@@ -726,6 +753,7 @@ export type NativeAction =
     }
   | {
       kind: 'selectScriptFile';
+      saveFor?: ProfileId | null;
     }
   | {
       kind: 'prepareClearData';
@@ -911,6 +939,7 @@ export interface ProfileSummary {
 export interface ProfileDetail {
   draft: ProfileDraft;
   issues: AppError[];
+  savedScriptRevision?: ProfileRevision | null;
   summary: ProfileSummary;
 }
 export interface ProfileDraft {

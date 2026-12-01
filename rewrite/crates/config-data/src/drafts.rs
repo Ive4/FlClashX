@@ -98,10 +98,11 @@ impl ProfileStore {
         self.read(|connection| {
             let sql = format!(
                 "SELECT {DRAFT_FIELDS}, coalesce(d.resources, c.resources) AS resources,
-                    {EDITOR_CONTENT} AS content, p.effective_draft_revision
+                    {EDITOR_CONTENT} AS content, p.effective_draft_revision,
+                    (SELECT revision FROM profile_scripts WHERE profile_id = p.id) AS script_revision
                  {PROFILE_JOIN} {DRAFT_JOIN} WHERE p.id = ?1"
             );
-            let (summary, draft, age_protected, effective) = db(connection
+            let (summary, draft, age_protected, effective, script_revision) = db(connection
                 .query_row(
                     &sql,
                     params![number, AGE_ARMOR_HEADER, AGE_BINARY_HEADER],
@@ -111,6 +112,7 @@ impl ProfileStore {
                             draft_row(row)?,
                             row.get_ref("content")? == ValueRef::Null,
                             row.get::<_, Option<i64>>("effective_draft_revision")?,
+                            row.get::<_, Option<i64>>("script_revision")?,
                         ))
                     },
                 )
@@ -128,6 +130,7 @@ impl ProfileStore {
                 summary,
                 draft,
                 issues,
+                saved_script_revision: script_revision.map(|revision| ProfileRevision(revision.to_string())),
             })
         })
         .map_err(for_profile)
