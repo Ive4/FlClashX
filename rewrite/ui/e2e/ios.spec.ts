@@ -716,7 +716,7 @@ test('previews legacy age subscriptions and confirms restoration explicitly', as
 test('opts into restoring User-Agent settings and selects a restored preset', async ({ page }) => {
   await page.goto('/settings/legacy-restore?fixture=connected');
   const profiles = page.getByRole('switch', { name: '订阅、缓存和本地配置' });
-  const userAgent = page.getByRole('switch', { name: '订阅下载 User-Agent 和预设' });
+  const userAgent = page.getByRole('switch', { name: '订阅下载设置（User-Agent、预设和 TLS 证书校验）' });
   await expect(profiles).toBeChecked();
   await expect(userAgent).not.toBeChecked();
   await profiles.click();
@@ -728,7 +728,7 @@ test('opts into restoring User-Agent settings and selects a restored preset', as
   const omission = page.getByText('备份中格式不支持的 User-Agent 预设已跳过。');
   await expect(omission).toBeVisible();
   await page.getByRole('button', { name: '确认恢复' }).click();
-  const viewSettings = page.getByRole('link', { name: '查看 User-Agent 和预设' });
+  const viewSettings = page.getByRole('link', { name: '查看订阅下载设置' });
   await expect(page.getByText('已保留当前的订阅 TLS 证书校验设置。')).toBeVisible();
   await expect(viewSettings).toBeVisible();
   await expect(omission).toBeVisible();
@@ -746,7 +746,7 @@ test('opts into restoring User-Agent settings and selects a restored preset', as
 test('requests an insecure legacy TLS setting only after reviewing its effect', async ({ page }) => {
   await page.goto('/settings/legacy-restore?fixture=connected');
   const select = page.getByRole('button', { name: '选择旧版数据库或备份' });
-  const settings = page.getByRole('switch', { name: '订阅下载 User-Agent 和预设' });
+  const settings = page.getByRole('switch', { name: '订阅下载设置（User-Agent、预设和 TLS 证书校验）' });
   const consent = page.getByRole('switch', { name: '同时关闭订阅下载的 TLS 证书校验' });
   await select.click();
   await expect(consent).toHaveCount(0);

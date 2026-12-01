@@ -148,9 +148,9 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
         />
       </div>
       <div className="flex items-center justify-between gap-3">
-        <label htmlFor="restore-user-agent">订阅下载 User-Agent 和预设</label>
+        <label htmlFor="restore-download-settings">订阅下载设置（User-Agent、预设和 TLS 证书校验）</label>
         <Switch
-          id="restore-user-agent"
+          id="restore-download-settings"
           checked={scope.settings}
           disabled={!canChoose}
           onCheckedChange={(value) => chooseScope('settings', value)}
@@ -178,7 +178,7 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
           <p role="status">已恢复 {stage.receipt.restoredProfileIds.length} 个配置</p>
           <Button asChild variant="outline"><Link to="/profiles">查看配置</Link></Button>
         </>}
-        {stage.scope.settings && <Button asChild variant="outline"><Link to="/settings/connection">查看 User-Agent 和预设</Link></Button>}
+        {stage.scope.settings && <Button asChild variant="outline"><Link to="/settings/connection">查看订阅下载设置</Link></Button>}
       </>}
       {issues.filter((issue) => issue.field !== 'legacyCertificateConsent').map((issue) => <p key={`${issue.field}:${issue.profile_id}`} role="status">{issueMessage(issue)}</p>)}
       {error && <p role="alert" className="text-error">{error}</p>}
