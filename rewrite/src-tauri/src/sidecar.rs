@@ -37,6 +37,7 @@ use uuid::Uuid;
 const RPC_TIMEOUT: Duration = Duration::from_secs(4);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(185);
 const EPHEMERAL_REWRITE: &str = "--ephemeral-rewrite";
+const VALIDATE_REWRITE: &str = "--validate-rewrite";
 
 type Ready = watch::Receiver<Option<Result<LeaseRpc, AppError>>>;
 type ActiveChild = Arc<Mutex<Option<(u32, Ready)>>>;
@@ -88,7 +89,7 @@ impl Sidecar {
         let mut command = Command::new(&self.executable);
         command
             .arg(address)
-            .arg(EPHEMERAL_REWRITE)
+            .arg(VALIDATE_REWRITE)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -119,7 +120,10 @@ impl Sidecar {
             let document: Value = serde_json::from_str(&candidate.compiled_content)
                 .map_err(|_| RpcError::Protocol)?;
             if rpc
-                .call("validateRewriteActivation", json!({"document":document}))
+                .call(
+                    "validateRewriteActivation",
+                    json!({"revision":candidate.revision,"document":document}),
+                )
                 .await?
                 != true
             {

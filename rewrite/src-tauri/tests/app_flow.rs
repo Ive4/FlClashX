@@ -1126,31 +1126,31 @@ fn stopped_apply_starts_and_reopens_on_the_exact_approved_draft() {
     drop(reservation);
     assert!(TcpStream::connect(old_addr).is_err());
 
-    let invalid_group = "proxy-groups: [{name: broken, type: select, proxies: [missing]}]";
-    let invalid = write(
-        &window,
-        897,
-        "profiles",
-        save(&first["reply"]["profile"]["draftRevision"], invalid_group),
-    )
-    .unwrap();
-    let invalid_revision = saved_revision();
-    assert_ne!(invalid_revision, approved_revision);
-    assert_eq!(
-        write(&window, 898, "profiles", apply(&invalid_revision)).unwrap_err()["code"],
-        "validation_failed"
-    );
-    write(
-        &window,
-        900,
-        "profiles",
-        save(&invalid["reply"]["profile"]["draftRevision"], "mode: bogus"),
-    )
-    .unwrap();
+    let invalid_drafts = [
+        (
+            "proxy-groups: [{name: broken, type: select, proxies: [missing]}]",
+            None,
+        ),
+        ("mode: bogus", Some("mode")),
+        ("rules: ['RULE-SET,missing,DIRECT', 'MATCH,DIRECT']", None),
+        (
+            "rules: ['UNKNOWN-KIND,example.invalid,DIRECT', 'MATCH,DIRECT']",
+            None,
+        ),
+    ];
+    let mut draft_revision = first["reply"]["profile"]["draftRevision"].clone();
+    for (request, (content, field)) in (897..).step_by(2).zip(invalid_drafts) {
+        let saved = write(&window, request, "profiles", save(&draft_revision, content)).unwrap();
+        draft_revision = saved["reply"]["profile"]["draftRevision"].clone();
+        let rejected =
+            write(&window, request + 1, "profiles", apply(&saved_revision())).expect_err(content);
+        assert_eq!(rejected["code"], "validation_failed");
+        if let Some(field) = field {
+            assert_eq!(rejected["field"], field);
+        }
+    }
     let pending_revision = saved_revision();
-    let rejected = write(&window, 901, "profiles", apply(&pending_revision)).unwrap_err();
-    assert_eq!(rejected["code"], "validation_failed");
-    assert_eq!(rejected["field"], "mode");
+    assert_ne!(pending_revision, approved_revision);
     assert_eq!(
         write(&window, 894, "profiles", apply(&approved_revision)).unwrap(),
         approved
@@ -1175,7 +1175,7 @@ fn stopped_apply_starts_and_reopens_on_the_exact_approved_draft() {
     assert_eq!(config()["savedRevision"], pending_revision);
     assert_eq!(config()["latestApply"], approved["reply"]["receipt"]);
     assert!(config()["runningRevision"].is_null());
-    write(&window, 899, "runtime", start).unwrap();
+    write(&window, 905, "runtime", start).unwrap();
     assert_eq!(config()["runningRevision"], approved_revision);
     drop(tunnel(new_addr, target));
     assert!(TcpStream::connect(old_addr).is_err());

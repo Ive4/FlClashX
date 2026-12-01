@@ -21,12 +21,12 @@ fn run() -> Result<()> {
         println!("{} {}", flclash::ENGINE, flclash::ENGINE_VERSION);
         return Ok(());
     }
-    let ephemeral_rewrite = std::env::args().nth(2).as_deref() == Some("--ephemeral-rewrite");
+    let mode = std::env::args().nth(2);
     flclash::runtime().block_on(async {
-        let core = if ephemeral_rewrite {
-            Core::new_ephemeral_rewrite()
-        } else {
-            Core::new()
+        let core = match mode.as_deref() {
+            Some("--validate-rewrite") => Core::new_rewrite_validator(),
+            Some("--ephemeral-rewrite") => Core::new_ephemeral_rewrite(),
+            _ => Core::new(),
         };
         let connection = ipc::connect(&address).await?;
         let cancel = CancellationToken::new();

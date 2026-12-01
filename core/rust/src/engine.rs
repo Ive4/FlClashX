@@ -1,11 +1,11 @@
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use axum::{
-    body::{to_bytes, Body},
+    Json, Router,
+    body::{Body, to_bytes},
     extract::{DefaultBodyLimit, State},
-    http::{header, Method, Request, StatusCode},
+    http::{Method, Request, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    Json, Router,
 };
 use base64::Engine as _;
 use dashmap::DashMap;
@@ -20,7 +20,7 @@ use meow_listener::{ListenerTasks, ShadowsocksListener, SnifferRuntime, SsObfsMo
 use meow_listener::{TunListener, TunReady};
 use meow_tunnel::{ProcessLookupMode, Tunnel};
 use parking_lot::RwLock;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -29,7 +29,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::{
     net::TcpListener,
-    sync::{broadcast, Mutex},
+    sync::{Mutex, broadcast},
     task::JoinHandle,
 };
 use tower::ServiceExt;
@@ -733,6 +733,15 @@ async fn reject_controller_config_mutation(
         })),
     )
         .into_response()
+}
+
+pub(crate) async fn validate_offline_config(document: &Value, home: &Path) -> Result<()> {
+    // meow's one-shot validation mode prevents ECH, DNS and geodata fetches.
+    meow_config::set_offline_validate(true);
+    meow_common::home_dir::set_home_dir(home.to_owned());
+    let raw = meow_config::parse_raw_yaml(&engine_yaml(document.clone(), home)?)?;
+    meow_config::build_config(raw, None).await?;
+    Ok(())
 }
 
 fn engine_yaml(mut document: Value, home: &Path) -> Result<String> {

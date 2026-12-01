@@ -45,7 +45,14 @@ pub struct Core {
     test_url: RwLock<String>,
     skip_certificates: std::sync::atomic::AtomicBool,
     geo_schedule: SyncMutex<GeoSchedule>,
-    ephemeral_rewrite: bool,
+    mode: RunMode,
+}
+
+#[derive(PartialEq, Eq)]
+enum RunMode {
+    Durable,
+    Ephemeral,
+    RewriteValidation,
 }
 
 struct GeoSchedule {
@@ -98,14 +105,23 @@ struct Traffic {
 
 impl Core {
     pub fn new() -> Arc<Self> {
-        Self::with_storage(false)
+        Self::with_mode(RunMode::Durable)
     }
 
     pub fn new_ephemeral_rewrite() -> Arc<Self> {
-        Self::with_storage(true)
+        Self::with_mode(RunMode::Ephemeral)
     }
 
-    fn with_storage(ephemeral_rewrite: bool) -> Arc<Self> {
+    pub fn new_rewrite_validator() -> Arc<Self> {
+        meow_config::set_external_plugins_allowed(false);
+        Self::with_mode(RunMode::RewriteValidation)
+    }
+
+    fn ephemeral_rewrite(&self) -> bool {
+        self.mode != RunMode::Durable
+    }
+
+    fn with_mode(mode: RunMode) -> Arc<Self> {
         let (logs, mut receiver) = broadcast::channel(256);
         let _ = tracing_subscriber::registry()
             .with(LogBroadcastLayer { tx: logs.clone() })
@@ -131,7 +147,7 @@ impl Core {
                 interval: Duration::from_secs(24 * 3600),
                 deadline: std::time::Instant::now(),
             }),
-            ephemeral_rewrite,
+            mode,
         });
         let weak = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -493,7 +509,7 @@ impl Core {
             file: None,
         };
         let bytes = protocol::encode(response);
-        if self.ephemeral_rewrite {
+        if self.ephemeral_rewrite() {
             if bytes.len() <= protocol::MAX_FRAME {
                 return bytes;
             }
@@ -595,7 +611,7 @@ impl Core {
                     &effective,
                     &home,
                     self.logs.clone(),
-                    self.ephemeral_rewrite,
+                    self.ephemeral_rewrite(),
                 )
                 .await?;
                 created = Some(Arc::clone(&engine));
@@ -686,7 +702,7 @@ impl Core {
         let path = self.home.read().join("config.yaml");
         let engine = self.engine.read().clone();
         if !update_only && request["recover"] == true {
-            if self.ephemeral_rewrite {
+            if self.ephemeral_rewrite() {
                 return Err(MethodError::new(
                     "unsupported_config",
                     "Core has no durable runtime config",
@@ -723,7 +739,7 @@ impl Core {
             .filter(|_| engine.is_some());
         if expected != running
             || expected.is_some_and(|prior| (prior.len(), prior) >= (revision.len(), revision))
-            || (!self.ephemeral_rewrite
+            || (!self.ephemeral_rewrite()
                 && engine.is_none()
                 && persisted_rewrite_config(&path)?.is_some())
         {
@@ -812,7 +828,7 @@ impl Core {
         path: &Path,
         document: &Value,
     ) -> protocol::Result<Option<profile::StagedFile>> {
-        if self.ephemeral_rewrite {
+        if self.ephemeral_rewrite() {
             Ok(None)
         } else {
             Ok(Some(profile::StagedFile::document(path, document)?))
@@ -916,6 +932,17 @@ impl Core {
     }
 
     async fn dispatch(&self, call: &Call, sequence: u64) -> protocol::Result<Value> {
+        if self.mode == RunMode::RewriteValidation
+            && !matches!(
+                call.method.as_str(),
+                "initClash" | "buildProfile" | "validateRewriteActivation" | "shutdown"
+            )
+        {
+            return Err(MethodError::new(
+                "unsupported_config",
+                "Validation Core is read-only",
+            ));
+        }
         let a = &call.arguments;
         match call.method.as_str() {
             "initClash" => {
@@ -934,7 +961,7 @@ impl Core {
                     ));
                 }
                 if !state.initialized {
-                    if !self.ephemeral_rewrite {
+                    if !self.ephemeral_rewrite() {
                         let responses = home.join("responses");
                         if responses.is_dir() {
                             for entry in std::fs::read_dir(&responses)
@@ -953,7 +980,7 @@ impl Core {
                     *self.home.write() = home;
                     state.initialized = true;
                 }
-                Ok(if self.ephemeral_rewrite {
+                Ok(if self.ephemeral_rewrite() {
                     json!({"runtime-storage":"memory"})
                 } else {
                     json!(true)
@@ -992,7 +1019,7 @@ impl Core {
                 if let Some(rewrite) = a.get("rewrite") {
                     return crate::fusion::build_rewrite(rewrite);
                 }
-                if self.ephemeral_rewrite {
+                if self.ephemeral_rewrite() {
                     return Err(MethodError::new(
                         "unsupported_config",
                         "Use revisioned build for this Core",
@@ -1005,28 +1032,54 @@ impl Core {
                 Ok(json!(path))
             }
             "validateRewriteActivation" => {
-                if !self.ephemeral_rewrite {
+                if self.mode != RunMode::RewriteValidation {
                     return Err(MethodError::new(
                         "unsupported_config",
-                        "Activation validation requires memory-only Core",
+                        "Activation validation requires a validation-only Core",
                     ));
                 }
-                let document = &a["document"];
-                if has_rewrite_metadata(document) {
+                let mut document = a["document"].clone();
+                if has_rewrite_metadata(&document) {
                     return Err(MethodError::new(
                         "invalid_arguments",
                         "Candidate contains a runtime revision",
                     ));
                 }
-                extras::validate(document)?;
-                extras::validate_rewrite_activation(document)?;
+                extras::validate(&document)?;
+                extras::validate_rewrite_activation(&document)?;
+                let providers = ["proxy-providers", "rule-providers"].iter().any(|key| {
+                    document[*key]
+                        .as_object()
+                        .is_some_and(|providers| !providers.is_empty())
+                });
+                let geodata_paths = ["mmdb-path", "asn-path", "geosite-path"]
+                    .iter()
+                    .any(|key| !document["geodata"][*key].is_null());
+                if providers || geodata_paths {
+                    return Err(MethodError::new(
+                        "unsupported_config",
+                        "Offline activation cannot validate external resources",
+                    )
+                    .details(json!({"path":"resources"})));
+                }
+                let home = self.home.read().clone();
+                if home.as_os_str().is_empty() {
+                    return Err(MethodError::new(
+                        "not_initialized",
+                        "Core has not been initialized",
+                    ));
+                }
+                document[REWRITE_REVISION] = json!(rewrite_revision(&a["revision"])?);
+                let mobile = cfg!(any(target_os = "android", target_env = "ohos"));
+                let effective = self.effective(&document, false, mobile)?;
+                crate::engine::validate_offline_config(&effective, &home).await?;
                 Ok(json!(true))
             }
             "setupConfig" => {
                 if let Some(rewrite) = a.get("rewrite") {
                     return Box::pin(self.apply_rewrite(rewrite, false)).await;
                 }
-                if self.ephemeral_rewrite {
+                if self.ephemeral_rewrite() {
                     return Err(MethodError::new(
                         "unsupported_config",
                         "Use revisioned setup for this Core",
