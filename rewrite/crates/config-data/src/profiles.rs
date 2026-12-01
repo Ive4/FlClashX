@@ -495,43 +495,40 @@ impl ProfileStore {
         if resources.is_some_and(|items| !items.is_empty()) {
             return Err(unsupported("resources"));
         }
-        if running {
-            let document = self
-                .codec
-                .parse_yaml(&source.content)
-                .map_err(|_| profile_error(invalid("content"), &draft.id))?;
-            if document["interface-name"]
-                .as_str()
-                .is_some_and(|name| !name.is_empty())
-            {
-                return Err(unsupported("interface-name"));
-            }
-            if document["proxies"]
-                .as_array()
-                .is_some_and(|proxies| proxies.iter().any(|proxy| !proxy["plugin"].is_null()))
-            {
-                return Err(unsupported("proxies.plugin"));
-            }
-            if document["proxy-providers"]
+        let document = self
+            .codec
+            .parse_yaml(&source.content)
+            .map_err(|_| profile_error(invalid("content"), &draft.id))?;
+        if document["interface-name"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty())
+        {
+            return Err(unsupported("interface-name"));
+        }
+        if document["proxies"]
+            .as_array()
+            .is_some_and(|proxies| proxies.iter().any(|proxy| !proxy["plugin"].is_null()))
+        {
+            return Err(unsupported("proxies.plugin"));
+        }
+        if document["proxy-providers"]
+            .as_object()
+            .is_some_and(|providers| !providers.is_empty())
+            || document["rule-providers"]
                 .as_object()
-                .is_some_and(|providers| !providers.is_empty())
-                || document["rule-providers"]
-                    .as_object()
-                    .is_some_and(|providers| {
-                        providers.values().any(|provider| {
-                            !matches!(provider["type"].as_str(), Some("http" | "inline"))
+                .is_some_and(|providers| {
+                    providers
+                        .values()
+                        .any(|provider| match provider["type"].as_str() {
+                            Some("inline") => false,
+                            Some("http") => !running,
+                            _ => true,
                         })
-                    })
-            {
-                return Err(unsupported("resources"));
-            }
-            if ["mmdb-path", "asn-path", "geosite-path"]
+                })
+            || ["mmdb-path", "asn-path", "geosite-path"]
                 .iter()
                 .any(|path| !document["geodata"][*path].is_null())
-            {
-                return Err(unsupported("resources"));
-            }
-        } else if source.counts.proxy_providers > 0 || source.counts.rule_providers > 0 {
+        {
             return Err(unsupported("resources"));
         }
         Ok(source)

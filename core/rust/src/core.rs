@@ -3,6 +3,7 @@ use crate::{
     events::Events,
     extras, probe, profile,
     protocol::{self, Call, MethodError, Response},
+    provider_cache::ProviderCache,
 };
 use anyhow::Context;
 use futures::FutureExt;
@@ -64,6 +65,7 @@ struct GeoSchedule {
 pub(crate) struct State {
     pub(crate) document: Value,
     previous_activation: Option<PreviousActivation>,
+    provider_cache: Option<ProviderCache>,
     listening: bool,
     initialized: bool,
 }
@@ -146,6 +148,7 @@ impl Core {
             state: Mutex::new(State {
                 document: json!({}),
                 previous_activation: None,
+                provider_cache: None,
                 listening: false,
                 initialized: false,
             }),
@@ -689,7 +692,7 @@ impl Core {
             }
         };
         if let Some(providers) = providers {
-            providers.keep();
+            providers.keep(state.provider_cache.as_mut());
             engine.resume_provider_refresh();
         }
         *self.engine.write() = Some(Arc::clone(&engine));
@@ -1057,6 +1060,9 @@ impl Core {
                     ));
                 }
                 if !state.initialized {
+                    if self.mode == RunMode::Ephemeral && state.provider_cache.is_none() {
+                        state.provider_cache = Some(ProviderCache::acquire(&home)?);
+                    }
                     if !self.ephemeral_rewrite() {
                         let responses = home.join("responses");
                         if responses.is_dir() {

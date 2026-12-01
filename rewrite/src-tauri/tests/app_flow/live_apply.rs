@@ -482,3 +482,73 @@ fn authored_http_provider_is_validated_and_applied_to_a_live_session() {
     peer.abort();
     echo.abort();
 }
+
+#[test]
+#[ignore = "requires the verified packaged Core sidecar"]
+fn stopped_authored_inline_rules_reopen_and_route_without_an_external_resource() {
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().into(),
+        selections: Default::default(),
+    });
+    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let local = reservation.local_addr().unwrap();
+    drop(reservation);
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = super::peer(probe);
+
+    let (app, window, service) =
+        profile_window_with_core(home.path(), core.clone(), dialogs.clone());
+    let import = write(
+        &window,
+        1370,
+        "profiles",
+        json!({
+            "kind":"import","items":[{"kind":"text","content":"rules: ['MATCH,REJECT']"}],
+        }),
+    )
+    .unwrap();
+    let profile = &import["reply"]["results"][0]["profile"];
+    let id = &profile["id"];
+    write(
+        &window,
+        1371,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[id]}),
+    )
+    .unwrap();
+    write(&window, 1372, "profiles", json!({
+        "kind":"saveDraft","id":id,"expected":profile["draftRevision"],
+        "draft":{"label":"Offline rules","format":"yaml","resources":[],"content":format!(
+            "mixed-port: {}\nrule-providers:\n  local: {{ type: inline, behavior: ipcidr, payload: [127.0.0.1/32] }}\nrules: ['RULE-SET,local,DIRECT','MATCH,REJECT']",
+            local.port()
+        )},
+    })).unwrap();
+    let next =
+        invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap()["state"]["config"]["savedRevision"]
+            .clone();
+    let result = write(
+        &window,
+        1373,
+        "profiles",
+        json!({"kind":"apply","expected":next,"revision":next}),
+    );
+    assert_eq!(result.unwrap()["reply"]["receipt"]["effect"], "draftOnly");
+    assert!(TcpStream::connect(local).is_err());
+
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    write(
+        &window,
+        1374,
+        "runtime",
+        json!({"kind":"setConnection","running":true}),
+    )
+    .unwrap();
+    drop(tunnel(local, target));
+    block_on(service.shutdown()).unwrap();
+    echo.abort();
+}

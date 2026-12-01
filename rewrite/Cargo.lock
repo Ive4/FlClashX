@@ -1681,6 +1681,7 @@ version = "0.1.0"
 dependencies = [
  "age",
  "async-trait",
+ "chrono",
  "flclash-config-data",
  "flclash-contracts",
  "flclash-core-adapter",
@@ -3142,7 +3143,7 @@ dependencies = [
 [[package]]
 name = "meow-common"
 version = "0.28.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=c4c454e9fea59f3b9aba938c6d73a2d20e61d297#c4c454e9fea59f3b9aba938c6d73a2d20e61d297"
+source = "git+https://github.com/Ive4/meow-rs.git?rev=aa12b01b86a6c5b955ac7b354587df5e40a6725b#aa12b01b86a6c5b955ac7b354587df5e40a6725b"
 dependencies = [
  "async-trait",
  "bytes",

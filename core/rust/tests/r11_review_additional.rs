@@ -807,3 +807,142 @@ rules: ['MATCH,exit']
     second_task.abort();
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn provider_cache_reclaims_only_superseded_snapshots_after_cold_activation() {
+    let home = tempfile::tempdir().unwrap();
+    let source = home.path().join("nodes.yaml");
+    let nodes =
+        |name| format!("proxies: [{{name: {name}, type: socks5, server: 127.0.0.1, port: 1080}}]");
+    let (first_peer, first_server) = peer(
+        "proxies: [{name: alpha, type: socks5, server: 127.0.0.1, port: 1081}]",
+        None,
+    )
+    .await;
+    let (second_peer, second_server) = peer(
+        "proxies: [{name: beta, type: socks5, server: 127.0.0.1, port: 1082}]",
+        None,
+    )
+    .await;
+    let profile = |address| {
+        json!({
+            "proxy-providers":{
+                "nodes":{"type":"file","path":"nodes.yaml"},
+                "feed":{"type":"http","url":format!("http://{address}/feed"),"interval":3600},
+            },
+            "rules":["MATCH,DIRECT"],
+        })
+    };
+    let init = json!({"home-dir":home.path()});
+    let core = Core::new_ephemeral_rewrite();
+    assert_eq!(
+        call(&core, "initClash", init.clone()).await["result"]["runtime-storage"],
+        "memory"
+    );
+    std::fs::write(&source, nodes("dormant")).unwrap();
+    let dormant = compile(
+        &core,
+        json!([{"id":"2","yaml":profile(first_peer).to_string()}]),
+    )
+    .await;
+    assert_eq!(
+        activate(&core, None, "1", &dormant).await["result"]["runningRevision"],
+        "1"
+    );
+    let dormant_path = Path::new(
+        call(&core, "getExternalProvider", json!("flclash-2-nodes")).await["result"]["path"]
+            .as_str()
+            .unwrap(),
+    )
+    .to_path_buf();
+
+    let older = compile(
+        &core,
+        json!([{"id":"1","yaml":profile(first_peer).to_string()}]),
+    )
+    .await;
+    std::fs::write(&source, nodes("older")).unwrap();
+    let applied = activate(&core, Some("1"), "2", &older).await;
+    assert_eq!(applied["result"]["runningRevision"], "2", "{applied}");
+    let old_file = Path::new(
+        call(&core, "getExternalProvider", json!("flclash-1-nodes")).await["result"]["path"]
+            .as_str()
+            .unwrap(),
+    )
+    .to_path_buf();
+    let old_http = Path::new(
+        call(&core, "getExternalProvider", json!("flclash-1-feed")).await["result"]["path"]
+            .as_str()
+            .unwrap(),
+    )
+    .to_path_buf();
+    let foreign = home
+        .path()
+        .join("providers/rewrite")
+        .join(format!("{}.yaml", "a".repeat(64)));
+    std::fs::write(&foreign, "foreign").unwrap();
+
+    std::fs::write(&source, nodes("newer")).unwrap();
+    let newer = compile(
+        &core,
+        json!([{"id":"1","yaml":profile(second_peer).to_string()}]),
+    )
+    .await;
+    let result = call(&core, "setupConfig", json!({"rewrite":{
+        "expected":"2","revision":"3","retainPrevious":true,"document":newer["result"]["document"],
+    }})).await;
+    assert_eq!(result["result"]["runningRevision"], "3", "{result}");
+    assert!(old_file.is_file() && old_http.is_file());
+    let before_exit = call(&core, "rollbackRewriteActivation", json!({"revision":"3"})).await;
+    assert_eq!(before_exit["result"], true, "{before_exit}");
+    assert_eq!(
+        call(&core, "getExternalProvider", json!("flclash-1-nodes")).await["result"]["path"],
+        old_file.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        activate(&core, Some("2"), "4", &newer).await["result"]["runningRevision"],
+        "4"
+    );
+
+    let concurrent = Core::new_ephemeral_rewrite();
+    let collision = call(&concurrent, "initClash", init.clone()).await;
+    assert_eq!(
+        collision["error"]["code"], "version_conflict",
+        "{collision}"
+    );
+    assert!(old_file.is_file() && old_http.is_file());
+    core.shutdown().await;
+    drop(core);
+
+    first_server.abort();
+    second_server.abort();
+    let _ = first_server.await;
+    let _ = second_server.await;
+    let reopened = Core::new_ephemeral_rewrite();
+    assert_eq!(
+        call(&reopened, "initClash", init).await["result"]["runtime-storage"],
+        "memory"
+    );
+    assert!(old_file.is_file() && old_http.is_file());
+    std::fs::remove_file(&source).unwrap();
+    let failed = activate(&reopened, None, "4", &newer).await;
+    assert!(failed["error"].is_object(), "{failed}");
+    assert!(old_file.is_file() && old_http.is_file());
+
+    std::fs::write(&source, nodes("newer")).unwrap();
+    let resumed = activate(&reopened, None, "4", &newer).await;
+    assert_eq!(resumed["result"]["runningRevision"], "4", "{resumed}");
+    let current = call(&reopened, "getExternalProviders", Value::Null).await;
+    for row in current["result"].as_array().unwrap() {
+        assert!(Path::new(row["path"].as_str().unwrap()).is_file(), "{row}");
+    }
+    assert!(
+        !old_file.exists() && !old_http.exists(),
+        "superseded cache remained"
+    );
+    assert!(!home.path().join("config.yaml").exists());
+    assert!(dormant_path.is_file());
+    assert_eq!(std::fs::read_to_string(foreign).unwrap(), "foreign");
+    assert_eq!(std::fs::read_to_string(source).unwrap(), nodes("newer"));
+    reopened.shutdown().await;
+}

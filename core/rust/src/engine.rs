@@ -159,11 +159,11 @@ impl Engine {
         if let Some(binding) = &interface_binding {
             binding.commit();
         }
-        let router = meow_api::routes::create_router(Arc::clone(&state));
         let router = if ephemeral_rewrite {
-            router.layer(DefaultBodyLimit::max(crate::protocol::MAX_FRAME * 2))
+            meow_api::routes::create_embedded_router(Arc::clone(&state), home.to_owned())
+                .layer(DefaultBodyLimit::max(crate::protocol::MAX_FRAME * 2))
         } else {
-            router
+            meow_api::routes::create_router(Arc::clone(&state))
         };
         Ok(Arc::new(Self {
             router,

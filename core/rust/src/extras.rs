@@ -3,6 +3,7 @@ use crate::{
     engine::Engine,
     profile,
     protocol::{self, MethodError},
+    provider_cache::{self, PathsByProvider, ProviderCache},
 };
 use anyhow::{Context, Result, bail};
 use meow_config::raw;
@@ -425,15 +426,20 @@ pub(crate) fn validate_offline_resources(document: &Value) -> protocol::Result<(
     {
         return Err(unsupported("proxies.plugin"));
     }
-    let providers = PROVIDER_SECTIONS.iter().any(|key| {
-        document[*key]
+    let external_providers = document["proxy-providers"]
+        .as_object()
+        .is_some_and(|providers| !providers.is_empty())
+        || document["rule-providers"]
             .as_object()
-            .is_some_and(|providers| !providers.is_empty())
-    });
+            .is_some_and(|providers| {
+                providers
+                    .values()
+                    .any(|provider| provider["type"] != "inline")
+            });
     let geodata_paths = ["mmdb-path", "asn-path", "geosite-path"]
         .iter()
         .any(|key| !document["geodata"][*key].is_null());
-    if providers || geodata_paths {
+    if external_providers || geodata_paths {
         return Err(unsupported("resources"));
     }
     Ok(())
@@ -1061,9 +1067,24 @@ pub(crate) fn bind_rewrite_provider_files(document: &mut Value) {
 #[derive(Default)]
 pub(crate) struct ProviderStage {
     created: Vec<PathBuf>,
+    owned: PathsByProvider,
+    used: PathsByProvider,
 }
 
 impl ProviderStage {
+    fn protects(&mut self, home: &Path, section: &str, name: &str, path: &Path) {
+        let used = self
+            .used
+            .entry(provider_cache::provider_id(section, name))
+            .or_default();
+        used.extend(provider_cache::cache_name(home, path));
+        if let Ok(actual) = path.canonicalize() {
+            if let Ok(home) = home.canonicalize() {
+                used.extend(provider_cache::cache_name(&home, &actual));
+            }
+        }
+    }
+
     fn materialize(
         &mut self,
         provider: &CandidateProvider<'_>,
@@ -1079,8 +1100,31 @@ impl ProviderStage {
         Ok(())
     }
 
-    pub(crate) fn keep(mut self) {
+    fn materialize_owned(
+        &mut self,
+        home: &Path,
+        provider: &CandidateProvider<'_>,
+        target: PathBuf,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.protects(home, provider.section, provider.name, &target);
+        let before = self.created.len();
+        let filename = provider_cache::cache_name(home, &target);
+        self.materialize(provider, target, bytes)?;
+        if self.created.len() > before {
+            self.owned
+                .entry(provider_cache::provider_id(provider.section, provider.name))
+                .or_default()
+                .extend(filename);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn keep(mut self, cache: Option<&mut ProviderCache>) {
         self.created.clear();
+        if let Some(cache) = cache {
+            cache.settle(&self.used, std::mem::take(&mut self.owned));
+        }
     }
 }
 
@@ -1293,6 +1337,9 @@ pub(crate) async fn stage_rewrite_providers(
         })
         .collect::<protocol::Result<Vec<_>>>()?;
     let mut stage = ProviderStage::default();
+    for provider in &providers {
+        stage.protects(&home, provider.section, provider.name, &provider.path);
+    }
     if providers.is_empty() {
         return Ok(stage);
     }
@@ -1326,7 +1373,7 @@ pub(crate) async fn stage_rewrite_providers(
             let target = provider_path(core, &json!({"path":relative}), provider.name)
                 .map_err(|error| annotate_provider(error, provider.section, provider.name))?;
             stage
-                .materialize(provider, target, &bytes)
+                .materialize_owned(&home, provider, target, &bytes)
                 .map_err(|error| provider.error(error))?;
             files[provider.section][provider.name] = json!(relative);
         }
@@ -1351,6 +1398,7 @@ pub(crate) async fn stage_rewrite_providers(
         }
         let mut cache_hit = false;
         for _ in 0..2 {
+            stage.protects(&home, provider.section, provider.name, &provider.path);
             if !provider.path.exists() {
                 break;
             }
@@ -1447,6 +1495,7 @@ pub(crate) async fn stage_rewrite_providers(
         let rules = Arc::get_mut(&mut rules).context("Provider validation retained payloads")?;
         for index in repaired {
             let provider = &http_providers[index];
+            stage.protects(&home, provider.section, provider.name, &provider.path);
             let bytes = if provider.path.exists() {
                 provider
                     .read_payload(&provider.path)
@@ -1462,7 +1511,7 @@ pub(crate) async fn stage_rewrite_providers(
     for (index, bytes) in new_caches {
         let provider = &http_providers[index];
         stage
-            .materialize(provider, provider.path.clone(), &bytes)
+            .materialize_owned(&home, provider, provider.path.clone(), &bytes)
             .map_err(|error| provider.error(error))?;
     }
     if files.as_object().is_some_and(|files| !files.is_empty()) {

@@ -19,6 +19,7 @@ pub mod ownership;
 pub mod probe;
 pub mod profile;
 pub mod protocol;
+mod provider_cache;
 pub mod service_checks;
 pub mod socket_policy;
 pub mod tun_routes;
