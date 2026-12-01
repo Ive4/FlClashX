@@ -163,7 +163,7 @@ extension _ControllerEditPipeline on CodeForgeController {
         (_isOnBufferedLine(start, end) ||
             getLineAtOffset(start) == getLineAtOffset(end));
     if (onOneLine) {
-      _editLine(start, end, inserted, selectionAfter);
+      _editLine(start, end, normalizeRopeText(inserted), selectionAfter);
     } else {
       _editRope(start, end, inserted, selectionAfter);
     }
@@ -223,9 +223,10 @@ extension _ControllerEditPipeline on CodeForgeController {
         (_recordsUndo && safeStart < safeEnd
             ? _rope.substring(safeStart, safeEnd)
             : '');
+    final replacement = normalizeRopeText(insert);
     final lines = _spliceRope(safeStart, safeEnd, () {
       if (safeStart < safeEnd) _rope.delete(safeStart, safeEnd);
-      if (insert.isNotEmpty) _rope.insert(safeStart, insert);
+      if (replacement.isNotEmpty) _rope.insert(safeStart, replacement);
     });
     final added = _rope.length - length + safeEnd - safeStart;
     _currentVersion++;
@@ -234,7 +235,7 @@ extension _ControllerEditPipeline on CodeForgeController {
     _recordChange(
       safeStart,
       deletedText,
-      insert,
+      replacement,
       before,
       _selection,
       removed: safeEnd - safeStart,

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:code_forge/code_forge.dart';
+import 'package:code_forge/code_forge/rope.dart' show backgroundTextLength;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -364,6 +365,86 @@ void main() {
     undo.redo();
     expect(controller.text, 'b: 2\n');
   });
+
+  test('text inputs repair isolated surrogates before caching', () async {
+    final input = String.fromCharCodes([
+      0xfeff,
+      0xd800,
+      0x1f600,
+      0xdc00,
+      0x0d,
+      0x0a,
+    ]);
+    const expected = '\uFEFF\uFFFD😀\uFFFD\n';
+    final controller = CodeForgeController()..text = input;
+    addTearDown(controller.dispose);
+
+    expect(controller.text, expected);
+    expect(await controller.readText(), expected);
+    expect(await controller.readBytes(), utf8.encode(expected));
+
+    final document = await CodeForgeDocument.fromText(input);
+    addTearDown(document.dispose);
+    controller.load(document);
+    expect(controller.text, expected);
+    expect(await controller.readText(), expected);
+  });
+
+  testWidgets('a buffered edit repairs isolated surrogates before flush', (
+    tester,
+  ) async {
+    final controller = CodeForgeController()..text = 'a';
+    await pumpEditor(tester, controller);
+    await focusEditor(tester);
+    controller.selection = const TextSelection.collapsed(offset: 1);
+    await tester.pump();
+
+    final input = String.fromCharCodes([0xd800, 0x1f600, 0xdc00]);
+    await sendDeltas(tester, [textDelta('a', input, 1, 1)]);
+    expect(controller.isBufferActive, isTrue);
+    expect(controller.text, 'a\uFFFD😀\uFFFD');
+    expect(controller.selection.extentOffset, 4);
+
+    await settle(tester);
+    expect(controller.text, 'a\uFFFD😀\uFFFD');
+  });
+
+  test(
+    'readText uses the scalar threshold and readBytes retains BOMs',
+    () async {
+      final controller = CodeForgeController();
+      addTearDown(controller.dispose);
+
+      for (final length in [backgroundTextLength - 1, backgroundTextLength]) {
+        final text = '\uFEFF\uFEFF${'😀' * (length - 2)}';
+        final document = await CodeForgeDocument.fromText(text);
+        controller.load(document);
+        document.dispose();
+
+        expect(controller.length, length);
+        expect(await controller.readBytes(), utf8.encode(text));
+        expect(
+          await controller.readText(),
+          length < backgroundTextLength ? text : text.substring(1),
+        );
+      }
+    },
+  );
+
+  test(
+    'byte input rejects an encoded surrogate in one chunk or many',
+    () async {
+      for (final prefix in [0, 1 << 18]) {
+        final bytes = Uint8List(prefix + 3)
+          ..fillRange(0, prefix, 0x61)
+          ..setAll(prefix, [0xed, 0xa0, 0x80]);
+        await expectLater(
+          CodeForgeDocument.fromUtf8(bytes),
+          throwsFormatException,
+        );
+      }
+    },
+  );
 
   group('loading a large document', () {
     final document = 'a: 1\r\n' * 40000;

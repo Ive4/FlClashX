@@ -9,6 +9,10 @@ import 'package:go_api/go_api.dart';
 const backgroundTextLength = 1 << 17;
 
 const _uploadChunkBytes = 1 << 18;
+final _isolatedSurrogate = RegExp(r'[\uD800-\uDFFF]', unicode: true);
+
+String normalizeRopeText(String text) =>
+    text.replaceAll(_isolatedSurrogate, '\uFFFD');
 
 typedef RopeFold = ({int startLine, int endLine});
 typedef RopeGuide = ({
@@ -20,7 +24,10 @@ typedef RopeGuide = ({
 
 class Rope {
   Rope([String initialText = ''])
-    : this._(GoApi.invoke('editor.create', {'text': initialText}) as int);
+    : this._(
+        GoApi.invoke('editor.create', {'text': normalizeRopeText(initialText)})
+            as int,
+      );
 
   Rope._(int id) : _id = id {
     _finalizer.attach(this, id, detach: this);
@@ -114,7 +121,7 @@ class Rope {
     'original': original._handle,
     'start': spliceStart,
     'length': spliceLength,
-    'text': spliceText,
+    'text': normalizeRopeText(spliceText),
   });
 
   int get length => _length ??= _invoke<int>('length');
@@ -133,7 +140,10 @@ class Rope {
       _readText('slice', {'start': start, 'end': end ?? length});
 
   void insert(int position, String text) {
-    _invoke<Object?>('insert', {'index': position, 'text': text});
+    _invoke<Object?>('insert', {
+      'index': position,
+      'text': normalizeRopeText(text),
+    });
     _length = _lineCount = null;
   }
 

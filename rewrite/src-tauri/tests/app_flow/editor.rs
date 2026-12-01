@@ -242,6 +242,34 @@ fn registered_profile_editor_fences_utf16_versions_editors_and_reopened_windows(
     let (enter, entered) = mpsc::channel();
     let (resume, resumed) = oneshot::channel();
     *backend.pause.lock().unwrap() = Some((enter, resumed));
+    let cancelled_id = Uuid::new_v4();
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| old.write(cancelled_id, "editor", open.clone()));
+        entered.recv_timeout(WAIT).unwrap();
+        old.write(
+            Uuid::new_v4(),
+            "editor",
+            json!({"kind":"release","document":cancelled_id}),
+        )
+        .unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(
+            pending.join().unwrap().unwrap_err()["code"],
+            "stale_session"
+        );
+        assert_eq!(
+            old.query(cancelled_id, 0, 1, start).unwrap_err()["code"],
+            "stale_session"
+        );
+        assert_eq!(
+            old.write(cancelled_id, "editor", open.clone()).unwrap_err()["code"],
+            "stale_session"
+        );
+    });
+
+    let (enter, entered) = mpsc::channel();
+    let (resume, resumed) = oneshot::channel();
+    *backend.pause.lock().unwrap() = Some((enter, resumed));
     let pending_id = Uuid::new_v4();
     std::thread::scope(|scope| {
         let pending = scope.spawn(|| old.write(pending_id, "editor", open.clone()));

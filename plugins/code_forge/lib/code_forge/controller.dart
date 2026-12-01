@@ -370,7 +370,7 @@ class CodeForgeController implements DeltaTextInputClient {
 
   /// Keeps the undo history; a caller loading another file clears it.
   set text(String newText) {
-    final document = normalizeLineBreaks(newText);
+    final document = normalizeRopeText(normalizeLineBreaks(newText));
     _replaceDocument(Rope(document), cachedText: document);
   }
 

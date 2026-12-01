@@ -15,7 +15,9 @@ final class CodeForgeDocument {
 
   static Future<CodeForgeDocument> fromText(String text) async {
     if (text.length < backgroundTextLength) {
-      final document = CodeForgeController.normalizeLineBreaks(text);
+      final document = normalizeRopeText(
+        CodeForgeController.normalizeLineBreaks(text),
+      );
       return CodeForgeDocument._(Rope(document), document);
     }
     return fromUtf8(await Isolate.run(() => utf8.encode(text)));
