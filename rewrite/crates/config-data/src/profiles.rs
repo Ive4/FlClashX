@@ -394,7 +394,7 @@ impl ProfileStore {
                     ))
                 },
             ))?;
-            let receipt = receipt.unwrap_or_else(|| ApplyReceipt {
+            let mut receipt = receipt.unwrap_or_else(|| ApplyReceipt {
                 saved_revision: applied.clone(),
                 running_revision: None,
                 active_source_ids: Vec::new(),
@@ -407,6 +407,7 @@ impl ProfileStore {
             {
                 return Err(storage_error());
             }
+            receipt.active_source_ids.clear();
             Ok((saved, Some((primary, receipt))))
         })
     }

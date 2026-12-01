@@ -399,7 +399,8 @@ fn imported_age_profile_uses_its_applied_order_after_reopening_the_host() {
 
     std::fs::remove_file(home.path().join("local.age")).unwrap();
     identity.entry.delete_credential().unwrap();
-    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    let (app, window, service) =
+        profile_window_with_core(home.path(), core.clone(), dialogs.clone());
     persisted.push(runtime_config.exists());
     let failure = write(&window, 859, "runtime", start.clone()).unwrap_err();
     assert_eq!(failure["code"], "permission_denied");
@@ -407,12 +408,61 @@ fn imported_age_profile_uses_its_applied_order_after_reopening_the_host() {
     assert_eq!(failed["state"]["phase"]["kind"], "failed");
     assert!(failed["state"]["config"]["runningRevision"].is_null());
     identity.entry.set_password(CLASSIC_IDENTITY).unwrap();
-    let started = write(&window, 860, "runtime", start);
+    let started = write(&window, 860, "runtime", start.clone());
     let running = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
     persisted.push(runtime_config.exists());
     let relayed = started
         .is_ok()
         .then(|| std::panic::catch_unwind(|| tunnel(proxy, target)));
+    write(&window, 861, "runtime", stop).unwrap();
+    let stopped = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    assert_eq!(stopped["state"]["config"]["activeSourceIds"], json!([]));
+    identity.entry.delete_credential().unwrap();
+    let replacement = write(
+        &window,
+        862,
+        "profiles",
+        json!({"kind":"import","items":[{
+            "kind":"text","content":format!("mixed-port: {}\nrules: ['MATCH,DIRECT']", proxy.port())
+        }]}),
+    )
+    .unwrap();
+    let healthy = &replacement["reply"]["results"][0]["profile"]["id"];
+    let selected = write(
+        &window,
+        863,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[healthy]}),
+    )
+    .unwrap();
+    assert_eq!(selected["reply"]["list"]["enabledIds"], json!([healthy]));
+    let snapshot = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    let next_revision = &snapshot["state"]["config"]["savedRevision"];
+    let next = write(
+        &window,
+        864,
+        "profiles",
+        json!({"kind":"apply","revision":next_revision,"expected":next_revision}),
+    )
+    .unwrap();
+    assert_eq!(next["reply"]["receipt"]["activeSourceIds"], json!([]));
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    let reopened = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    assert_eq!(reopened["state"]["config"]["primaryProfile"], *healthy);
+    assert_eq!(
+        reopened["state"]["config"]["latestApply"],
+        next["reply"]["receipt"]
+    );
+    assert_eq!(reopened["state"]["config"]["activeSourceIds"], json!([]));
+    let restarted = write(&window, 865, "runtime", start);
+    let relayed_replacement = restarted
+        .is_ok()
+        .then(|| std::panic::catch_unwind(|| tunnel(proxy, target)));
+    let latest = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    persisted.push(runtime_config.exists());
     block_on(service.shutdown()).unwrap();
     persisted.push(runtime_config.exists());
     echo.abort();
@@ -432,6 +482,16 @@ fn imported_age_profile_uses_its_applied_order_after_reopening_the_host() {
     );
     assert_eq!(running["state"]["config"]["runningRevision"], *revision);
     assert_ne!(running["state"]["config"]["savedRevision"], *revision);
+    assert_eq!(
+        restarted.unwrap()["reply"]["receipt"]["disposition"],
+        "applied"
+    );
+    drop(relayed_replacement.unwrap().unwrap());
+    assert_eq!(latest["state"]["config"]["runningRevision"], *next_revision);
+    assert_eq!(
+        latest["state"]["config"]["activeSourceIds"],
+        json!([healthy])
+    );
 }
 
 #[test]

@@ -734,7 +734,7 @@ impl DesktopHost {
         let receipt = ApplyReceipt {
             saved_revision: revision.clone(),
             running_revision: None,
-            active_source_ids: config.active_source_ids.clone(),
+            active_source_ids: Vec::new(),
             issues: Vec::new(),
             effect: ApplyEffect::DraftOnly,
         };
@@ -1626,6 +1626,7 @@ impl Worker {
             state.lease_confirmed = false;
             let mut config = state.snapshot.state.config.clone();
             config.running_revision = None;
+            config.active_source_ids.clear();
             state.publish(
                 &self.shared.events,
                 RuntimeDelta::Applied {
