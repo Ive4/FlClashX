@@ -586,3 +586,57 @@ async fn requires_an_applied_revision_and_leaves_log_export_to_its_owner() {
     );
     rpc.assert_finished();
 }
+
+#[tokio::test]
+async fn dns_observations_keep_a_bounded_partial_page_and_do_not_guess_an_initiator() {
+    let rpc = ScriptedRpc::new(current(
+        "getDnsCacheObservations",
+        Value::Null,
+        json!({
+            "observedAt": START,
+            "entries": [
+                {"domain":"fixture-a.test","answers":["192.0.2.10","192.0.2.10"]},
+                {"domain":"Fixture-A.TEST.","answers":["192.0.2.10"]},
+                {"domain":"fixture-b.test","answers":["2001:db8::1"]},
+            ],
+        }),
+    ));
+    let snapshot = CoreRecords::new(&rpc, &config())
+        .capture_dns()
+        .await
+        .unwrap();
+    let mut query = RecordsQuery {
+        feed: RecordFeed::Dns,
+        limit: 1,
+        ..active_query()
+    };
+    let first = snapshot.page(&query).unwrap();
+    assert_eq!(first.completeness, FeedCompleteness::Partial);
+    assert_eq!(first.rows.len(), 1);
+    query.cursor = first.cursor;
+    let second = snapshot.page(&query).unwrap();
+    assert_eq!(second.rows.len(), 1);
+    assert!(second.cursor.is_none());
+    query.cursor = None;
+    query.filters.search = Some("192.0.2.10".into());
+    let selected = snapshot.page(&query).unwrap();
+    let [
+        RecordRow::Dns {
+            id,
+            domain,
+            initiator,
+            answers,
+            ..
+        },
+    ] = selected.rows.as_slice()
+    else {
+        panic!("expected the matching DNS observation");
+    };
+    assert_eq!(domain, "fixture-a.test");
+    assert_eq!(answers, &["192.0.2.10"]);
+    assert!(initiator.is_none());
+    assert_eq!(snapshot.detail(id).as_ref(), selected.rows.first());
+    query.filters.application_id = Some(APP.into());
+    assert!(snapshot.page(&query).unwrap().rows.is_empty());
+    rpc.assert_finished();
+}

@@ -1,5 +1,7 @@
 #![cfg(windows)]
 
+#[path = "app_flow/dns_records.rs"]
+mod dns_records;
 #[path = "app_flow/editor.rs"]
 mod editor;
 #[path = "app_flow/legacy_archive.rs"]

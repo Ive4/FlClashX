@@ -21,14 +21,14 @@ use flclash_contracts::{
     wire::{
         BackupAction, BackupReply, NativeAction, NativeReply, ProfileAction, ProfileQuery,
         ProfileReadReply, ProfileWriteReply, ReadReply, ReadRequest, RecordAction, RecordQuery,
-        RecordReadReply, RuntimeAction, RuntimeWriteReply, ScriptPreviewContent, SettingsAction,
-        SettingsWriteReply, WriteAction, WriteReply, WriteRequest,
+        RecordReadReply, RecordWriteReply, RuntimeAction, RuntimeWriteReply, ScriptPreviewContent,
+        SettingsAction, SettingsWriteReply, WriteAction, WriteReply, WriteRequest,
     },
 };
 use flclash_core_adapter::{
     RustCoreClient,
     nodes::CoreNodes,
-    records::{ConnectionSnapshot, CoreRecords},
+    records::{CoreRecords, RecordSnapshot},
 };
 use flclash_desktop_host::{
     AppliedProfileSource, AttachmentCredential, BackgroundHost, BootConfig, DesktopHost,
@@ -93,7 +93,7 @@ impl AppliedProfileSource for StoredProfiles {
 
 struct Capture {
     lease: LeaseIdentity,
-    snapshot: ConnectionSnapshot,
+    snapshot: RecordSnapshot,
 }
 
 type WriteResult = Result<WriteReply, AppError>;
@@ -1108,7 +1108,10 @@ impl Service {
     }
 
     async fn records(&self, request: RecordQuery) -> Result<ReadReply, AppError> {
-        if matches!(&request, RecordQuery::Page { query } if !matches!(query.feed, RecordFeed::Active | RecordFeed::Recent))
+        if matches!(&request, RecordQuery::Page { query }
+            if query.feed == RecordFeed::Logs
+                || query.feed == RecordFeed::Dns
+                    && !matches!(self.host.snapshot().state.phase, RuntimePhase::Running {}))
         {
             return Ok(ReadReply::Records {
                 reply: RecordReadReply::Page {
@@ -1146,7 +1149,12 @@ impl Service {
                 RecordQuery::Detail { id } => captures
                     .iter()
                     .rev()
-                    .filter(|capture| capture.snapshot.feed() == RecordFeed::Recent)
+                    .filter(|capture| {
+                        matches!(
+                            capture.snapshot.feed(),
+                            RecordFeed::Recent | RecordFeed::Dns
+                        )
+                    })
                     .find_map(|capture| capture.snapshot.detail(id))
                     .map(|row| Ok(RecordReadReply::Detail { row })),
             }
@@ -1157,10 +1165,11 @@ impl Service {
                 let records = CoreRecords::new(&rpc, config);
                 match request {
                     RecordQuery::Page { query } => {
-                        let result = if query.feed == RecordFeed::Recent {
-                            records.capture_recent().await
-                        } else {
-                            records.capture_active().await
+                        let result = match query.feed {
+                            RecordFeed::Active => records.capture_active().await,
+                            RecordFeed::Recent => records.capture_recent().await,
+                            RecordFeed::Dns => records.capture_dns().await,
+                            RecordFeed::Logs => unreachable!("logs are handled before Core access"),
                         };
                         self.ensure_current(&live, &rpc)?;
                         let snapshot = result?;
@@ -1183,6 +1192,9 @@ impl Service {
                         RecordReadReply::Page { page }
                     }
                     RecordQuery::Detail { id } => {
+                        if id.starts_with("dns:") {
+                            return Err(AppError::new(ErrorCode::ValidationFailed));
+                        }
                         let result = records.capture_active().await;
                         self.ensure_current(&live, &rpc)?;
                         let row = match result?.detail(&id) {
@@ -1255,10 +1267,18 @@ impl Service {
                         reply: RuntimeWriteReply::Core { reply },
                     })
             }
-            WriteAction::Records { action } => CoreRecords::new(&rpc, config)
-                .apply_action(action)
-                .await
-                .map(|reply| WriteReply::Records { reply }),
+            WriteAction::Records { action } => {
+                let result = CoreRecords::new(&rpc, config).apply_action(action).await;
+                self.ensure_current(live, &rpc)?;
+                let reply = result?;
+                if matches!(reply, RecordWriteReply::DnsCleared {}) {
+                    self.captures
+                        .lock()
+                        .unwrap()
+                        .retain(|capture| capture.snapshot.feed() != RecordFeed::Dns);
+                }
+                Ok(WriteReply::Records { reply })
+            }
             _ => Err(AppError::new(ErrorCode::UnsupportedConfig)),
         };
         self.ensure_current(live, &rpc)?;

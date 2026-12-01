@@ -126,7 +126,10 @@ function RecordsFeed({ client, session, enabled, feed }: Props & { feed: RecordF
   });
   const page = read.kind === 'success' && read.reply.kind === 'records' && read.reply.reply.kind === 'page'
     ? read.reply.reply.page : null;
-  const write = useRecordWrite(client, enabled, () => setRefresh((value) => value + 1));
+  const write = useRecordWrite(client, enabled, () => {
+    if (feed === 'dns') setCursors([null]);
+    setRefresh((value) => value + 1);
+  });
 
   function filter(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

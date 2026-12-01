@@ -33,22 +33,29 @@ impl<'a> CoreRecords<'a> {
         Self { rpc, config }
     }
 
-    pub async fn capture_active(&self) -> Result<ConnectionSnapshot, AppError> {
+    pub async fn capture_active(&self) -> Result<RecordSnapshot, AppError> {
         self.capture(RecordFeed::Active, "getConnections").await
     }
 
-    pub async fn capture_recent(&self) -> Result<ConnectionSnapshot, AppError> {
+    pub async fn capture_recent(&self) -> Result<RecordSnapshot, AppError> {
         self.capture(RecordFeed::Recent, "getRecentConnections")
             .await
+    }
+
+    pub async fn capture_dns(&self) -> Result<RecordSnapshot, AppError> {
+        let (revision, reply) = self
+            .call_current("getDnsCacheObservations", Value::Null)
+            .await?;
+        Ok(RecordSnapshot::decode_dns(revision.clone(), reply)?)
     }
 
     async fn capture(
         &self,
         feed: RecordFeed,
         method: &'static str,
-    ) -> Result<ConnectionSnapshot, AppError> {
+    ) -> Result<RecordSnapshot, AppError> {
         let (revision, reply) = self.call_current(method, Value::Null).await?;
-        Ok(ConnectionSnapshot::decode(revision.clone(), feed, reply)?)
+        Ok(RecordSnapshot::decode(revision.clone(), feed, reply)?)
     }
 
     pub async fn apply_action(&self, action: RecordAction) -> Result<RecordWriteReply, AppError> {
@@ -123,17 +130,17 @@ impl<'a> CoreRecords<'a> {
 /// One capture. The host retains it for continuation and checks its revision
 /// and lease before serving a page or detail.
 #[derive(Debug)]
-pub struct ConnectionSnapshot {
+pub struct RecordSnapshot {
     id: u64,
     revision: ProfileRevision,
     feed: RecordFeed,
     upload_total: ByteCount,
     download_total: ByteCount,
-    rows: Vec<CapturedConnection>,
+    rows: Vec<CapturedRecord>,
     completeness: FeedCompleteness,
 }
 
-impl ConnectionSnapshot {
+impl RecordSnapshot {
     fn decode(revision: ProfileRevision, feed: RecordFeed, reply: Value) -> Result<Self, RpcError> {
         let reply: ConnectionsReply =
             serde_json::from_value(reply).map_err(|_| RpcError::Protocol)?;
@@ -149,12 +156,16 @@ impl ConnectionSnapshot {
         let mut completeness = FeedCompleteness::Complete;
         for tracker in reply.connections {
             if let Some(row) = CapturedConnection::from_tracker(tracker)? {
-                rows.push(row);
+                rows.push(CapturedRecord::Connection(row));
             } else {
                 completeness = FeedCompleteness::Partial;
             }
         }
-        rows.sort_unstable_by(|a, b| a.started.cmp(&b.started).then_with(|| a.id.cmp(&b.id)));
+        rows.sort_unstable_by(|a, b| {
+            a.observed()
+                .cmp(&b.observed())
+                .then_with(|| a.id().cmp(b.id()))
+        });
         Ok(Self {
             id: NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed),
             revision,
@@ -163,6 +174,48 @@ impl ConnectionSnapshot {
             download_total: ByteCount(reply.download_total.to_string()),
             rows,
             completeness,
+        })
+    }
+
+    fn decode_dns(revision: ProfileRevision, reply: Value) -> Result<Self, RpcError> {
+        let DnsCacheObservations {
+            observed_at,
+            entries,
+        } = serde_json::from_value(reply).map_err(|_| RpcError::Protocol)?;
+        let observed = parse_timestamp(&observed_at).ok_or(RpcError::Protocol)?;
+        let id = NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed);
+        let mut rows = Vec::with_capacity(entries.len());
+        let mut present = HashSet::new();
+        for DnsCacheEntry {
+            domain,
+            mut answers,
+        } in entries
+        {
+            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+            if domain.is_empty() || answers.is_empty() {
+                continue;
+            }
+            answers.sort_unstable();
+            answers.dedup();
+            if !present.insert((domain.clone(), answers.clone())) {
+                continue;
+            }
+            rows.push(CapturedRecord::Dns {
+                id: format!("dns:{id:x}:{:x}", rows.len()),
+                observed,
+                observed_at: observed_at.clone(),
+                domain,
+                answers,
+            });
+        }
+        Ok(Self {
+            id,
+            revision,
+            feed: RecordFeed::Dns,
+            upload_total: ByteCount("0".into()),
+            download_total: ByteCount("0".into()),
+            rows,
+            completeness: FeedCompleteness::Partial,
         })
     }
 
@@ -192,7 +245,7 @@ impl ConnectionSnapshot {
     pub fn detail(&self, id: &str) -> Option<RecordRow> {
         self.rows
             .iter()
-            .find(|row| row.id == id)
+            .find(|row| row.id() == id)
             .map(|row| row.project(self.feed == RecordFeed::Active))
     }
 
@@ -238,6 +291,67 @@ impl ConnectionSnapshot {
             rows,
             completeness: self.completeness,
         })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DnsCacheObservations {
+    observed_at: String,
+    entries: Vec<DnsCacheEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DnsCacheEntry {
+    domain: String,
+    answers: Vec<IpAddr>,
+}
+
+#[derive(Debug)]
+enum CapturedRecord {
+    Connection(CapturedConnection),
+    Dns {
+        id: String,
+        observed: Timestamp,
+        observed_at: String,
+        domain: String,
+        answers: Vec<IpAddr>,
+    },
+}
+
+impl CapturedRecord {
+    fn id(&self) -> &str {
+        match self {
+            Self::Connection(row) => &row.id,
+            Self::Dns { id, .. } => id,
+        }
+    }
+
+    fn observed(&self) -> Timestamp {
+        match self {
+            Self::Connection(row) => row.started,
+            Self::Dns { observed, .. } => *observed,
+        }
+    }
+
+    fn project(&self, active: bool) -> RecordRow {
+        match self {
+            Self::Connection(row) => row.project(active),
+            Self::Dns {
+                id,
+                observed_at,
+                domain,
+                answers,
+                ..
+            } => RecordRow::Dns {
+                id: id.clone(),
+                observed_at: observed_at.clone(),
+                domain: domain.clone(),
+                initiator: None,
+                answers: answers.iter().map(ToString::to_string).collect(),
+            },
+        }
     }
 }
 
@@ -362,23 +476,39 @@ impl<'a> PageFilters<'a> {
         })
     }
 
-    fn matches(&self, row: &CapturedConnection) -> bool {
-        self.application_id
-            .is_none_or(|id| row.application_id.as_deref() == Some(id))
-            && self
-                .range
-                .is_none_or(|(from, until)| from <= row.started && row.started < until)
-            && self.search.as_deref().is_none_or(|text| {
-                row.id.contains(text)
-                    || row.destination.to_lowercase().contains(text)
-                    || row
-                        .destination_ip
-                        .is_some_and(|ip| ip.to_string().contains(text))
-                    || row
-                        .application_id
-                        .as_ref()
-                        .is_some_and(|id| id.to_lowercase().contains(text))
-            })
+    fn matches(&self, row: &CapturedRecord) -> bool {
+        if self
+            .range
+            .is_some_and(|(from, until)| !(from <= row.observed() && row.observed() < until))
+        {
+            return false;
+        }
+        match row {
+            CapturedRecord::Connection(row) => {
+                self.application_id
+                    .is_none_or(|id| row.application_id.as_deref() == Some(id))
+                    && self.search.as_deref().is_none_or(|text| {
+                        row.id.contains(text)
+                            || row.destination.to_lowercase().contains(text)
+                            || row
+                                .destination_ip
+                                .is_some_and(|ip| ip.to_string().contains(text))
+                            || row
+                                .application_id
+                                .as_ref()
+                                .is_some_and(|id| id.to_lowercase().contains(text))
+                    })
+            }
+            CapturedRecord::Dns {
+                domain, answers, ..
+            } => {
+                self.application_id.is_none()
+                    && self.search.as_deref().is_none_or(|text| {
+                        domain.contains(text)
+                            || answers.iter().any(|ip| ip.to_string().contains(text))
+                    })
+            }
+        }
     }
 }
 

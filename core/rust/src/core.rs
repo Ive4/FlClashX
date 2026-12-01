@@ -1523,7 +1523,22 @@ impl Core {
                     .close_connection_if_active(id);
                 Ok(json!(closed))
             }
+            "getDnsCacheObservations" => {
+                let _state = self.state.lock().await;
+                let engine = self.active()?;
+                let observed_at = extras::now_rfc3339();
+                let entries = engine
+                    .state
+                    .tunnel
+                    .resolver()
+                    .dns_results(None, 1024)
+                    .into_iter()
+                    .map(|entry| json!({"domain":entry.name,"answers":entry.ips}))
+                    .collect::<Vec<_>>();
+                Ok(json!({"observedAt":observed_at,"entries":entries}))
+            }
             "clearDnsCache" => {
+                let _state = self.state.lock().await;
                 self.active()?.state.tunnel.resolver().clear_cache();
                 Ok(json!(true))
             }
