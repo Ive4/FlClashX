@@ -311,6 +311,7 @@ impl DesktopService {
         let store = self.profiles()?;
         let dialogs = self.0.dialogs.clone();
         let host = self.0.host.clone();
+        let core = self.0.core.clone();
         let admission = self.admit_profile_write(&id)?;
         let permit = self.0.profile_writes.clone().lock_owned().await;
         blocking(move || {
@@ -318,7 +319,9 @@ impl DesktopService {
             check_viewer(&host, viewer)?;
             let updates_selection = matches!(
                 action,
-                ProfileAction::SetEnabled { .. } | ProfileAction::Refresh { .. }
+                ProfileAction::SetEnabled { .. }
+                    | ProfileAction::Refresh { .. }
+                    | ProfileAction::SaveDraft { .. }
             );
             let reply = match action {
                 ProfileAction::Import { items } => {
@@ -343,7 +346,7 @@ impl DesktopService {
                 } => store.save_draft_request(id, profile_id, expected, draft)?,
                 ProfileAction::SetEnabled { ids } => store.set_enabled_request(id, &ids)?,
                 ProfileAction::Apply { expected, revision } => ProfileWriteReply::Apply {
-                    receipt: apply_stopped_profile(&host, &store, id, &expected, &revision)?,
+                    receipt: apply_stopped_profile(&host, &store, &core, id, &expected, &revision)?,
                 },
             };
             if updates_selection {
@@ -390,6 +393,7 @@ async fn blocking<T: Send + 'static>(
 fn apply_stopped_profile(
     host: &DesktopHost,
     store: &ProfileStore,
+    core: &Sidecar,
     id: RequestId,
     expected: &ProfileRevision,
     revision: &ProfileRevision,
@@ -398,11 +402,12 @@ fn apply_stopped_profile(
         return Ok(receipt);
     }
     let pending = host.reserve_stopped_profile_apply(expected, revision)?;
-    let inputs = store.inputs(revision.clone(), Default::default(), profile_rules())?;
+    let (inputs, authored) =
+        store.stopped_apply_candidate(revision, Default::default(), profile_rules())?;
     let primary = inputs
         .enabled_ids
-        .into_iter()
-        .next()
+        .first()
+        .cloned()
         .ok_or_else(|| AppError {
             field: Some("enabledIds".into()),
             ..AppError::new(ErrorCode::ValidationFailed)
@@ -413,6 +418,10 @@ fn apply_stopped_profile(
             profile_id: Some(primary),
             ..AppError::new(ErrorCode::ValidationFailed)
         });
+    }
+    if !authored.is_empty() {
+        tokio::runtime::Handle::current()
+            .block_on(core.validate_stopped_profile(inputs, &authored))?;
     }
     let receipt = store.apply_enabled_request(id, expected, pending.receipt())?;
     pending.commit(primary);

@@ -974,6 +974,206 @@ fn profile_selection_and_stopped_apply_replay_without_restoring_a_superseded_dra
 }
 
 #[test]
+fn stopped_apply_rejects_an_invalid_enabled_draft_without_replacing_the_approved_generation() {
+    let home = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().join("unused-profile"),
+        selections: Default::default(),
+    });
+    let (app, window, service) = profile_window(home.path(), dialogs.clone());
+    let imported = write(
+        &window,
+        851,
+        "profiles",
+        json!({"kind":"import","items":[{"kind":"text","content":"mode: rule"}]}),
+    )
+    .unwrap();
+    let profile = &imported["reply"]["results"][0]["profile"];
+    let id = &profile["id"];
+    write(
+        &window,
+        852,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[id]}),
+    )
+    .unwrap();
+    let snapshot = || invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    let state = snapshot();
+    let initial_revision = &state["state"]["config"]["savedRevision"];
+    let initial_apply =
+        json!({"kind":"apply","revision":initial_revision,"expected":initial_revision});
+    let approved = write(&window, 853, "profiles", initial_apply.clone()).unwrap();
+
+    let label_only = json!({
+        "kind":"saveDraft","id":id,"expected":profile["draftRevision"],
+        "draft":{"format":"yaml","label":"Renamed","content":"mode: rule","resources":[]}
+    });
+    let mut events = service.events();
+    let renamed = write(&window, 854, "profiles", label_only).unwrap();
+    assert_eq!(
+        snapshot()["state"]["config"]["savedRevision"],
+        *initial_revision
+    );
+    assert!(events.try_recv().is_err());
+
+    let save = json!({
+        "kind":"saveDraft","id":id,"expected":renamed["reply"]["profile"]["draftRevision"],
+        "draft":{"format":"yaml","label":"Renamed","content":"proxies: [","resources":[]}
+    });
+    let draft = write(&window, 855, "profiles", save.clone()).unwrap();
+    let state = snapshot();
+    let revision = &state["state"]["config"]["savedRevision"];
+    assert_ne!(revision, initial_revision);
+    assert!(events.try_recv().is_ok());
+    assert_eq!(write(&window, 855, "profiles", save).unwrap(), draft);
+    assert!(events.try_recv().is_err());
+
+    let apply = json!({"kind":"apply","revision":revision,"expected":revision});
+    let rejected = write(&window, 856, "profiles", apply).unwrap_err();
+    assert_eq!(rejected["code"], "validation_failed");
+    assert_eq!(rejected["profile_id"], *id);
+    assert_eq!(
+        snapshot()["state"]["config"]["latestApply"],
+        approved["reply"]["receipt"]
+    );
+
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+    let (_app, window, service) = profile_window(home.path(), dialogs);
+    assert_eq!(
+        write(&window, 853, "profiles", initial_apply).unwrap(),
+        approved
+    );
+    let reopened = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    assert_eq!(reopened["state"]["config"]["savedRevision"], *revision);
+    assert_eq!(
+        reopened["state"]["config"]["latestApply"],
+        approved["reply"]["receipt"]
+    );
+    assert!(reopened["state"]["config"]["runningRevision"].is_null());
+    block_on(service.shutdown()).unwrap();
+}
+
+#[test]
+#[ignore = "requires the verified packaged Core sidecar"]
+fn stopped_apply_starts_and_reopens_on_the_exact_approved_draft() {
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().join("unused-profile"),
+        selections: Default::default(),
+    });
+    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let old_addr = reservation.local_addr().unwrap();
+    let second_reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let new_addr = second_reservation.local_addr().unwrap();
+    let original = format!("mixed-port: {}\nrules: ['MATCH,DIRECT']\n", old_addr.port());
+    let edited = format!("mixed-port: {}\nrules: ['MATCH,DIRECT']\n", new_addr.port());
+    let (app, window, service) =
+        profile_window_with_core(home.path(), core.clone(), dialogs.clone());
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    let imported = write(
+        &window,
+        891,
+        "profiles",
+        json!({"kind":"import","items":[{"kind":"text","content":original}]}),
+    )
+    .unwrap();
+    let profile = &imported["reply"]["results"][0]["profile"];
+    let id = &profile["id"];
+    let saved_revision = || {
+        invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap()["state"]["config"]["savedRevision"]
+            .clone()
+    };
+    let save = |expected: &Value, content: &str| {
+        json!({"kind":"saveDraft","id":id,"expected":expected,
+            "draft":{"format":"yaml","label":"Edited","content":content,"resources":[]}})
+    };
+    let apply = |revision: &Value| json!({"kind":"apply","revision":revision,"expected":revision});
+    let start = json!({"kind":"setConnection","running":true});
+    let stop = json!({"kind":"setConnection","running":false});
+    let disabled_revision = saved_revision();
+    let first = write(
+        &window,
+        892,
+        "profiles",
+        save(&profile["draftRevision"], &edited),
+    )
+    .unwrap();
+    assert_eq!(saved_revision(), disabled_revision);
+    write(
+        &window,
+        893,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[id]}),
+    )
+    .unwrap();
+    let approved_revision = saved_revision();
+    assert_ne!(approved_revision, disabled_revision);
+    let approved = write(&window, 894, "profiles", apply(&approved_revision)).unwrap();
+    assert!(approved["reply"]["receipt"]["runningRevision"].is_null());
+    drop(second_reservation);
+    assert!(TcpStream::connect(new_addr).is_err());
+    write(&window, 895, "runtime", start.clone()).unwrap();
+    assert_eq!(
+        invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap()["state"]["config"]["runningRevision"],
+        approved_revision
+    );
+    drop(tunnel(new_addr, target));
+    write(&window, 896, "runtime", stop).unwrap();
+    drop(reservation);
+    assert!(TcpStream::connect(old_addr).is_err());
+
+    let invalid_group = "proxy-groups: [{name: broken, type: select, proxies: [missing]}]";
+    write(
+        &window,
+        897,
+        "profiles",
+        save(&first["reply"]["profile"]["draftRevision"], invalid_group),
+    )
+    .unwrap();
+    let pending_revision = saved_revision();
+    assert_ne!(pending_revision, approved_revision);
+    assert_eq!(
+        write(&window, 898, "profiles", apply(&pending_revision)).unwrap_err()["code"],
+        "validation_failed"
+    );
+    assert_eq!(
+        write(&window, 894, "profiles", apply(&approved_revision)).unwrap(),
+        approved
+    );
+    let sqlite = rusqlite::Connection::open(home.path().join("profiles.sqlite3")).unwrap();
+    let actual: (Vec<u8>, String) = sqlite
+        .query_row(
+            "SELECT original, draft_content FROM profile_applied_sources",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(actual, (original.into_bytes(), edited));
+    drop(sqlite);
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    let config =
+        || invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap()["state"]["config"].clone();
+    assert_eq!(config()["savedRevision"], pending_revision);
+    assert_eq!(config()["latestApply"], approved["reply"]["receipt"]);
+    assert!(config()["runningRevision"].is_null());
+    write(&window, 899, "runtime", start).unwrap();
+    assert_eq!(config()["runningRevision"], approved_revision);
+    drop(tunnel(new_addr, target));
+    assert!(TcpStream::connect(old_addr).is_err());
+    assert!(!home.path().join("core/config.yaml").exists());
+    block_on(service.shutdown()).unwrap();
+    echo.abort();
+}
+
+#[test]
 #[ignore = "requires the verified R1.2 Core sidecar and the age fixture's loopback port"]
 fn imported_age_profile_uses_its_applied_order_after_reopening_the_host() {
     let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));

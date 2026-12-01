@@ -1,6 +1,7 @@
 use std::{
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    process::Stdio,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -11,7 +12,7 @@ use std::{
 use async_trait::async_trait;
 use flclash_contracts::{
     config::{ApplyReceipt, ProfileInputs},
-    model::{AppError, ErrorCode, ProfileRevision},
+    model::{AppError, ErrorCode, ProfileId, ProfileRevision},
     ports::{
         CorePort, PreparedConfig, TakeoverIntent, TakeoverPort, TakeoverReport,
         TakeoverRequirements,
@@ -26,6 +27,7 @@ use tokio::net::windows::named_pipe::{NamedPipeServer as Stream, ServerOptions};
 #[cfg(unix)]
 use tokio::net::{UnixListener, UnixStream as Stream};
 use tokio::{
+    process::Command,
     sync::{Mutex as AsyncMutex, watch},
     time::timeout,
 };
@@ -34,6 +36,7 @@ use uuid::Uuid;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(4);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(185);
+const EPHEMERAL_REWRITE: &str = "--ephemeral-rewrite";
 
 type Ready = watch::Receiver<Option<Result<LeaseRpc, AppError>>>;
 type ActiveChild = Arc<Mutex<Option<(u32, Ready)>>>;
@@ -71,6 +74,76 @@ impl Sidecar {
             .clone()
             .expect("connection result")
     }
+
+    pub(crate) async fn validate_stopped_profile(
+        &self,
+        mut inputs: ProfileInputs,
+        authored: &[ProfileId],
+    ) -> Result<(), AppError> {
+        let validation_home = tempfile::tempdir().map_err(|_| RpcError::Transport)?;
+        let (endpoint, address) = Endpoint::bind().map_err(|_| RpcError::Transport)?;
+        let mut command = Command::new(&self.executable);
+        command
+            .arg(address)
+            .arg(EPHEMERAL_REWRITE)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        let mut child = command.spawn().map_err(|_| RpcError::Transport)?;
+        let pid = child.id().ok_or(RpcError::Transport)?;
+        let result = async {
+            let rpc = connect_ephemeral(endpoint, pid, validation_home.path()).await?;
+            // buildProfile is stateless and never activates listeners or providers.
+            inputs.overrides.allow_lan = Some(false);
+            let candidate = RustCoreClient::new(rpc).prepare(inputs).await?;
+            for id in authored {
+                if let Some(issue) = candidate
+                    .issues
+                    .iter()
+                    .find(|issue| issue.profile_id.as_ref() == Some(id))
+                {
+                    return Err(issue.clone());
+                }
+                if !candidate.active_source_ids.contains(id) {
+                    return Err(AppError {
+                        field: Some("sources".into()),
+                        profile_id: Some(id.clone()),
+                        ..AppError::new(ErrorCode::ValidationFailed)
+                    });
+                }
+            }
+            Ok(())
+        }
+        .await;
+        let exited = timeout(RPC_TIMEOUT, child.kill())
+            .await
+            .map_err(|_| RpcError::Transport)?
+            .map_err(|_| AppError::from(RpcError::Transport));
+        result.and(exited)
+    }
+}
+
+async fn connect_ephemeral(
+    endpoint: Endpoint,
+    pid: u32,
+    home: &Path,
+) -> Result<FramedCoreRpc<Stream>, RpcError> {
+    let stream = timeout(RPC_TIMEOUT, endpoint.accept(pid))
+        .await
+        .map_err(|_| RpcError::Transport)?
+        .map_err(|_| RpcError::Transport)?;
+    let rpc = FramedCoreRpc::new(stream, home, RPC_TIMEOUT);
+    if rpc
+        .call("initClash", json!({"home-dir":home,"version":35}))
+        .await?
+        != json!({"runtime-storage":"memory"})
+    {
+        return Err(RpcError::Protocol);
+    }
+    Ok(rpc)
 }
 
 #[derive(Clone)]
@@ -110,7 +183,7 @@ impl ProcessLauncher for Sidecar {
         let (endpoint, address) = Endpoint::bind()?;
         let child = CommandLauncher::new(
             self.executable.clone(),
-            vec![address.into(), "--ephemeral-rewrite".into()],
+            vec![address.into(), EPHEMERAL_REWRITE.into()],
         )?
         .spawn()?;
         let pid = child.pid();
@@ -118,25 +191,12 @@ impl ProcessLauncher for Sidecar {
         *self.child.lock().unwrap() = Some((pid, ready));
         let home = self.home.clone();
         tokio::spawn(async move {
-            let result = async {
-                let stream = timeout(RPC_TIMEOUT, endpoint.accept(pid))
-                    .await
-                    .map_err(|_| RpcError::Transport)?
-                    .map_err(|_| RpcError::Transport)?;
-                let rpc = LeaseRpc(Arc::new(Transport {
-                    rpc: FramedCoreRpc::new(stream, &home, RPC_TIMEOUT),
+            let result = connect_ephemeral(endpoint, pid, &home).await.map(|rpc| {
+                LeaseRpc(Arc::new(Transport {
+                    rpc,
                     disconnected: AtomicBool::new(false),
-                }));
-                if rpc
-                    .call("initClash", json!({"home-dir":home,"version":35}))
-                    .await?
-                    != json!({"runtime-storage":"memory"})
-                {
-                    return Err(RpcError::Protocol);
-                }
-                Ok(rpc)
-            }
-            .await;
+                }))
+            });
             let _ = sender.send(Some(result.map_err(AppError::from)));
         });
         Ok(Box::new(OwnedChild {

@@ -3,7 +3,7 @@ use crate::{
     credentials::{
         PendingCredential, RemoteAuthentication, local_proxy_content, remote_key, take_url_userinfo,
     },
-    drafts::{self, DRAFT_FIELDS, DRAFT_JOIN, summary_row},
+    drafts::{self, DRAFT_FIELDS, DRAFT_JOIN, EFFECTIVE_DRAFT_JOIN, summary_row},
     refresh_workers::RefreshWorkers,
     requests::RequestBatch,
     sources::{ValidatedSource, clean_label, invalid, is_age, remote_url},
@@ -269,9 +269,16 @@ impl ProfileStore {
         add_text_column(&tx, "profiles", "basic_credential")?;
         add_text_column(&tx, "profile_cache", "proxy_password")?;
         upgrade_url_keys(&tx)?;
-        drafts::install_schema(&tx)?;
         db(tx.execute_batch(PROFILE_CONFIG_SCHEMA))?;
         add_text_column(&tx, "profile_config_versions", "latest_apply")?;
+        drafts::install_schema(&tx)?;
+        if !column_exists(&tx, "profile_applied_sources", "draft_revision")? {
+            db(tx.execute_batch(
+                "ALTER TABLE profile_applied_sources ADD COLUMN draft_revision INTEGER;
+                 ALTER TABLE profile_applied_sources ADD COLUMN draft_format INTEGER;
+                 ALTER TABLE profile_applied_sources ADD COLUMN draft_content TEXT;",
+            ))?;
+        }
         db(tx.commit())?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -379,6 +386,93 @@ impl ProfileStore {
         self.read(config_revisions)
     }
 
+    pub fn stopped_apply_candidate(
+        &self,
+        revision: &ProfileRevision,
+        overrides: SettingsOverrides,
+        application_rules: ApplicationRules,
+    ) -> Result<(ProfileInputs, Vec<ProfileId>), AppError> {
+        let profiles = self.read(|connection| {
+            let tx = db(connection.unchecked_transaction())?;
+            let (saved, _) = config_revisions(&tx)?;
+            if saved != *revision {
+                return Err(conflict("revision"));
+            }
+            let sql = format!(
+                "SELECT {CACHE_FIELDS}, p.id, p.enabled_order, e.revision AS draft_revision,
+                    e.format AS draft_format, e.content AS draft_content, e.resources AS draft_resources,
+                    p.age_credential IS NOT NULL AS has_age_key
+                 {PROFILE_JOIN} {EFFECTIVE_DRAFT_JOIN}
+                 WHERE p.enabled_order IS NOT NULL ORDER BY p.position, p.id"
+            );
+            all_rows(&tx, &sql, [], |row| {
+                Ok((
+                    input_with_draft(row)?,
+                    row.get::<_, bool>("has_age_key")?,
+                    json_column::<Vec<ResourceRef>>(row, "draft_resources")?,
+                ))
+            })
+        })?;
+        let mut authored = Vec::new();
+        let mut candidates = Vec::with_capacity(profiles.len());
+        for (profile, has_age_key, resources) in profiles {
+            if let Some(draft) = &profile.draft {
+                self.validate_authored_draft(&profile, draft, has_age_key, resources)?;
+                authored.push(profile.id.clone());
+            }
+            candidates.push(profile);
+        }
+        let inputs =
+            self.resolve_inputs(revision.clone(), overrides, application_rules, candidates)?;
+        Ok((inputs, authored))
+    }
+
+    fn validate_authored_draft(
+        &self,
+        profile: &InputRow,
+        draft: &ConfigSource,
+        has_age_key: bool,
+        resources: Option<Vec<ResourceRef>>,
+    ) -> Result<(), AppError> {
+        let unsupported = |field: &str| AppError {
+            field: Some(field.into()),
+            profile_id: Some(profile.id.clone()),
+            ..AppError::new(ErrorCode::UnsupportedConfig)
+        };
+        let cache = profile
+            .cache
+            .as_ref()
+            .ok_or_else(|| unsupported("sources"))?;
+        if has_age_key || cache.credential.is_some() || is_age(&cache.original) {
+            return Err(unsupported("ageCredential"));
+        }
+        if cache.proxy_password.is_some() {
+            return Err(unsupported("password"));
+        }
+        if draft.format != ConfigFormat::Yaml || cache.format != ConfigFormat::Yaml {
+            return Err(unsupported("format"));
+        }
+        if is_age(draft.content.as_bytes()) {
+            return Err(unsupported("ageCredential"));
+        }
+        let source = self
+            .validate_source(
+                draft.content.as_bytes().to_vec(),
+                None,
+                Some(draft.format),
+                false,
+                vec![],
+            )
+            .map_err(|error| profile_error(error, &profile.id))?;
+        if source.counts.proxy_providers > 0
+            || source.counts.rule_providers > 0
+            || resources.is_some_and(|items| !items.is_empty())
+        {
+            return Err(unsupported("resources"));
+        }
+        Ok(())
+    }
+
     pub fn profile_boot_state(
         &self,
     ) -> Result<(ProfileRevision, Option<(ProfileId, ApplyReceipt)>), AppError> {
@@ -425,12 +519,12 @@ impl ProfileStore {
     ) -> Result<Option<ProfileInputs>, AppError> {
         let (revision, profiles) = self.read(|connection| {
             let sql = format!(
-                "SELECT {CACHE_FIELDS}, c.id, c.enabled_order
+                "SELECT {CACHE_FIELDS}, c.id, c.enabled_order, draft_revision, draft_format, draft_content
                  FROM profile_applied_sources AS c ORDER BY c.position, c.id"
             );
             let tx = db(connection.unchecked_transaction())?;
             let (_, revision) = config_revisions(&tx)?;
-            Ok((revision, all_rows(&tx, &sql, [], input_row)?))
+            Ok((revision, all_rows(&tx, &sql, [], input_with_draft)?))
         })?;
         revision
             .map(|revision| self.resolve_inputs(revision, overrides, application_rules, profiles))
@@ -468,9 +562,10 @@ impl ProfileStore {
                 let copied = db(tx.execute(
                     &format!(
                         "INSERT INTO profile_applied_sources (id, enabled_order, position,
-                             revision, format, original, content, hash, counts, resources, credential, proxy_password)
-                         SELECT p.id, p.enabled_order, p.position, {CACHE_FIELDS}
-                         {PROFILE_JOIN} WHERE p.enabled_order IS NOT NULL"
+                             revision, format, original, content, hash, counts, resources, credential,
+                             proxy_password, draft_revision, draft_format, draft_content)
+                         SELECT p.id, p.enabled_order, p.position, {CACHE_FIELDS}, e.revision, e.format, e.content
+                         {PROFILE_JOIN} {EFFECTIVE_DRAFT_JOIN} WHERE p.enabled_order IS NOT NULL"
                     ),
                     [],
                 ))?;
@@ -496,8 +591,16 @@ impl ProfileStore {
     ) -> Result<ProfileInputs, AppError> {
         let mut enabled = Vec::with_capacity(profiles.len());
         let mut sources = Vec::with_capacity(profiles.len());
-        for (id, order, cache) in profiles {
-            if let Some(cache) = cache {
+        for InputRow {
+            id,
+            order,
+            cache,
+            draft,
+        } in profiles
+        {
+            if let Some(draft) = draft {
+                sources.push(draft);
+            } else if let Some(cache) = cache {
                 sources.push(self.resolve_source(&id, cache)?);
             }
             enabled.push((order, id));
@@ -1022,7 +1125,12 @@ pub(crate) fn config_revisions(
     ))
 }
 
-type InputRow = (ProfileId, i64, Option<CachedProfile>);
+struct InputRow {
+    id: ProfileId,
+    order: i64,
+    cache: Option<CachedProfile>,
+    draft: Option<ConfigSource>,
+}
 
 fn input_row(row: &Row<'_>) -> rusqlite::Result<InputRow> {
     let id = ProfileId(row.get::<_, i64>("id")?.to_string());
@@ -1031,7 +1139,25 @@ fn input_row(row: &Row<'_>) -> rusqlite::Result<InputRow> {
         .get::<_, Option<i64>>("revision")?
         .map(|_| cache_row(row))
         .transpose()?;
-    Ok((id, order, cache))
+    Ok(InputRow {
+        id,
+        order,
+        cache,
+        draft: None,
+    })
+}
+
+fn input_with_draft(row: &Row<'_>) -> rusqlite::Result<InputRow> {
+    let mut profile = input_row(row)?;
+    if let Some(revision) = row.get::<_, Option<i64>>("draft_revision")? {
+        profile.draft = Some(ConfigSource {
+            id: profile.id.clone(),
+            revision: ProfileRevision(revision.to_string()),
+            format: decode_format(row.get("draft_format")?)?,
+            content: row.get("draft_content")?,
+        });
+    }
+    Ok(profile)
 }
 
 fn cache_row(row: &Row<'_>) -> rusqlite::Result<CachedProfile> {

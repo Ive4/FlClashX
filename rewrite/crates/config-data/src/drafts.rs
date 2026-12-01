@@ -21,11 +21,19 @@ use std::{collections::HashSet, mem};
 
 pub(crate) const DRAFT_JOIN: &str = "LEFT JOIN profile_drafts AS d ON d.profile_id = p.id
     AND d.revision = (SELECT max(revision) FROM profile_drafts WHERE profile_id = p.id)";
+pub(crate) const EFFECTIVE_DRAFT_JOIN: &str = "LEFT JOIN profile_drafts AS e
+    ON e.profile_id = p.id AND e.revision = p.effective_draft_revision";
 
 // A rename invalidates an editor using the cache or empty seed until the first save.
 pub(crate) const DRAFT_FIELDS: &str = "p.id, coalesce(d.label, p.label) AS label,
     coalesce(d.format, c.format, 0) AS draft_format,
     coalesce(d.revision, coalesce(c.revision, 0) + p.draft_label_revision) AS draft_revision";
+
+const EDITOR_CONTENT: &str = "CASE WHEN d.revision IS NOT NULL THEN d.content
+    WHEN c.credential IS NOT NULL
+        OR substr(c.original, 1, length(?2)) = CAST(?2 AS BLOB)
+        OR substr(c.original, 1, length(?3)) = CAST(?3 AS BLOB) THEN NULL
+    ELSE coalesce(c.content, c.original, '') END";
 
 pub(crate) fn install_schema(tx: &Transaction<'_>) -> Result<(), AppError> {
     if !column_exists(tx, "profiles", "draft_label_revision")? {
@@ -43,7 +51,41 @@ pub(crate) fn install_schema(tx: &Transaction<'_>) -> Result<(), AppError> {
             resources TEXT NOT NULL,
             PRIMARY KEY (profile_id, revision)
         )",
-    ))
+    ))?;
+    if !column_exists(tx, "profiles", "effective_draft_revision")? {
+        db(tx.execute_batch("ALTER TABLE profiles ADD COLUMN effective_draft_revision INTEGER"))?;
+        let restored = db(tx.execute(
+            "UPDATE profiles AS p SET effective_draft_revision = (
+                SELECT max(revision) FROM profile_drafts WHERE profile_id = p.id
+             )
+             WHERE EXISTS (
+                SELECT 1 FROM profile_drafts AS first_draft
+                JOIN profile_drafts AS last_draft ON last_draft.profile_id = first_draft.profile_id
+                LEFT JOIN profile_cache AS c ON c.profile_id = p.id
+                    AND c.revision = first_draft.revision - 1 - p.draft_label_revision
+                WHERE first_draft.profile_id = p.id
+                AND first_draft.revision = (SELECT min(revision) FROM profile_drafts WHERE profile_id = p.id)
+                AND last_draft.revision = (SELECT max(revision) FROM profile_drafts WHERE profile_id = p.id)
+                AND (c.revision IS NOT NULL OR first_draft.revision = 1 + p.draft_label_revision)
+                AND (last_draft.format <> coalesce(c.format, 0)
+                    OR replace(last_draft.content, char(13) || char(10), char(10)) <> CASE WHEN c.credential IS NOT NULL
+                        OR substr(c.original, 1, length(?1)) = CAST(?1 AS BLOB)
+                        OR substr(c.original, 1, length(?2)) = CAST(?2 AS BLOB) THEN ''
+                        ELSE replace(coalesce(c.content, CAST(c.original AS TEXT), ''), char(13) || char(10), char(10)) END
+                    OR last_draft.resources <> coalesce(c.resources, '[]'))
+             )",
+            params![AGE_ARMOR_HEADER, AGE_BINARY_HEADER],
+        ))?;
+        if restored > 0 {
+            db(tx.execute(
+                "UPDATE profile_config_versions SET saved_revision = saved_revision + 1
+                 WHERE EXISTS (SELECT 1 FROM profiles WHERE enabled_order IS NOT NULL
+                     AND effective_draft_revision IS NOT NULL)",
+                [],
+            ))?;
+        }
+    }
+    Ok(())
 }
 
 impl ProfileStore {
@@ -54,11 +96,7 @@ impl ProfileStore {
         self.read(|connection| {
             let sql = format!(
                 "SELECT {DRAFT_FIELDS}, coalesce(d.resources, c.resources) AS resources,
-                    CASE WHEN d.revision IS NOT NULL THEN d.content
-                         WHEN c.credential IS NOT NULL
-                            OR substr(c.original, 1, length(?2)) = CAST(?2 AS BLOB)
-                            OR substr(c.original, 1, length(?3)) = CAST(?3 AS BLOB) THEN NULL
-                         ELSE coalesce(c.content, c.original, '') END AS content
+                    {EDITOR_CONTENT} AS content
                  {PROFILE_JOIN} {DRAFT_JOIN} WHERE p.id = ?1"
             );
             let (summary, draft, age_protected) = db(connection
@@ -167,14 +205,16 @@ impl ProfileStore {
             validate_resource_ids(&draft.resources)?;
 
             let sql = format!(
-                "SELECT {DRAFT_FIELDS}, coalesce(d.resources, c.resources) AS resources
+                "SELECT {DRAFT_FIELDS}, coalesce(d.resources, c.resources) AS resources,
+                    {EDITOR_CONTENT} AS content
                  {PROFILE_JOIN} {DRAFT_JOIN} WHERE p.id = ?1"
             );
-            let (summary, resources) = db(tx
-                .query_row(&sql, [number], |row| {
-                    let resources: Option<Vec<ResourceRef>> = json_column(row, "resources")?;
-                    Ok((summary_row(row)?, resources.unwrap_or_default()))
-                })
+            let (summary, previous) = db(tx
+                .query_row(
+                    &sql,
+                    params![number, AGE_ARMOR_HEADER, AGE_BINARY_HEADER],
+                    |row| Ok((summary_row(row)?, draft_row(row)?)),
+                )
                 .optional())?
             .ok_or_else(|| missing_profile(id))?;
             if summary.draft_revision != expected {
@@ -187,22 +227,37 @@ impl ProfileStore {
             } else {
                 unique_label(tx, &label, Some(number))?
             };
-            let mut known: HashSet<_> = resources
+            let mut known: HashSet<_> = previous
+                .resources
                 .iter()
                 .map(|item| (&item.provider, mem::discriminant(&item.kind)))
                 .collect();
-            let mut retained: Vec<_> = resources.iter().collect();
+            let mut retained: Vec<_> = previous.resources.iter().collect();
             retained.extend(
                 draft
                     .resources
                     .iter()
                     .filter(|item| known.insert((&item.provider, mem::discriminant(&item.kind)))),
             );
+            let config_changed = previous.format != draft.format
+                || !editor_lines(&previous.content).eq(editor_lines(&draft.content))
+                || retained.len() != previous.resources.len();
             let resources = json_encode(&retained)?;
             db(tx.execute(
                 "UPDATE profiles SET label = ?1 WHERE id = ?2",
                 params![label, number],
             ))?;
+            if config_changed {
+                db(tx.execute(
+                    "UPDATE profiles SET effective_draft_revision = ?1 WHERE id = ?2",
+                    params![revision, number],
+                ))?;
+                db(tx.execute(
+                    "UPDATE profile_config_versions SET saved_revision = saved_revision + 1
+                     WHERE EXISTS (SELECT 1 FROM profiles WHERE id = ?1 AND enabled_order IS NOT NULL)",
+                    [number],
+                ))?;
+            }
             db(tx.execute(
                 "INSERT INTO profile_drafts (profile_id, revision, label, format, content, resources)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -283,6 +338,13 @@ fn draft_row(row: &Row<'_>) -> rusqlite::Result<ProfileDraft> {
 
 fn next_revision(current: i64) -> Result<i64, AppError> {
     current.checked_add(1).ok_or_else(storage_error)
+}
+
+fn editor_lines(content: &str) -> impl Iterator<Item = &str> {
+    // WebView textareas normalize CRLF when they submit even an untouched field.
+    content
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
 }
 
 fn validate_resource_ids(resources: &[ResourceRef]) -> Result<(), AppError> {

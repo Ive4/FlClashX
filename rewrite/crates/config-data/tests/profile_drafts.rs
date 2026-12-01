@@ -5,8 +5,8 @@ use flclash_config_data::{
 };
 use flclash_contracts::{
     config::{
-        ApplicationRoute, ApplicationRules, ConfigFormat, ImportItem, ProfileDraft, ProfileInputs,
-        ResourceKind, ResourceRef, SettingsOverrides,
+        ApplicationRoute, ApplicationRules, ApplyEffect, ApplyReceipt, ConfigFormat, ImportItem,
+        ProfileDraft, ProfileInputs, ResourceKind, ResourceRef, SettingsOverrides,
     },
     model::{
         AppError, CredentialRef, ErrorCode, FileGrant, ProfileId, ProfileRevision, ProviderRef,
@@ -179,12 +179,16 @@ fn inputs(store: &ProfileStore) -> ProfileInputs {
         .inputs(
             revision("42"),
             SettingsOverrides::default(),
-            ApplicationRules {
-                default_route: ApplicationRoute::Profile {},
-                rules: vec![],
-            },
+            application_rules(),
         )
         .unwrap()
+}
+
+fn application_rules() -> ApplicationRules {
+    ApplicationRules {
+        default_route: ApplicationRoute::Profile {},
+        rules: vec![],
+    }
 }
 
 fn assert_error(error: AppError, code: ErrorCode, field: &str, id: &ProfileId, retryable: bool) {
@@ -745,6 +749,82 @@ fn deletion_removes_saved_versions_and_prevents_stale_saves_after_reopen() {
 }
 
 #[test]
+fn stopped_apply_cannot_approve_a_checked_revision_after_a_refresh() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let id = fixture.seed_remote(&store);
+    store.set_enabled(std::slice::from_ref(&id)).unwrap();
+    let original_revision = store.profile_config_revisions().unwrap().0;
+    let label_only = store
+        .save_draft(
+            id.clone(),
+            revision("1"),
+            draft("Renamed", &ORIGINAL.replace("\r\n", "\n")),
+        )
+        .unwrap();
+    assert_eq!(
+        store.profile_config_revisions().unwrap().0,
+        original_revision
+    );
+    let edited = "rules: ['MATCH,DIRECT']\nmixed-port: 41234\n";
+    let draft_revision = store
+        .save_draft(id.clone(), label_only, draft("Renamed", edited))
+        .unwrap();
+    let saved = store.profile_config_revisions().unwrap().0;
+    let (candidate, authored) = store
+        .stopped_apply_candidate(&saved, SettingsOverrides::default(), application_rules())
+        .unwrap();
+    assert_eq!(authored, std::slice::from_ref(&id));
+    assert_eq!(candidate.sources[0].revision, draft_revision);
+    assert_eq!(candidate.sources[0].content, edited);
+    fixture.respond(|| REFRESHED);
+    let refresher = fixture.open();
+    refresher.refresh(vec![id.clone()]).unwrap();
+    assert_eq!(
+        store.config_source(&id).unwrap().unwrap().content,
+        REFRESHED
+    );
+    let mut receipt = ApplyReceipt {
+        saved_revision: saved.clone(),
+        effect: ApplyEffect::DraftOnly,
+        running_revision: None,
+        active_source_ids: vec![],
+        issues: vec![],
+    };
+    let error = store
+        .apply_enabled_request(request(8), &saved, &receipt)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::VersionConflict);
+    assert_eq!(error.field.as_deref(), Some("revision"));
+    let (refreshed, applied) = store.profile_config_revisions().unwrap();
+    assert!(applied.is_none());
+    assert_ne!(refreshed, saved);
+    receipt.saved_revision = refreshed.clone();
+    let (checked, _) = store
+        .stopped_apply_candidate(
+            &refreshed,
+            SettingsOverrides::default(),
+            application_rules(),
+        )
+        .unwrap();
+    assert_eq!(checked.sources, candidate.sources);
+    store
+        .apply_enabled_request(request(8), &refreshed, &receipt)
+        .unwrap();
+    drop(store);
+    let reopened = fixture.open();
+    let applied = reopened
+        .applied_inputs(SettingsOverrides::default(), application_rules())
+        .unwrap()
+        .unwrap();
+    assert_eq!(applied.sources, candidate.sources);
+    assert_eq!(
+        reopened.config_source(&id).unwrap().unwrap().content,
+        REFRESHED
+    );
+}
+
+#[test]
 fn protected_proxy_template_can_be_saved_without_resolving_its_password() {
     let fixture = Fixture::new();
     let store = fixture.open();
@@ -789,6 +869,13 @@ fn protected_proxy_template_can_be_saved_without_resolving_its_password() {
             .content
             .contains("fixture-password")
     );
+    store.set_enabled(std::slice::from_ref(&id)).unwrap();
+    let revision = store.profile_config_revisions().unwrap().0;
+    let error = store
+        .stopped_apply_candidate(&revision, SettingsOverrides::default(), application_rules())
+        .err()
+        .unwrap();
+    assert_error(error, ErrorCode::UnsupportedConfig, "password", &id, false);
 }
 
 #[test]
@@ -834,6 +921,25 @@ fn encrypted_cache_stays_opaque_to_the_editor() {
         ENCRYPTED.as_bytes()
     );
     assert_eq!(store.config_source(&id).unwrap().unwrap().content, ORIGINAL);
+    store.set_enabled(std::slice::from_ref(&id)).unwrap();
+    let revision = store.profile_config_revisions().unwrap().0;
+    let error = store
+        .stopped_apply_candidate(&revision, SettingsOverrides::default(), application_rules())
+        .err()
+        .unwrap();
+    assert_error(
+        error,
+        ErrorCode::UnsupportedConfig,
+        "ageCredential",
+        &id,
+        false,
+    );
+    let database = std::fs::read(&fixture.database).unwrap();
+    assert!(
+        !database
+            .windows(ORIGINAL.len())
+            .any(|bytes| bytes == ORIGINAL.as_bytes())
+    );
 }
 
 #[test]
