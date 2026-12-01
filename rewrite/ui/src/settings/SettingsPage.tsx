@@ -9,6 +9,7 @@ import { isAppError } from '../api/generated.validators';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { IosGroupedSection, IosGroupLink, IosGroupTile } from '../components/ui/ios-grouped';
+import { Switch } from '../components/ui/switch';
 import { modeLabels } from '../home/connection-state';
 import { PageTitle } from '../shell/AppShell';
 import { errorMessage } from '../shell/errors';
@@ -73,6 +74,7 @@ function SubscriptionDownloadSettings({
   view, enabled,
 }: { view: SettingsView; enabled: boolean }) {
   const saved = view.settings?.network.subscriptionUserAgent;
+  const checkCertificate = view.settings?.network.subscriptionCheckCertificate;
   const presets = [...subscriptionUserAgentPresets, ...(view.settings?.network.subscriptionUserAgentPresets ?? [])];
   const [draft, setDraft] = useState<string>();
   const current = saved?.kind === 'custom' ? saved.value : 'FlClashX';
@@ -117,6 +119,19 @@ function SubscriptionDownloadSettings({
             <Button variant="outline" disabled={disabled || (saved.kind === 'default' && value === current)}
               onClick={() => saved.kind === 'default' ? setDraft(undefined) : void save({ kind: 'default' })}>恢复默认</Button>
           </div>
+          {typeof checkCertificate === 'boolean' && (
+            <div className="flex items-center justify-between gap-3">
+              <div className="space-y-1">
+                <label className="font-medium" htmlFor="subscription-check-certificate">校验订阅服务器 TLS 证书</label>
+                <p className="ios-detail" id="subscription-check-certificate-detail">
+                  关闭后，订阅下载会接受不可信证书，可能遭到中间人攻击。
+                </p>
+              </div>
+              <Switch id="subscription-check-certificate" aria-describedby="subscription-check-certificate-detail"
+                checked={checkCertificate} disabled={disabled}
+                onCheckedChange={(value) => void view.save({ network: { subscriptionCheckCertificate: value } })} />
+            </div>
+          )}
           {view.error && <p role="alert" className="text-error">{view.error}</p>}
         </div>
       ) : (

@@ -1,5 +1,6 @@
 use crate::{
-    profiles::{ProfileStore, conflict, db, json_encode, storage_error},
+    DownloadSettings,
+    profiles::{ProfileStore, column_exists, conflict, db, json_encode, storage_error},
     requests::RequestBatch,
     sources::invalid,
 };
@@ -11,7 +12,7 @@ use flclash_contracts::{
     model::{AppError, ErrorCode, ProfileRevision, RequestId},
     runtime::ActiveConfig,
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, params};
 use std::collections::HashSet;
 
 #[derive(Clone)]
@@ -20,13 +21,25 @@ struct SavedSettings {
     agent: SubscriptionUserAgent,
     presets: Vec<String>,
     shortcut: Option<String>,
+    check_certificate: bool,
+}
+
+pub(crate) fn install_schema(tx: &Transaction<'_>) -> Result<(), AppError> {
+    if !column_exists(tx, "subscription_settings", "check_certificate")? {
+        db(tx.execute_batch(
+            "ALTER TABLE subscription_settings ADD COLUMN check_certificate INTEGER NOT NULL DEFAULT 1
+             CHECK (check_certificate IN (0, 1));",
+        ))?;
+    }
+    Ok(())
 }
 
 fn current(connection: &Connection) -> Result<SavedSettings, AppError> {
-    let (revision, agent, shortcut, presets): (_, Option<String>, _, Option<String>) = db(connection.query_row(
-        "SELECT revision, user_agent, toggle_connection_shortcut, user_agent_presets FROM subscription_settings WHERE singleton = 1",
+    let (revision, agent, shortcut, presets, check_certificate): (_, _, _, Option<String>, _) = db(connection.query_row(
+        "SELECT revision, user_agent, toggle_connection_shortcut, user_agent_presets, check_certificate
+         FROM subscription_settings WHERE singleton = 1",
         [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
     ))?;
     Ok(SavedSettings {
         revision,
@@ -36,6 +49,7 @@ fn current(connection: &Connection) -> Result<SavedSettings, AppError> {
             .transpose()?
             .unwrap_or_default(),
         shortcut,
+        check_certificate,
     })
 }
 
@@ -105,6 +119,7 @@ fn update(
         let NetworkSettings {
             subscription_user_agent,
             subscription_user_agent_presets: None,
+            subscription_check_certificate,
             system_proxy: None,
             tun: None,
             vpn_http_proxy: None,
@@ -120,6 +135,9 @@ fn update(
                 return Err(invalid("subscriptionUserAgent"));
             }
             current.agent = agent.clone();
+        }
+        if let Some(check_certificate) = subscription_check_certificate {
+            current.check_certificate = *check_certificate;
         }
     }
     if let Some(desktop) = desktop {
@@ -155,6 +173,22 @@ impl ProfileStore {
         })
     }
 
+    pub fn subscription_download_settings(&self) -> Result<DownloadSettings, AppError> {
+        self.read(|connection| {
+            db(connection.query_row(
+                "SELECT user_agent, check_certificate FROM subscription_settings WHERE singleton = 1",
+                [],
+                |row| {
+                    let agent = user_agent(row.get(0)?);
+                    Ok(DownloadSettings {
+                        check_certificate: row.get(1)?,
+                        ..DownloadSettings::direct(agent.header_value().into())
+                    })
+                },
+            ))
+        })
+    }
+
     pub fn settings(&self) -> Result<SettingsState, AppError> {
         let current = self.read(current)?;
         Ok(SettingsState {
@@ -168,6 +202,7 @@ impl ProfileStore {
                 subscription_user_agent: Some(current.agent),
                 subscription_user_agent_presets: (!current.presets.is_empty())
                     .then_some(current.presets),
+                subscription_check_certificate: Some(current.check_certificate),
                 ..Default::default()
             },
             resources: Default::default(),
@@ -210,7 +245,10 @@ impl ProfileStore {
                         return Ok(result);
                     }
                 };
-                if next.agent != current.agent || next.shortcut != current.shortcut {
+                if next.agent != current.agent
+                    || next.shortcut != current.shortcut
+                    || next.check_certificate != current.check_certificate
+                {
                     let custom = match next.agent {
                         SubscriptionUserAgent::Default => None,
                         SubscriptionUserAgent::Custom { value } => Some(value),
@@ -218,8 +256,9 @@ impl ProfileStore {
                     revision += 1;
                     db(tx.execute(
                         "UPDATE subscription_settings
-                         SET revision = ?1, user_agent = ?2, toggle_connection_shortcut = ?3 WHERE singleton = 1",
-                        params![revision, custom, next.shortcut],
+                         SET revision = ?1, user_agent = ?2, toggle_connection_shortcut = ?3, check_certificate = ?4
+                         WHERE singleton = 1",
+                        params![revision, custom, next.shortcut, next.check_certificate],
                     ))?;
                 }
                 let result = Ok(ApplyReceipt {

@@ -271,6 +271,7 @@ impl ProfileStore {
         db(tx.execute_batch(SCHEMA))?;
         add_text_column(&tx, "subscription_settings", "user_agent_presets")?;
         add_text_column(&tx, "subscription_settings", "toggle_connection_shortcut")?;
+        crate::subscription_settings::install_schema(&tx)?;
         add_text_column(&tx, "profiles", "refresh_owner")?;
         add_text_column(&tx, "profile_requests", "refresh_owner")?;
         add_text_column(&tx, "profiles", "basic_credential")?;

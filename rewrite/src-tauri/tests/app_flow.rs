@@ -14,6 +14,8 @@ mod live_apply;
 mod script;
 #[path = "app_flow/subscription_scheduler.rs"]
 mod subscription_scheduler;
+#[path = "app_flow/subscription_tls.rs"]
+mod subscription_tls;
 
 use std::{
     io::{ErrorKind, Read, Write},

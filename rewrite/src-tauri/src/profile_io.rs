@@ -352,20 +352,22 @@ fn confirm_new_credential(
 
 impl ProfileIo for NativeProfileIo {
     fn download_settings(&self, _: &Url) -> Result<DownloadSettings, SourceAccessError> {
-        let agent = match self.settings.get() {
+        match self.settings.get() {
             Some(store) => store
                 .upgrade()
                 .ok_or(SourceAccessError::Unavailable)?
-                .subscription_user_agent()
-                .map_err(|_| SourceAccessError::Unavailable)?,
-            None => Default::default(),
-        };
-        Ok(DownloadSettings::direct(agent.header_value().into()))
+                .subscription_download_settings()
+                .map_err(|_| SourceAccessError::Unavailable),
+            None => Ok(DownloadSettings::direct(
+                flclash_contracts::config::SubscriptionUserAgent::Default
+                    .header_value()
+                    .into(),
+            )),
+        }
     }
 
     fn download(&self, request: DownloadRequest<'_>) -> Result<Download, SourceAccessError> {
         if request.settings.route != SubscriptionRoute::Direct
-            || !request.settings.check_certificate
             || !request.url.username().is_empty()
             || request.url.password().is_some()
         {
@@ -506,6 +508,7 @@ async fn download_direct(request: DownloadRequest<'_>) -> Result<Download, Sourc
             .chunk()
             .await
             .map_err(|_| SourceAccessError::Unavailable)?
+        .danger_accept_invalid_certs(!request.settings.check_certificate)
         {
             if chunk.len() > request.max_bytes - bytes.len() {
                 return Err(SourceAccessError::Invalid);
@@ -718,10 +721,13 @@ mod tests {
             Err(SourceAccessError::Unavailable)
         ));
         worker.join().unwrap();
-        let mut disabled = settings;
-        disabled.check_certificate = false;
+        let mut unsupported_route = settings;
+        unsupported_route.route = SubscriptionRoute::ApplicationProxy {
+            port: 1,
+            credential: None,
+        };
         assert!(matches!(
-            fetch(&url, &disabled, 2, Duration::from_secs(4)),
+            fetch(&url, &unsupported_route, 2, Duration::from_secs(4)),
             Err(SourceAccessError::Invalid)
         ));
     }
