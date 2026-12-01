@@ -916,7 +916,7 @@ impl Core {
             if effective["mode"].is_null() {
                 effective["mode"] = json!("rule");
             }
-            if self.mode == RunMode::Ephemeral {
+            if self.mode == RunMode::Ephemeral && effective["connection-notes"].is_null() {
                 // Meow keeps a closed flow in its history ring only when notes are enabled.
                 effective["connection-notes"] = json!(true);
             }

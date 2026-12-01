@@ -1962,6 +1962,8 @@ fn recent_connections_preserve_counts_and_snapshot_pagination_over_core_ipc() {
     let active = page(&window, Value::Null, 2).unwrap();
     let active = active["rows"].as_array().unwrap();
     assert_eq!(active.len(), 2);
+    let active_cursor = page(&window, Value::Null, 1).unwrap()["cursor"].clone();
+    assert!(active_cursor.is_string());
     for (index, row) in active.iter().enumerate() {
         assert_eq!(
             close(701 + index as u16, &row["id"]).unwrap()["reply"]["kind"],
@@ -1971,6 +1973,11 @@ fn recent_connections_preserve_counts_and_snapshot_pagination_over_core_ipc() {
     drop((first, second));
 
     let search = target.to_string();
+    for _ in 0..5 {
+        recent(Value::Null, &search, 1).unwrap();
+    }
+    let active_continued = page(&window, active_cursor.clone(), 1).unwrap();
+    assert_eq!(active_continued["rows"][0], active[1]);
     let captured = recent(Value::Null, &search, 1).unwrap();
     assert_eq!(captured["completeness"], "complete");
     let row = &captured["rows"][0];
@@ -1997,6 +2004,13 @@ fn recent_connections_preserve_counts_and_snapshot_pagination_over_core_ipc() {
 
     let third = tunnel(proxy, target);
     let third_id = page(&window, Value::Null, 1).unwrap()["rows"][0]["id"].clone();
+    for _ in 0..5 {
+        page(&window, Value::Null, 1).unwrap();
+    }
+    assert_eq!(
+        page(&window, active_cursor, 1).unwrap_err()["field"],
+        "cursor"
+    );
     close(704, &third_id).unwrap();
     drop(third);
     let continued = recent(cursor.clone(), &search, 1).unwrap();
@@ -2014,6 +2028,57 @@ fn recent_connections_preserve_counts_and_snapshot_pagination_over_core_ipc() {
         recent(cursor, &search, 1).unwrap_err()["code"],
         "stale_session"
     );
+    block_on(service.shutdown()).unwrap();
+    echo.abort();
+}
+
+#[test]
+#[ignore = "requires the verified Core sidecar"]
+fn recent_connections_respect_explicitly_disabled_notes_over_core_ipc() {
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = reservation.local_addr().unwrap();
+    let profile = home.path().join("profile.yaml");
+    let yaml = format!(
+        "mixed-port: {}\nconnection-notes: false\nrules: ['MATCH,DIRECT']\n",
+        proxy.port()
+    );
+    std::fs::write(&profile, &yaml).unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: profile.clone(),
+        selections: Default::default(),
+    });
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    drop(reservation);
+    write(
+        &window,
+        700,
+        "runtime",
+        json!({"kind":"setConnection","running":true}),
+    )
+    .unwrap();
+    let stream = tunnel(proxy, target);
+    let active = page(&window, Value::Null, 1).unwrap();
+    let id = &active["rows"][0]["id"];
+    assert_eq!(active["rows"][0]["destination"], target.to_string());
+    write(&window, 701, "records", json!({"kind":"close","id":id})).unwrap();
+    drop(stream);
+
+    let recent = read(
+        &window,
+        "records",
+        json!({"kind":"page","query":{
+            "feed":"recent", "filters":{}, "sort":"newest", "cursor":null, "limit":10,
+        }}),
+    )
+    .unwrap();
+    let page = &recent["reply"]["page"];
+    assert_eq!(page["completeness"], "complete");
+    assert_eq!(page["rows"], json!([]));
+    assert_eq!(std::fs::read_to_string(profile).unwrap(), yaml);
     block_on(service.shutdown()).unwrap();
     echo.abort();
 }

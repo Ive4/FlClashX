@@ -44,7 +44,7 @@ use crate::{
 };
 
 const MAX_PROFILE_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_CAPTURES: usize = 4;
+const MAX_CAPTURES_PER_FEED: usize = 4;
 const REPLAY_LIMIT: usize = 512;
 
 #[derive(Clone)]
@@ -1066,8 +1066,15 @@ impl Service {
                         let snapshot = result?;
                         let page = snapshot.page(&query)?;
                         let mut captures = self.captures.lock().unwrap();
-                        if captures.len() == MAX_CAPTURES {
-                            captures.pop_front();
+                        let oldest = captures
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .filter(|(_, capture)| capture.snapshot.feed() == snapshot.feed())
+                            .nth(MAX_CAPTURES_PER_FEED - 1)
+                            .map(|(index, _)| index);
+                        if let Some(index) = oldest {
+                            captures.remove(index);
                         }
                         captures.push_back(Capture {
                             lease: live.lease.clone(),
