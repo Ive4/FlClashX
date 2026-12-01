@@ -140,6 +140,8 @@ fn authorized_local_rule_provider_is_revision_bound_and_survives_reopen() {
     readiness.opening(owner.credential);
     readiness.opened(owner.credential);
     assert!(attach(owner.credential, foreign).is_err());
+    std::fs::rename(&resource, home.path().join("prior-viewer-rules.txt")).unwrap();
+    std::fs::write(&resource, "127.0.0.1/32\n").unwrap();
     let grant = selected(owner.credential);
     for wrong_target in [
         json!({"id":id,"expected":expected,"provider":"other"}),
@@ -160,6 +162,15 @@ fn authorized_local_rule_provider_is_revision_bound_and_survives_reopen() {
     let retry = |viewer| invoke_as(&window, WRITE_COMMAND, save_request.clone(), Some(viewer));
     let attached = retry(owner.credential).unwrap();
     assert_ne!(attached["reply"]["profile"]["draftRevision"], *expected);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .open(&resource)
+            .unwrap();
+    }
     assert!(attach(owner.credential, grant).is_err());
     for _ in 0..64 {
         write_with(

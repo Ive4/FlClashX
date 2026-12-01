@@ -425,7 +425,9 @@ impl DesktopService {
                         let text = NativeProfileIo::read_rule_provider_file(file)?;
                         check_viewer(&service.host, viewer)?;
                         service.require_regular_host()?;
-                        store.save_rule_provider_file(id, &approval, text)?
+                        let saved = store.save_rule_provider_file(id, &approval, text)?;
+                        service.profile_io.release_file_grant(&grant);
+                        saved
                     };
                     ProfileWriteReply::SaveDraft { profile }
                 }

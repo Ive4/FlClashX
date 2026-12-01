@@ -212,6 +212,10 @@ impl NativeProfileIo {
         Ok(text)
     }
 
+    pub(crate) fn release_file_grant(&self, token: &FileGrant) {
+        self.grants.lock().unwrap().retain(|grant| &grant.token != token);
+    }
+
     pub(crate) fn grant_script(
         &self,
         path: PathBuf,
