@@ -1017,7 +1017,10 @@ impl Core {
             )),
             "buildProfile" => {
                 if let Some(rewrite) = a.get("rewrite") {
-                    return crate::fusion::build_rewrite(rewrite);
+                    return crate::fusion::build_rewrite(
+                        rewrite,
+                        self.mode == RunMode::RewriteValidation,
+                    );
                 }
                 if self.ephemeral_rewrite() {
                     return Err(MethodError::new(
@@ -1045,23 +1048,9 @@ impl Core {
                         "Candidate contains a runtime revision",
                     ));
                 }
+                extras::validate_offline_resources(&document)?;
                 extras::validate(&document)?;
                 extras::validate_rewrite_activation(&document)?;
-                let providers = ["proxy-providers", "rule-providers"].iter().any(|key| {
-                    document[*key]
-                        .as_object()
-                        .is_some_and(|providers| !providers.is_empty())
-                });
-                let geodata_paths = ["mmdb-path", "asn-path", "geosite-path"]
-                    .iter()
-                    .any(|key| !document["geodata"][*key].is_null());
-                if providers || geodata_paths {
-                    return Err(MethodError::new(
-                        "unsupported_config",
-                        "Offline activation cannot validate external resources",
-                    )
-                    .details(json!({"path":"resources"})));
-                }
                 let home = self.home.read().clone();
                 if home.as_os_str().is_empty() {
                     return Err(MethodError::new(

@@ -1134,28 +1134,64 @@ fn stopped_apply_starts_and_reopens_on_the_exact_approved_draft() {
     let invalid_drafts = [
         (
             "proxy-groups: [{name: broken, type: select, proxies: [missing]}]",
+            "validation_failed",
             None,
         ),
-        ("mode: bogus", Some("mode")),
-        ("rules: ['RULE-SET,missing,DIRECT', 'MATCH,DIRECT']", None),
+        ("mode: bogus", "validation_failed", Some("mode")),
+        (
+            "rules: ['RULE-SET,missing,DIRECT', 'MATCH,DIRECT']",
+            "validation_failed",
+            None,
+        ),
         (
             "rules: ['UNKNOWN-KIND,example.invalid,DIRECT', 'MATCH,DIRECT']",
+            "validation_failed",
             None,
+        ),
+        (
+            "interface-name: flclash-missing-validation-interface",
+            "unsupported_config",
+            Some("interface-name"),
         ),
     ];
     let mut draft_revision = first["reply"]["profile"]["draftRevision"].clone();
-    for (request, (content, field)) in (897..).step_by(2).zip(invalid_drafts) {
+    for (request, (content, code, field)) in (897..).step_by(2).zip(invalid_drafts) {
         let saved = write(&window, request, "profiles", save(&draft_revision, content)).unwrap();
         draft_revision = saved["reply"]["profile"]["draftRevision"].clone();
         let rejected =
             write(&window, request + 1, "profiles", apply(&saved_revision())).expect_err(content);
-        assert_eq!(rejected["code"], "validation_failed");
+        assert_eq!(rejected["code"], code);
         if let Some(field) = field {
             assert_eq!(rejected["field"], field);
         }
     }
+    write(&window, 911, "profiles", save(&draft_revision, &edited)).unwrap();
+    let source = format!(
+        "proxies: [{{name: plugin, type: ss, server: 127.0.0.1, port: 1, cipher: aes-128-gcm, password: fixture, plugin: shadow-tls, plugin-opts: {{certificate: '{}'}}}}]",
+        home.path().join("missing.pem").display()
+    );
+    let imported = write(
+        &window,
+        907,
+        "profiles",
+        json!({"kind":"import","items":[{"kind":"text","content":source}]}),
+    )
+    .unwrap();
+    let plugin_profile = &imported["reply"]["results"][0]["profile"]["id"];
+    assert!(plugin_profile.is_string());
+    write(
+        &window,
+        908,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[id,plugin_profile]}),
+    )
+    .unwrap();
     let pending_revision = saved_revision();
     assert_ne!(pending_revision, approved_revision);
+    let rejected = write(&window, 909, "profiles", apply(&pending_revision)).unwrap_err();
+    assert_eq!(rejected["code"], "unsupported_config");
+    assert_eq!(rejected["field"], "proxies.plugin");
+    assert_eq!(rejected["profile_id"], *plugin_profile);
     assert_eq!(
         write(&window, 894, "profiles", apply(&approved_revision)).unwrap(),
         approved
@@ -1180,7 +1216,7 @@ fn stopped_apply_starts_and_reopens_on_the_exact_approved_draft() {
     assert_eq!(config()["savedRevision"], pending_revision);
     assert_eq!(config()["latestApply"], approved["reply"]["receipt"]);
     assert!(config()["runningRevision"].is_null());
-    write(&window, 905, "runtime", start).unwrap();
+    write(&window, 910, "runtime", start).unwrap();
     assert_eq!(config()["runningRevision"], approved_revision);
     drop(tunnel(new_addr, target));
     assert!(TcpStream::connect(old_addr).is_err());

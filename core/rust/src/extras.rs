@@ -4,10 +4,10 @@ use crate::{
     profile,
     protocol::{self, MethodError},
 };
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use meow_config::raw;
-use meow_rules::{mrs_parser, ParserContext};
-use serde_json::{json, Value};
+use meow_rules::{ParserContext, mrs_parser};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -352,7 +352,9 @@ pub fn validate(document: &Value) -> protocol::Result<()> {
 
 pub fn runtime_options(document: &mut Value) -> Result<()> {
     if document["tun"].get("stack").is_some() {
-        tracing::warn!("meow-rs uses the lwIP TUN stack; the saved Mihomo stack name does not select a different implementation");
+        tracing::warn!(
+            "meow-rs uses the lwIP TUN stack; the saved Mihomo stack name does not select a different implementation"
+        );
     }
     if let Some(name) = document["interface-name"]
         .as_str()
@@ -396,6 +398,41 @@ fn provider_user_agent(document: &mut Value) {
             }
         }
     }
+}
+
+pub(crate) fn validate_offline_resources(document: &Value) -> protocol::Result<()> {
+    let unsupported = |path| {
+        MethodError::new(
+            "unsupported_config",
+            "Offline activation cannot validate this resource",
+        )
+        .details(json!({"path":path}))
+    };
+    if document["interface-name"]
+        .as_str()
+        .is_some_and(|name| !name.is_empty())
+    {
+        return Err(unsupported("interface-name"));
+    }
+    // Even built-in SIP003 adapters may read user-supplied PEM paths during parsing.
+    if document["proxies"]
+        .as_array()
+        .is_some_and(|proxies| proxies.iter().any(|proxy| !proxy["plugin"].is_null()))
+    {
+        return Err(unsupported("proxies.plugin"));
+    }
+    let providers = PROVIDER_SECTIONS.iter().any(|key| {
+        document[*key]
+            .as_object()
+            .is_some_and(|providers| !providers.is_empty())
+    });
+    let geodata_paths = ["mmdb-path", "asn-path", "geosite-path"]
+        .iter()
+        .any(|key| !document["geodata"][*key].is_null());
+    if providers || geodata_paths {
+        return Err(unsupported("resources"));
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_rewrite_activation(document: &Value) -> protocol::Result<()> {
@@ -901,7 +938,7 @@ pub async fn preflight_providers(core: &Core, document: &Value) -> protocol::Res
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
                 Err(error) if mapping["type"] == "file" => {
-                    return Err(provider_error("provider_update_error", name, error))
+                    return Err(provider_error("provider_update_error", name, error));
                 }
                 Err(_) => {
                     let url = protocol::field(mapping, "url")?;
@@ -1436,11 +1473,13 @@ pub fn dump_mrs(bytes: &[u8]) -> protocol::Result<(&'static str, Vec<String>)> {
 
 pub async fn rule_set(core: &Core, method: &str, arguments: &Value) -> protocol::Result<Value> {
     if method == "dumpRuleSet" {
-        return Ok(json!(dump_mrs(&profile::read_bytes(Path::new(
-            protocol::string(arguments)?
-        ))?)?
-        .1
-        .join("\n")));
+        return Ok(json!(
+            dump_mrs(&profile::read_bytes(Path::new(protocol::string(
+                arguments
+            )?))?)?
+            .1
+            .join("\n")
+        ));
     }
     let name = protocol::field(arguments, "name")?;
     if name.is_empty()
@@ -1488,7 +1527,7 @@ pub async fn download(core: &Core, url: &str, name: Option<&str>) -> protocol::R
             return Err(MethodError::new(
                 "not_initialized",
                 "Download proxy is not available",
-            ))
+            ));
         }
         _ => None,
     };
@@ -1506,7 +1545,10 @@ pub async fn geo(core: &Core, arguments: &Value) -> protocol::Result<Value> {
         ));
     }
     if kind == "GEOIP" {
-        return Err(MethodError::new("unsupported_geo","meow-rs uses the configured GeoIP MMDB and cannot consume geoip.dat; update MMDB instead"));
+        return Err(MethodError::new(
+            "unsupported_geo",
+            "meow-rs uses the configured GeoIP MMDB and cannot consume geoip.dat; update MMDB instead",
+        ));
     }
     let _claim = UpdateClaim::new(core, format!("geo:{kind}")).ok_or_else(|| {
         MethodError::new(

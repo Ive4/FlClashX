@@ -2,9 +2,9 @@ use crate::{
     extras, profile,
     protocol::{self, MethodError},
 };
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet},
     sync::LazyLock,
@@ -29,6 +29,8 @@ pub(crate) struct Base {
     test_url: String,
     #[serde(skip)]
     rewrite: bool,
+    #[serde(skip)]
+    offline_validation: bool,
 }
 
 #[derive(Deserialize)]
@@ -87,7 +89,7 @@ fn source_id<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<String, D:
     }
 }
 
-pub(crate) fn build_rewrite(input: &Value) -> protocol::Result<Value> {
+pub(crate) fn build_rewrite(input: &Value, offline_validation: bool) -> protocol::Result<Value> {
     let mut base: Base = serde_json::from_value(input.clone()).map_err(anyhow::Error::from)?;
     if base.sources.is_empty() || base.sources.iter().any(|source| !source.path.is_empty()) {
         return Err(
@@ -96,8 +98,12 @@ pub(crate) fn build_rewrite(input: &Value) -> protocol::Result<Value> {
         );
     }
     base.rewrite = true;
+    base.offline_validation = offline_validation;
     let mut compiled = base.merge(&HashMap::new())?;
     profile::patch(&mut compiled.document, &input["overrides"]);
+    if offline_validation {
+        extras::validate_offline_resources(&compiled.document)?;
+    }
     extras::isolate_rewrite_providers(&mut compiled.document)?;
     extras::validate(&compiled.document)?;
     Ok(json!({
@@ -186,6 +192,9 @@ impl Base {
             let input = input.and_then(|(input, names)| {
                 let document = Value::Object(input);
                 if self.rewrite {
+                    if self.offline_validation {
+                        extras::validate_offline_resources(&document)?;
+                    }
                     extras::validate(&document)?;
                     validate_source_group_refs(&document, &names)?;
                 }
@@ -594,10 +603,12 @@ fn scope_group(
         }
     }
     let outbound = |name: &str| scope_outbound_reference(&names.outbounds, prefix, name);
-    group["proxies"] = json!(members
-        .iter()
-        .map(|name| outbound(name))
-        .collect::<Vec<_>>());
+    group["proxies"] = json!(
+        members
+            .iter()
+            .map(|name| outbound(name))
+            .collect::<Vec<_>>()
+    );
     if let Some(providers) = group.get_mut("use") {
         rewrite_strings(providers, |name| {
             scope_reference(&names.providers, prefix, name)
@@ -1171,7 +1182,7 @@ proxy-providers:
     #[test]
     fn rewrite_qualifies_a_single_source_provider() {
         let yaml = format!("{PROVIDER_ONLY}rules: ['MATCH,front']");
-        let reply = build_rewrite(&json!({"sources":[{"id":"0007","yaml":yaml}]})).unwrap();
+        let reply = build_rewrite(&json!({"sources":[{"id":"0007","yaml":yaml}]}), false).unwrap();
         let provider = &reply["document"]["proxy-providers"]["flclash-0007-flclash-0007-feed"];
 
         assert_eq!(provider["source-name-prefix"], "flclash-0007-");
@@ -1189,9 +1200,12 @@ rule-providers:
   named-rules: {type: http, behavior: classical, url: 'https://feeds.example.invalid/rules', proxy: ' transit '}
 rules: ['MATCH,DIRECT']
 "#;
-        let reply = build_rewrite(&json!({"sources":[{"id":"7","yaml":yaml}]})).unwrap();
+        let reply = build_rewrite(&json!({"sources":[{"id":"7","yaml":yaml}]}), false).unwrap();
         let document = &reply["document"];
-        assert_eq!(document["proxy-providers"]["flclash-7-feed"]["proxy"], "DIRECT");
+        assert_eq!(
+            document["proxy-providers"]["flclash-7-feed"]["proxy"],
+            "DIRECT"
+        );
         assert_eq!(
             document["rule-providers"]["flclash-7-direct-rules"]["proxy"],
             "DIRECT"
@@ -1210,10 +1224,12 @@ rules: ['MATCH,DIRECT']
         base["sources"][1]["yaml"] = json!("invalid: [");
         assert!(profile::merge(&base, std::path::Path::new("")).is_err());
         base["sources"][1] = json!({"id":17,"yaml":SECOND});
-        assert!(profile::merge(&base, std::path::Path::new(""))
-            .unwrap_err()
-            .to_string()
-            .contains("Duplicate fusion source"));
+        assert!(
+            profile::merge(&base, std::path::Path::new(""))
+                .unwrap_err()
+                .to_string()
+                .contains("Duplicate fusion source")
+        );
     }
 
     #[test]
