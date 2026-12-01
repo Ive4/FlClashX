@@ -464,6 +464,64 @@ fn attach_recovers_missing_cache_after_an_interruption_without_stealing_live_wor
 }
 
 #[test]
+fn scheduled_recovery_skips_a_live_manual_download_and_manual_refresh_can_supersede_recovery() {
+    let temp = tempdir().unwrap();
+    let db = temp.path().join("profiles.sqlite");
+    let io = Arc::new(FixtureIo::default());
+    let store = Arc::new(ProfileStore::open(&db, io.clone(), codec()).unwrap());
+    let id = store
+        .register_remote("Remote", RemoteSubscription::new(ALPHA.into()))
+        .unwrap()
+        .id;
+    store.set_enabled(std::slice::from_ref(&id)).unwrap();
+    for manual_first in [true, false] {
+        let (entered, started) = mpsc::sync_channel(0);
+        let (release, blocked) = mpsc::sync_channel(0);
+        io.respond(ALPHA, move |_| {
+            entered.send(()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(download(GOOD))
+        });
+        let running = {
+            let store = store.clone();
+            let id = id.clone();
+            thread::spawn(move || {
+                if manual_first {
+                    store.refresh(vec![id])
+                } else {
+                    store.refresh_missing_enabled()
+                }
+            })
+        };
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        if manual_first {
+            assert_eq!(
+                store.refresh_missing_enabled().unwrap()[0].status,
+                RefreshStatus::Skipped
+            );
+        } else {
+            io.queue(ALPHA, Ok(download(NEW)));
+            assert_eq!(
+                store.refresh(vec![id.clone()]).unwrap()[0].status,
+                RefreshStatus::Updated
+            );
+        }
+        release.send(()).unwrap();
+        let result = running.join().unwrap().unwrap();
+        if manual_first {
+            assert_eq!(result[0].status, RefreshStatus::Updated);
+            rusqlite::Connection::open(&db)
+                .unwrap()
+                .execute("DELETE FROM profile_cache", [])
+                .unwrap();
+        } else {
+            assert_eq!(result[0].status, RefreshStatus::Superseded);
+            assert_eq!(store.cache(&id).unwrap().unwrap().original, NEW);
+        }
+    }
+}
+
+#[test]
 fn refresh_request_can_resume_after_process_exit() {
     const CHILD_DB: &str = "FLCLASH_A11_CRASH_FIXTURE_DB";
     const INTERRUPTED: i32 = 73;

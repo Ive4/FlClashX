@@ -85,7 +85,7 @@ impl RefreshOutcome {
 
 pub enum RefreshSchedule {
     MissingEnabled,
-    Migrated(Vec<ProfileId>),
+    MissingEnabledIds(Vec<ProfileId>),
     Due,
 }
 
@@ -114,6 +114,7 @@ enum Claim {
     Accepted(RefreshAttempt),
     Missing,
     Skipped,
+    Busy,
 }
 
 impl ProfileStore {
@@ -152,18 +153,23 @@ impl ProfileStore {
 
     /// Schedule on a blocking worker after the host finishes attaching.
     pub fn refresh_missing_enabled(&self) -> Result<Vec<RefreshOutcome>, AppError> {
-        let mut outcomes = Vec::new();
-        self.refresh_scheduled(RefreshSchedule::MissingEnabled, &|| true, |result| {
-            outcomes.push(result);
-            Ok(())
-        })?;
-        Ok(outcomes)
+        self.collect_scheduled(RefreshSchedule::MissingEnabled)
     }
 
     /// Schedule on each host poll. A failure leaves the source due at the next poll.
     pub fn refresh_due(&self) -> Result<Vec<RefreshOutcome>, AppError> {
+        self.collect_scheduled(RefreshSchedule::Due)
+    }
+
+    fn collect_scheduled(
+        &self,
+        schedule: RefreshSchedule,
+    ) -> Result<Vec<RefreshOutcome>, AppError> {
         let mut outcomes = Vec::new();
-        self.refresh_scheduled(RefreshSchedule::Due, &|| true, |result| {
+        self.refresh_scheduled(schedule, &|| true, |mut result| {
+            if result.status == RefreshStatus::Deferred {
+                result.status = RefreshStatus::Skipped;
+            }
             outcomes.push(result);
             Ok(())
         })?;
@@ -177,13 +183,13 @@ impl ProfileStore {
         mut completed: impl FnMut(RefreshOutcome) -> Result<(), AppError>,
     ) -> Result<(), AppError> {
         let mode = match schedule {
-            RefreshSchedule::MissingEnabled | RefreshSchedule::Migrated(_) => {
+            RefreshSchedule::MissingEnabled | RefreshSchedule::MissingEnabledIds(_) => {
                 RefreshMode::MissingEnabled(active)
             }
             RefreshSchedule::Due => RefreshMode::Due(active),
         };
         let ids = match schedule {
-            RefreshSchedule::Migrated(ids) => ids,
+            RefreshSchedule::MissingEnabledIds(ids) => ids,
             _ => self.refresh_ids(mode)?,
         };
         let mut worker = None;
@@ -319,6 +325,13 @@ impl ProfileStore {
                     None,
                     Some(missing_profile(id)),
                 ))),
+                Claim::Busy => Ok(Err(RefreshOutcome::new(
+                    index,
+                    id,
+                    RefreshStatus::Deferred,
+                    metadata(tx, number)?,
+                    None,
+                ))),
                 Claim::Skipped => {
                     let entry = metadata(tx, number)?;
                     let skipped =
@@ -339,6 +352,7 @@ impl ProfileStore {
             Err(error) => (Err(error), None),
         };
         let (outcome, retained) = self.write(|tx| {
+            // Admit the completed download only after acquiring the SQLite writer.
             if !mode.active() {
                 db(tx.execute(
                     "UPDATE profiles SET refresh_owner = NULL WHERE id = ?1 AND refresh_attempt = ?2",
@@ -420,7 +434,7 @@ fn claim_refresh(
     }
     let previous_live = workers.is_live(previous_owner.as_deref())?;
     if previous_live && !matches!(mode, RefreshMode::Manual) {
-        return Ok(Claim::Skipped);
+        return Ok(Claim::Busy);
     }
     let generation = generation.checked_add(1).ok_or_else(storage_error)?;
     db(tx.execute(

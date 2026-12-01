@@ -1,5 +1,8 @@
 #![cfg(windows)]
 
+#[path = "app_flow/subscription_scheduler.rs"]
+mod subscription_scheduler;
+
 use std::{
     io::{ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
