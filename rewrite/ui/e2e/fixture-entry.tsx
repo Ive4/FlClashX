@@ -21,6 +21,8 @@ const receiptFirst = fixtureName === 'receiptFirst' || fixtureName === 'startOve
   || fixtureName === 'failedWithTakeover' || fixtureName === 'queuedStartAtStopReceipt'
   || fixtureName === 'stopAfterSuspend';
 const reportsUiErrors = fixtureName === 'uiErrors';
+const holdsSettings = fixtureName === 'windowsShortcut' && new URLSearchParams(location.search).has('holdSettings');
+let holdSettingsRead = false;
 const empty = parseSnapshot(scenarios.noConfiguration);
 const connected = parseSnapshot({
   ...scenarios.twoSourceSuccess,
@@ -324,6 +326,11 @@ async function read(request: ReadRequest): Promise<ReadReply> {
     }
     case 'settings': {
       if (fixtureName !== 'windowsShortcut') return { kind: 'settings', settings };
+      if (holdSettingsRead) {
+        holdSettingsRead = false;
+        document.documentElement.dataset.settingsRead = 'pending';
+        await new Promise<void>((resolve) => window.addEventListener('flclash:e2e:settings-read', () => resolve(), { once: true }));
+      }
       const savedShortcut = sessionStorage.getItem('fixture.connectionShortcut');
       return {
         kind: 'settings',
@@ -623,9 +630,19 @@ async function writeSettings(action: SettingsAction): Promise<SettingsWriteReply
     publishNetwork(state, receipt);
     return { kind: 'confirmReconnect', receipt };
   }
-  if (reportsUiErrors || action.expected !== settings.revision) throw contractError('version_conflict', true);
   const { patch } = action;
   const shortcut = patch.desktop?.toggleConnectionShortcut;
+  if (holdsSettings) {
+    document.documentElement.dataset.settingsSave = typeof shortcut === 'string' ? 'shortcut' : 'userAgent';
+    await new Promise<void>((resolve) => window.addEventListener('flclash:e2e:settings', () => resolve(), { once: true }));
+  }
+  if (reportsUiErrors || action.expected !== settings.revision) {
+    if (holdsSettings) document.documentElement.dataset.settingsSave = 'conflict';
+    throw contractError('version_conflict', true);
+  }
+  if (holdsSettings && shortcut === 'Ctrl+Shift+F8') {
+    throw { ...contractError('permission_denied'), field: 'toggleConnectionShortcut' };
+  }
   if (fixtureName === 'windowsShortcut' && typeof shortcut === 'string') {
     sessionStorage.setItem('fixture.connectionShortcut', shortcut);
   }
@@ -640,6 +657,10 @@ async function writeSettings(action: SettingsAction): Promise<SettingsWriteReply
     resources: { ...settings.resources, ...patch.resources },
   };
   const receipt = applyReceipt(state.config, revision, 'liveUpdate');
+  if (holdsSettings) {
+    holdSettingsRead = shortcut === 'Ctrl+Shift+F9';
+    document.documentElement.dataset.settingsSave = 'saved';
+  }
   if (!writesNetwork) return { kind: 'save', receipt };
   if (state.core.status !== 'ready') {
     receipt.effect = 'draftOnly';

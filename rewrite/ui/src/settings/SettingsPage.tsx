@@ -1,8 +1,10 @@
 import { Activity, ArchiveRestore, CircleHelp, FileClock, Filter, Moon, Network, Route, Settings2, Workflow } from 'lucide-react';
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 
 import type { AppClient } from '../api/bridge';
-import type { AppSnapshot, ApplyReceipt, Mode, SessionId, SubscriptionUserAgent, Theme } from '../api/generated';
+import type {
+  AppSnapshot, ApplyReceipt, Mode, ProfileRevision, SessionId, SettingsPatch, SubscriptionUserAgent, Theme,
+} from '../api/generated';
 import { isAppError } from '../api/generated.validators';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
@@ -64,11 +66,12 @@ export const SettingsPage = memo(function SettingsPage({ mode }: { mode: Mode | 
 
 const back = { to: '/settings', label: '设置' };
 const subscriptionUserAgentPresets: readonly string[] = ['clash-verge/v2.4.2', 'ClashforWindows/0.19.23'];
+type SettingsView = ReturnType<typeof useSettingsView>;
+type ConnectionSetting = 'shortcut' | 'userAgent';
 
 function SubscriptionDownloadSettings({
-  client, session, enabled,
-}: { client: AppClient; session: SessionId | null; enabled: boolean }) {
-  const view = useSettingsView(client, session, enabled);
+  view, enabled,
+}: { view: SettingsView; enabled: boolean }) {
   const saved = view.settings?.network.subscriptionUserAgent;
   const [draft, setDraft] = useState<string>();
   const current = saved?.kind === 'custom' ? saved.value : 'FlClashX';
@@ -124,9 +127,8 @@ function SubscriptionDownloadSettings({
 }
 
 function ConnectionShortcutSettings({
-  client, session, enabled,
-}: { client: AppClient; session: SessionId | null; enabled: boolean }) {
-  const view = useSettingsView(client, session, enabled);
+  view, enabled,
+}: { view: SettingsView; enabled: boolean }) {
   const [draft, setDraft] = useState<string>();
   const status = view.settings?.connectionShortcutStatus;
   const readError = view.read.kind === 'error' ? view.read.error : null;
@@ -187,6 +189,33 @@ export function ConnectionSettings({
   reconnect: ApplyReceipt | undefined;
   onTunReconnect: (receipt: ApplyReceipt | undefined) => void;
 }) {
+  const view = useSettingsView(client, session, enabled);
+  const saving = useRef(false);
+  const [lastSetting, setLastSetting] = useState<ConnectionSetting>();
+  const [savedRevision, setSavedRevision] = useState<ProfileRevision>();
+  const pending = view.pending || (view.settings !== null && savedRevision !== undefined
+    && BigInt(view.settings.revision) < BigInt(savedRevision));
+
+  function settingView(setting: ConnectionSetting): SettingsView {
+    return {
+      ...view,
+      pending,
+      error: setting === lastSetting ? view.error : undefined,
+      async save(patch: SettingsPatch) {
+        if (!enabled || pending || saving.current) return null;
+        saving.current = true;
+        setLastSetting(setting);
+        try {
+          const receipt = await view.save(patch);
+          if (receipt) setSavedRevision(receipt.savedRevision);
+          return receipt;
+        } finally {
+          saving.current = false;
+        }
+      },
+    };
+  }
+
   return (
     <>
       <PageTitle back={back}>连接控制</PageTitle>
@@ -197,8 +226,8 @@ export function ConnectionSettings({
         />}
         {!session && <p className="ios-tile text-muted">暂无法读取连接设置</p>}
       </IosGroupedSection>
-      <ConnectionShortcutSettings client={client} session={session} enabled={enabled} />
-      <SubscriptionDownloadSettings key={session} client={client} session={session} enabled={enabled} />
+      <ConnectionShortcutSettings view={settingView('shortcut')} enabled={enabled} />
+      <SubscriptionDownloadSettings key={session} view={settingView('userAgent')} enabled={enabled} />
     </>
   );
 }

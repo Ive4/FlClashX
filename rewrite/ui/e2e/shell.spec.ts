@@ -75,6 +75,56 @@ test.describe('after first launch', () => {
     await expect(section.getByRole('alert')).toHaveCount(0);
   });
 
+  test('alternates shortcut and User-Agent saves with both drafts on the same page', async ({ page }) => {
+    await page.goto('/settings/connection?fixture=windowsShortcut&holdSettings');
+    const shortcutSection = page.getByRole('region', { name: '快捷键' });
+    const downloadSection = page.getByRole('region', { name: '订阅下载' });
+    const shortcut = shortcutSection.getByRole('textbox', { name: '启动或停止连接' });
+    const agent = downloadSection.getByRole('textbox', { name: '订阅 User-Agent' });
+    const shortcutSave = shortcutSection.getByRole('button', { name: '保存' });
+    const agentSave = downloadSection.getByRole('button', { name: '保存' });
+    const html = page.locator('html');
+    const completeSave = () => page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:settings')));
+
+    await agent.fill('clash-verge/v2.4.2');
+    await shortcut.fill('Ctrl+Shift+F9');
+    await shortcutSave.click();
+    await expect(html).toHaveAttribute('data-settings-save', 'shortcut');
+    await expect.soft(agentSave).toBeDisabled({ timeout: 500 });
+    await completeSave();
+    await expect(html).toHaveAttribute('data-settings-save', 'saved');
+    await expect(html).toHaveAttribute('data-settings-read', 'pending');
+    await expect(agentSave).toBeDisabled();
+    await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:settings-read')));
+    await expect(shortcutSave).toBeDisabled();
+    await expect(agent).toHaveValue('clash-verge/v2.4.2');
+
+    await shortcut.fill('Ctrl+Shift+F10');
+    await agentSave.click();
+    await expect(html).toHaveAttribute('data-settings-save', 'userAgent');
+    await expect.soft(shortcutSave).toBeDisabled({ timeout: 500 });
+    await completeSave();
+    await expect(html).toHaveAttribute('data-settings-save', 'saved');
+    await expect(agentSave).toBeDisabled();
+    await expect(shortcut).toHaveValue('Ctrl+Shift+F10');
+
+    await shortcutSave.click();
+    await expect(html).toHaveAttribute('data-settings-save', 'shortcut');
+    await completeSave();
+    await expect(html).toHaveAttribute('data-settings-save', 'saved');
+    await expect(shortcutSave).toBeDisabled();
+    await expect(agent).toHaveValue('clash-verge/v2.4.2');
+    await expect(shortcutSection.getByRole('alert')).toHaveCount(0);
+    await expect(downloadSection.getByRole('alert')).toHaveCount(0);
+
+    await shortcut.fill('Ctrl+Shift+F8');
+    await shortcutSave.click();
+    await expect(html).toHaveAttribute('data-settings-save', 'shortcut');
+    await completeSave();
+    await expect(shortcutSection.getByRole('alert')).toHaveText('此组合键已被 Windows 或其他应用占用。');
+    await expect(downloadSection.getByRole('alert')).toHaveCount(0);
+  });
+
   test('connection_uses_confirmed_takeover', async ({ page }) => {
     await openHome(page, 'start');
     const toggle = page.getByRole('switch', { name: '连接' });
