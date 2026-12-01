@@ -12,8 +12,9 @@ use flclash_config_data::{
     SUBSCRIPTION_USERINFO_HEADER, SourceAccessError, SubscriptionRoute,
 };
 use flclash_config_data::{
-    LegacyAgeMigration, LegacyArchive, ProfileCodec, profile_script::MAX_SCRIPT_BYTES,
-    rule_provider_file::MAX_RULE_PROVIDER_FILE_BYTES,
+    LegacyAgeMigration, LegacyArchive, ProfileCodec,
+    profile_script::MAX_SCRIPT_BYTES,
+    rule_provider_file::{MAX_RULE_PROVIDER_FILE_BYTES, MAX_RULE_PROVIDER_INPUT_BYTES},
 };
 use flclash_contracts::config::RuleProviderFileTarget;
 use flclash_contracts::model::{AppError, CredentialRef, ErrorCode, FileGrant, ProfileId};
@@ -33,6 +34,12 @@ pub trait ProfileDialogs: Send + Sync {
         self.select_profile_file()
     }
     fn select_identity(&self, index: usize) -> Result<ImportIdentity, SourceAccessError>;
+    fn select_rule_provider_identity(&self) -> Result<Zeroizing<String>, SourceAccessError> {
+        match self.select_identity(0)? {
+            ImportIdentity::New(identity) => Ok(identity),
+            ImportIdentity::Existing(_) => Err(SourceAccessError::PermissionDenied),
+        }
+    }
     fn select_log_export(&self) -> Option<PathBuf> {
         None
     }
@@ -61,7 +68,7 @@ impl ProfileDialogs for SystemProfileDialogs {
     fn select_rule_provider_file(&self) -> Option<PathBuf> {
         rfd::FileDialog::new()
             .set_title("授权订阅读取一个本地 CIDR 规则文件")
-            .add_filter("CIDR 文本规则", &["txt", "list"])
+            .add_filter("CIDR 文本或 age 加密规则", &["txt", "list", "age", "armor"])
             .pick_file()
     }
 
@@ -74,23 +81,32 @@ impl ProfileDialogs for SystemProfileDialogs {
     }
 
     fn select_identity(&self, index: usize) -> Result<ImportIdentity, SourceAccessError> {
-        let path = rfd::FileDialog::new()
-            .set_title(format!("Select age identity for item {}", index + 1))
-            .pick_file()
-            .ok_or(SourceAccessError::PermissionDenied)?;
-        let file = File::open(path).map_err(|_| SourceAccessError::PermissionDenied)?;
-        if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
-            return Err(SourceAccessError::Invalid);
-        }
-        let mut secret = Zeroizing::new(String::new());
-        file.take(64 * 1024 + 1)
-            .read_to_string(&mut secret)
-            .map_err(|_| SourceAccessError::Invalid)?;
-        if secret.len() > 64 * 1024 {
-            return Err(SourceAccessError::Invalid);
-        }
-        Ok(ImportIdentity::New(secret))
+        pick_age_identity(format!("Select age identity for item {}", index + 1))
+            .map(ImportIdentity::New)
     }
+
+    fn select_rule_provider_identity(&self) -> Result<Zeroizing<String>, SourceAccessError> {
+        pick_age_identity("选择 CIDR 规则文件的 age 身份")
+    }
+}
+
+fn pick_age_identity(title: impl Into<String>) -> Result<Zeroizing<String>, SourceAccessError> {
+    let path = rfd::FileDialog::new()
+        .set_title(title)
+        .pick_file()
+        .ok_or(SourceAccessError::PermissionDenied)?;
+    let file = File::open(path).map_err(|_| SourceAccessError::PermissionDenied)?;
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Err(SourceAccessError::Invalid);
+    }
+    let mut secret = Zeroizing::new(String::new());
+    file.take(64 * 1024 + 1)
+        .read_to_string(&mut secret)
+        .map_err(|_| SourceAccessError::Invalid)?;
+    if secret.len() > 64 * 1024 {
+        return Err(SourceAccessError::Invalid);
+    }
+    Ok(secret)
 }
 
 #[derive(Default)]
@@ -200,16 +216,21 @@ impl NativeProfileIo {
         Ok(grant.file.clone())
     }
 
-    pub(crate) fn read_rule_provider_file(file: Arc<File>) -> Result<String, AppError> {
-        let mut text = String::new();
+    pub(crate) fn read_rule_provider_file(file: Arc<File>) -> Result<Zeroizing<Vec<u8>>, AppError> {
+        let mut bytes = Zeroizing::new(Vec::new());
         FileReader { file, offset: 0 }
-            .take(MAX_RULE_PROVIDER_FILE_BYTES as u64 + 1)
-            .read_to_string(&mut text)
+            .take(MAX_RULE_PROVIDER_INPUT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
             .map_err(|_| grant_error())?;
-        if text.len() > MAX_RULE_PROVIDER_FILE_BYTES {
+        let limit = if flclash_profile_codec::is_age_payload(&bytes) {
+            MAX_RULE_PROVIDER_INPUT_BYTES
+        } else {
+            MAX_RULE_PROVIDER_FILE_BYTES
+        };
+        if bytes.len() > limit {
             return Err(grant_error());
         }
-        Ok(text)
+        Ok(bytes)
     }
 
     pub(crate) fn release_file_grant(&self, token: &FileGrant) {
@@ -465,11 +486,20 @@ impl ProfileIo for NativeProfileIo {
     }
 
     fn store_credential(&self, value: &str) -> Result<CredentialRef, SourceAccessError> {
+        let reference = CredentialRef(Uuid::new_v4());
+        self.store_credential_at(&reference, value)?;
+        Ok(reference)
+    }
+
+    fn store_credential_at(
+        &self,
+        reference: &CredentialRef,
+        value: &str,
+    ) -> Result<(), SourceAccessError> {
         #[cfg(windows)]
         let _vault =
             crate::lock_windows_profile_vault().map_err(|_| SourceAccessError::PermissionDenied)?;
-        let reference = CredentialRef(Uuid::new_v4());
-        let entry = entry(&reference)?;
+        let entry = entry(reference)?;
         entry
             .set_password(value)
             .map_err(|_| SourceAccessError::PermissionDenied)?;
@@ -481,7 +511,7 @@ impl ProfileIo for NativeProfileIo {
                 let _ = entry.delete_credential();
             },
         )?;
-        Ok(reference)
+        Ok(())
     }
 
     fn resolve_credential(
@@ -497,13 +527,13 @@ impl ProfileIo for NativeProfileIo {
             .map_err(|_| SourceAccessError::PermissionDenied)
     }
 
-    fn discard_credential(&self, reference: &CredentialRef) {
+    fn remove_credential(&self, reference: &CredentialRef) -> Result<(), SourceAccessError> {
         #[cfg(windows)]
-        let Ok(_vault) = crate::lock_windows_profile_vault() else {
-            return;
-        };
-        if let Ok(entry) = entry(reference) {
-            let _ = entry.delete_credential();
+        let _vault =
+            crate::lock_windows_profile_vault().map_err(|_| SourceAccessError::PermissionDenied)?;
+        match entry(reference)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(_) => Err(SourceAccessError::PermissionDenied),
         }
     }
 }

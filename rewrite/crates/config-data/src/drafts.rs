@@ -11,7 +11,7 @@ use crate::{
 };
 use flclash_contracts::{
     config::{ProfileDetail, ProfileDraft, ProfileSummary, ResourceRef, RuleProviderFileTarget},
-    model::{AppError, FileGrant, ProfileId, ProfileRevision, RequestId},
+    model::{AppError, CredentialRef, FileGrant, ProfileId, ProfileRevision, RequestId},
     wire::ProfileWriteReply,
 };
 use rusqlite::{
@@ -19,6 +19,7 @@ use rusqlite::{
     types::{Type, ValueRef},
 };
 use std::{collections::HashSet, mem};
+use zeroize::Zeroizing;
 
 #[derive(serde::Serialize)]
 pub struct RuleProviderFileRequest<'a> {
@@ -212,21 +213,19 @@ impl ProfileStore {
         &self,
         request: RequestId,
         approval: &RuleProviderFileRequest<'_>,
-        text: String,
+        bytes: Zeroizing<Vec<u8>>,
+        identity: Option<(&CredentialRef, &str)>,
     ) -> Result<ProfileSummary, AppError> {
         let target = approval.target;
         let draft = self.check_rule_provider_file_target(target)?;
-        let file = RuleProviderFile {
-            provider: target.provider.clone(),
-            text,
-        };
-        self.materialize_rule_provider_file(&draft.content, &file)?;
+        let file =
+            self.prepare_rule_provider_file(&draft.content, &target.provider, bytes, identity)?;
         self.save_draft_summary(
             &target.id,
             target.expected.clone(),
             draft,
             Some(request),
-            Some((approval, file)),
+            Some((approval, file, identity.map(|(_, key)| key))),
         )
     }
 
@@ -236,7 +235,7 @@ impl ProfileStore {
         expected: ProfileRevision,
         draft: ProfileDraft,
         request_id: Option<RequestId>,
-        approved_file: Option<(&RuleProviderFileRequest<'_>, RuleProviderFile)>,
+        approved_file: Option<(&RuleProviderFileRequest<'_>, RuleProviderFile, Option<&str>)>,
     ) -> Result<ProfileSummary, AppError> {
         let for_profile = |error| profile_error(error, id);
         let save = |tx: &Transaction<'_>, request: Option<RequestBatch>| {
@@ -291,7 +290,7 @@ impl ProfileStore {
             let keep_file = !content_changed && previous.format == draft.format;
             let file = approved_file
                 .as_ref()
-                .map(|(_, file)| file)
+                .map(|(_, file, _)| file)
                 .or_else(|| previous_file.as_ref().filter(|_| keep_file));
             let previous_ref = previous_file.as_ref().map(|file| file.reference(id));
             let mut known = HashSet::new();
@@ -356,11 +355,14 @@ impl ProfileStore {
             if let Some(request) = request {
                 request.save(tx, 0, &summary)?;
             }
+            if let Some((_, file, identity)) = &approved_file {
+                self.store_rule_provider_identity(tx, file, *identity)?;
+            }
             Ok(summary)
         };
 
-        match (request_id, approved_file.as_ref()) {
-            (Some(request_id), Some((approval, _))) => RequestBatch::bind_with(
+        let result = match (request_id, approved_file.as_ref()) {
+            (Some(request_id), Some((approval, _, _))) => RequestBatch::bind_with(
                 self,
                 request_id,
                 &("saveRuleProviderFile/v2", approval),
@@ -373,8 +375,9 @@ impl ProfileStore {
                 |tx, request| save(tx, Some(request)),
             ),
             (None, _) => self.write(|tx| save(tx, None)),
-        }
-        .map_err(for_profile)
+        };
+        self.collect_rule_provider_identities();
+        result.map_err(for_profile)
     }
 }
 

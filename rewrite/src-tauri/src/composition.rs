@@ -422,10 +422,26 @@ impl DesktopService {
                     } else {
                         let file = service.profile_io.rule_provider_file(&grant, owner, &target)?;
                         store.check_rule_provider_file_target(&target)?;
-                        let text = NativeProfileIo::read_rule_provider_file(file)?;
+                        let bytes = NativeProfileIo::read_rule_provider_file(file)?;
                         check_viewer(&service.host, viewer)?;
                         service.require_regular_host()?;
-                        let saved = store.save_rule_provider_file(id, &approval, text)?;
+                        let identity = if flclash_profile_codec::is_age_payload(&bytes) {
+                            service.profile_io.release_file_grant(&grant);
+                            let identity = dialogs.select_rule_provider_identity().map_err(|_| {
+                                AppError {
+                                    field: Some("ageCredential".into()),
+                                    profile_id: Some(target.id.clone()),
+                                    ..AppError::new(ErrorCode::PermissionDenied)
+                                }
+                            })?;
+                            check_viewer(&service.host, viewer)?;
+                            service.require_regular_host()?;
+                            Some((CredentialRef(uuid::Uuid::new_v4()), identity))
+                        } else {
+                            None
+                        };
+                        let identity = identity.as_ref().map(|(reference, key)| (reference, key.as_str()));
+                        let saved = store.save_rule_provider_file(id, &approval, bytes, identity)?;
                         service.profile_io.release_file_grant(&grant);
                         saved
                     };

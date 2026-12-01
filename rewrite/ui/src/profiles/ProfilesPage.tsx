@@ -176,7 +176,7 @@ function EditForm({
       });
       if (generation === editGeneration.current && saved.kind === 'profiles' && saved.reply.kind === 'saveDraft') onSaved();
     } catch (reason) {
-      if (generation === editGeneration.current) setError(errorMessage(reason));
+      if (generation === editGeneration.current) setError(profileSourceError(reason));
     } finally {
       busy.current = false;
       setPending(false);
@@ -221,7 +221,7 @@ function EditForm({
           <input className="ios-field" value={ruleProviderName} maxLength={128} disabled={!enabled || pending}
             onChange={(event) => setRuleProviderName(event.target.value)} />
         </label>
-        <p className="ios-detail">授权一个已保存的 file / text / ipcidr 规则 Provider。文件上限 1 MiB，选择后在订阅页应用配置。</p>
+        <p className="ios-detail">授权一个已保存的 file / text / ipcidr 规则 Provider。规则文本上限 1 MiB。选择 age 加密文件时还需选择身份文件。授权后在订阅页应用配置。</p>
         <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending || !ruleProviderName.trim()}
           onClick={() => void attachRuleProvider()}>选择并授权规则文件</Button>
       </div>}

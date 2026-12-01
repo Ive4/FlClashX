@@ -292,13 +292,16 @@ impl ProfileStore {
         }
         add_text_column(&tx, "profile_applied_sources", "draft_credential")?;
         add_text_column(&tx, "profile_applied_sources", "draft_rule_provider_file")?;
+        crate::rule_provider_file::install_schema(&tx)?;
         db(tx.commit())?;
-        Ok(Self {
+        let store = Self {
             connection: Mutex::new(connection),
             io,
             codec,
             refresh_workers: RefreshWorkers::for_database(database)?,
-        })
+        };
+        store.collect_rule_provider_identities();
+        Ok(store)
     }
 
     pub fn list(&self) -> Result<Vec<ProfileSummary>, AppError> {
@@ -579,18 +582,20 @@ impl ProfileStore {
         overrides: SettingsOverrides,
         application_rules: ApplicationRules,
     ) -> Result<Option<ProfileInputs>, AppError> {
-        let (revision, profiles) = self.read(|connection| {
+        self.read(|connection| {
             let sql = format!(
                 "SELECT {CACHE_FIELDS}, c.id, c.enabled_order, draft_revision, draft_format, draft_content, draft_credential, draft_rule_provider_file
                  FROM profile_applied_sources AS c ORDER BY c.position, c.id"
             );
             let tx = db(connection.unchecked_transaction())?;
             let (_, revision) = config_revisions(&tx)?;
-            Ok((revision, all_rows(&tx, &sql, [], input_with_draft)?))
-        })?;
-        revision
-            .map(|revision| self.resolve_inputs(revision, overrides, application_rules, profiles))
-            .transpose()
+            let Some(revision) = revision else {
+                return Ok(None);
+            };
+            let profiles = all_rows(&tx, &sql, [], input_with_draft)?;
+            self.resolve_inputs(revision, overrides, application_rules, profiles)
+                .map(Some)
+        })
     }
 
     pub fn profile_apply_receipt(
@@ -608,7 +613,7 @@ impl ProfileStore {
         expected: &ProfileRevision,
         receipt: &ApplyReceipt,
     ) -> Result<ApplyReceipt, AppError> {
-        RequestBatch::bind_with(
+        let result = RequestBatch::bind_with(
             self,
             request,
             &("apply/v1", expected, &receipt.saved_revision),
@@ -645,7 +650,9 @@ impl ProfileStore {
                 request.save(tx, 0, receipt)?;
                 Ok(receipt.clone())
             },
-        )
+        );
+        self.collect_rule_provider_identities();
+        result
     }
 
     fn resolve_inputs(
@@ -845,7 +852,9 @@ impl ProfileStore {
                 return Err(missing_profile(id));
             }
             Ok(())
-        })
+        })?;
+        self.collect_rule_provider_identities();
+        Ok(())
     }
 
     pub fn reorder(&self, ids: &[ProfileId]) -> Result<(), AppError> {

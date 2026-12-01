@@ -1,8 +1,20 @@
 use super::*;
+use flclash_config_data::rule_provider_file::MAX_RULE_PROVIDER_FILE_BYTES;
+use std::path::Path;
 
 #[test]
 #[ignore = "requires the verified packaged Core sidecar"]
 fn authorized_local_rule_provider_is_revision_bound_and_survives_reopen() {
+    authorized_rule_provider_case(false);
+}
+
+#[test]
+#[ignore = "requires the verified packaged Core sidecar"]
+fn authorized_encrypted_rule_provider_rotates_and_survives_reopen() {
+    authorized_rule_provider_case(true);
+}
+
+fn authorized_rule_provider_case(encrypted: bool) {
     let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
     let home = tempfile::tempdir().unwrap();
     let resource = home.path().join("rules.txt");
@@ -142,6 +154,16 @@ fn authorized_local_rule_provider_is_revision_bound_and_survives_reopen() {
     assert!(attach(owner.credential, foreign).is_err());
     std::fs::rename(&resource, home.path().join("prior-viewer-rules.txt")).unwrap();
     std::fs::write(&resource, "127.0.0.1/32\n").unwrap();
+    let classic_identity = encrypted.then(|| {
+        use age::secrecy::ExposeSecret;
+        let identity = age::x25519::Identity::generate();
+        let bytes = encrypt_classic_rule(&identity, MAX_RULE_PROVIDER_FILE_BYTES);
+        assert!(bytes.len() > MAX_RULE_PROVIDER_FILE_BYTES);
+        std::fs::write(&resource, bytes).unwrap();
+        let secret = zeroize::Zeroizing::new(identity.to_string().expose_secret().to_owned());
+        queue_rule_provider_identity(&dialogs, Some(secret.as_str()));
+        secret
+    });
     let grant = selected(owner.credential);
     for wrong_target in [
         json!({"id":id,"expected":expected,"provider":"other"}),
@@ -160,7 +182,7 @@ fn authorized_local_rule_provider_is_revision_bound_and_survives_reopen() {
     let save_request = json!({"request":{"requestId":Uuid::new_v4(),"action":{"kind":"profiles",
         "action":{"kind":"saveRuleProviderFile","target":target,"grant":grant}}}});
     let retry = |viewer| invoke_as(&window, WRITE_COMMAND, save_request.clone(), Some(viewer));
-    let attached = retry(owner.credential).unwrap();
+    let mut attached = retry(owner.credential).unwrap();
     assert_ne!(attached["reply"]["profile"]["draftRevision"], *expected);
     #[cfg(windows)]
     {
@@ -197,7 +219,7 @@ fn authorized_local_rule_provider_is_revision_bound_and_survives_reopen() {
     assert!(retry(owner.credential).is_err());
     std::fs::write(&resource, "192.0.2.1/32\n").unwrap();
 
-    let approved = sha(&window, owner.credential)["savedRevision"].clone();
+    let mut approved = sha(&window, owner.credential)["savedRevision"].clone();
     write_with(
         &window,
         owner.credential,
@@ -218,6 +240,121 @@ fn authorized_local_rule_provider_is_revision_bound_and_survives_reopen() {
     )
     .unwrap();
     assert_eq!(detail["reply"]["detail"]["draft"]["content"], document);
+
+    let database = home.path().join("profiles.sqlite3");
+    let mut new_key = None;
+    let mut abandoned_key = None;
+    if let Some(secret) = &classic_identity {
+        let old_keys = rule_provider_keys(&database);
+        assert_eq!(old_keys.len(), 1);
+        let old_key = existing_rule_provider_key(&old_keys[0]);
+        assert_rule_provider_key(&old_key, Some(secret.as_str()));
+        std::fs::write(&resource, include_bytes!("hybrid-rules.age")).unwrap();
+        let rotate_target = json!({
+            "id":id, "expected":attached["reply"]["profile"]["draftRevision"], "provider":"local"
+        });
+        let rotate = |identity| {
+            let selected = write_with(
+                &window,
+                owner.credential,
+                "native",
+                json!({"kind":"selectRuleProviderFile","target":rotate_target}),
+            )
+            .unwrap();
+            queue_rule_provider_identity(&dialogs, identity);
+            write_with(
+                &window,
+                owner.credential,
+                "profiles",
+                json!({"kind":"saveRuleProviderFile","target":rotate_target,"grant":selected["reply"]["grant"]}),
+            )
+        };
+        for identity in [Some(CLASSIC_IDENTITY), None] {
+            assert_eq!(rotate(identity).unwrap_err()["field"], "ageCredential");
+            assert_eq!(sha(&window, owner.credential)["savedRevision"], approved);
+            assert_eq!(rule_provider_keys(&database), old_keys);
+            drop(tunnel(address, echo_address));
+        }
+        let classic = secret.parse::<age::x25519::Identity>().unwrap();
+        let oversized = encrypt_classic_rule(&classic, MAX_RULE_PROVIDER_FILE_BYTES + 1);
+        std::fs::write(&resource, oversized).unwrap();
+        assert_eq!(
+            rotate(Some(secret.as_str())).unwrap_err()["field"],
+            "ruleProviderFile"
+        );
+        assert_eq!(rule_provider_keys(&database), old_keys);
+        assert_eq!(sha(&window, owner.credential)["savedRevision"], approved);
+        std::fs::write(&resource, include_bytes!("hybrid-rules.age")).unwrap();
+        attached = rotate(Some(HYBRID_IDENTITY)).unwrap();
+        let replacement_keys = rule_provider_keys(&database);
+        assert_eq!(replacement_keys.len(), 2);
+        let hybrid_ref = replacement_keys
+            .iter()
+            .find(|key| *key != &old_keys[0])
+            .unwrap();
+        let hybrid = existing_rule_provider_key(hybrid_ref);
+        assert_rule_provider_key(&old_key, Some(secret.as_str()));
+        assert_rule_provider_key(&hybrid, Some(HYBRID_IDENTITY));
+        write_with(
+            &window,
+            owner.credential,
+            "runtime",
+            json!({"kind":"setConnection","running":false}),
+        )
+        .unwrap();
+        write_with(&window, owner.credential, "runtime", start.clone()).unwrap();
+        drop(tunnel(address, echo_address));
+
+        let pending = sha(&window, owner.credential)["savedRevision"].clone();
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TRIGGER reject_rule_apply BEFORE INSERT ON profile_applied_sources
+            BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+            )
+            .unwrap();
+        assert!(
+            write_with(
+                &window,
+                owner.credential,
+                "profiles",
+                apply(&approved, &pending)
+            )
+            .is_err()
+        );
+        assert_eq!(rule_provider_keys(&database), replacement_keys);
+        assert_eq!(sha(&window, owner.credential)["runningRevision"], approved);
+        drop(tunnel(address, echo_address));
+        connection
+            .execute_batch("DROP TRIGGER reject_rule_apply")
+            .unwrap();
+        write_with(
+            &window,
+            owner.credential,
+            "profiles",
+            apply(&approved, &pending),
+        )
+        .unwrap();
+        approved = pending;
+        assert_eq!(rule_provider_keys(&database), [hybrid_ref.clone()]);
+        assert_rule_provider_key(&old_key, None);
+        drop(tunnel(address, echo_address));
+        let persisted = std::fs::read(&database).unwrap();
+        for private in [
+            secret.as_bytes(),
+            HYBRID_IDENTITY.trim().as_bytes(),
+            b"127.0.0.1/32",
+            b"Private classic rule fixture",
+            b"Post-quantum rule provider fixture",
+        ] {
+            assert!(
+                !persisted
+                    .windows(private.len())
+                    .any(|window| window == private)
+            );
+        }
+        new_key = Some(hybrid);
+    }
 
     let attached_revision = &attached["reply"]["profile"]["draftRevision"];
     let replacement_target = json!({"id":id,"expected":attached_revision,"provider":"local"});
@@ -258,10 +395,29 @@ fn authorized_local_rule_provider_is_revision_bound_and_survives_reopen() {
     );
     assert_eq!(sha(&window, owner.credential)["runningRevision"], approved);
     drop(tunnel(address, echo_address));
+    if encrypted {
+        let orphan = TestSecret::new(CLASSIC_IDENTITY);
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute(
+                "INSERT INTO rule_provider_credentials (reference) VALUES (?1)",
+                [orphan.reference.0.to_string()],
+            )
+            .unwrap();
+        abandoned_key = Some(orphan);
+    }
     block_on(service.shutdown()).unwrap();
     window.destroy().unwrap();
     drop((window, app, service, background, readiness));
     let (_app, window, service, _, _, owner) = open();
+    if let (Some(live), Some(orphan)) = (&new_key, &abandoned_key) {
+        assert_rule_provider_key(live, Some(HYBRID_IDENTITY));
+        assert_rule_provider_key(orphan, None);
+        assert_eq!(
+            rule_provider_keys(&database),
+            [live.reference.0.to_string()]
+        );
+    }
     write_with(&window, owner.credential, "runtime", start).unwrap();
     drop(tunnel(address, echo_address));
     let detail = invoke_as(
@@ -274,6 +430,59 @@ fn authorized_local_rule_provider_is_revision_bound_and_survives_reopen() {
     assert_eq!(detail["reply"]["detail"]["draft"]["content"], edited);
     block_on(service.shutdown()).unwrap();
     echo.abort();
+}
+
+fn encrypt_classic_rule(identity: &age::x25519::Identity, plaintext_size: usize) -> Vec<u8> {
+    use std::io::Write;
+
+    let recipient = identity.to_public();
+    let encryptor =
+        age::Encryptor::with_recipients([&recipient as &dyn age::Recipient].into_iter()).unwrap();
+    let mut ciphertext = Vec::new();
+    let mut writer = encryptor.wrap_output(&mut ciphertext).unwrap();
+    let prefix = b"127.0.0.1/32\n# Private classic rule fixture ";
+    let mut plaintext = vec![b'a'; plaintext_size];
+    plaintext[..prefix.len()].copy_from_slice(prefix);
+    writer.write_all(&plaintext).unwrap();
+    writer.finish().unwrap();
+    ciphertext
+}
+
+fn queue_rule_provider_identity(dialog: &TestDialogs, identity: Option<&str>) {
+    dialog.selections.lock().unwrap().push_back((
+        0,
+        identity.map(|key| ImportIdentity::New(zeroize::Zeroizing::new(key.to_owned()))),
+    ));
+}
+
+fn rule_provider_keys(database: &Path) -> Vec<String> {
+    let connection = rusqlite::Connection::open(database).unwrap();
+    let mut query = connection
+        .prepare("SELECT reference FROM rule_provider_credentials ORDER BY reference")
+        .unwrap();
+    query
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn existing_rule_provider_key(reference: &str) -> TestSecret {
+    TestSecret {
+        reference: CredentialRef(Uuid::parse_str(reference).unwrap()),
+        entry: keyring::Entry::new("FlClashX.Profile", reference).unwrap(),
+    }
+}
+
+fn assert_rule_provider_key(secret: &TestSecret, expected: Option<&str>) {
+    let _vault = flclash_tauri::lock_windows_profile_vault().unwrap();
+    match expected {
+        Some(value) => assert!(secret.entry.get_password().is_ok_and(|key| key == value)),
+        None => assert!(matches!(
+            secret.entry.get_password(),
+            Err(keyring::Error::NoEntry)
+        )),
+    }
 }
 
 #[test]

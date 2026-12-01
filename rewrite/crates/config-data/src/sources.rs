@@ -64,8 +64,22 @@ pub trait ProfileIo: Send + Sync {
         Err(SourceAccessError::PermissionDenied)
     }
 
+    fn store_credential_at(
+        &self,
+        _reference: &CredentialRef,
+        _value: &str,
+    ) -> Result<(), SourceAccessError> {
+        Err(SourceAccessError::PermissionDenied)
+    }
+
+    fn remove_credential(&self, _reference: &CredentialRef) -> Result<(), SourceAccessError> {
+        Err(SourceAccessError::PermissionDenied)
+    }
+
     /// Best-effort cleanup of an entry allocated for an uncommitted operation.
-    fn discard_credential(&self, _reference: &CredentialRef) {}
+    fn discard_credential(&self, reference: &CredentialRef) {
+        let _ = self.remove_credential(reference);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
