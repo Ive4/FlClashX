@@ -10,8 +10,8 @@ use crate::{
 };
 use flclash_contracts::{
     config::{
-        ApplicationRules, ApplyReceipt, ConfigFormat, ConfigSource, ProfileInputs, ProfileList,
-        ProfileSummary, ResourceRef, SettingsOverrides,
+        ApplicationRules, ApplyEffect, ApplyReceipt, ConfigFormat, ConfigSource, ProfileInputs,
+        ProfileList, ProfileSummary, ResourceRef, SettingsOverrides,
     },
     model::{AppError, CredentialRef, ErrorCode, ProfileId, ProfileRevision, RequestId},
     wire::ProfileWriteReply,
@@ -82,7 +82,8 @@ const PROFILE_CONFIG_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS profile_config_versions (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     saved_revision INTEGER NOT NULL,
-    applied_revision INTEGER
+    applied_revision INTEGER,
+    latest_apply TEXT
 );
 INSERT OR IGNORE INTO profile_config_versions (singleton, saved_revision) VALUES (1, 1);
 CREATE TABLE IF NOT EXISTS profile_applied_sources (
@@ -264,6 +265,7 @@ impl ProfileStore {
         upgrade_url_keys(&tx)?;
         drafts::install_schema(&tx)?;
         db(tx.execute_batch(PROFILE_CONFIG_SCHEMA))?;
+        add_text_column(&tx, "profile_config_versions", "latest_apply")?;
         db(tx.commit())?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -371,6 +373,44 @@ impl ProfileStore {
         self.read(config_revisions)
     }
 
+    pub fn profile_boot_state(
+        &self,
+    ) -> Result<(ProfileRevision, Option<(ProfileId, ApplyReceipt)>), AppError> {
+        self.read(|connection| {
+            let tx = db(connection.unchecked_transaction())?;
+            let (saved, applied) = config_revisions(&tx)?;
+            let Some(applied) = applied else {
+                return Ok((saved, None));
+            };
+            let (primary, receipt) = db(tx.query_row(
+                "SELECT s.id, v.latest_apply FROM profile_config_versions AS v
+                 CROSS JOIN profile_applied_sources AS s WHERE v.singleton = 1
+                 ORDER BY s.enabled_order, s.id LIMIT 1",
+                [],
+                |row| {
+                    Ok((
+                        ProfileId(row.get::<_, i64>(0)?.to_string()),
+                        json_column::<ApplyReceipt>(row, 1)?,
+                    ))
+                },
+            ))?;
+            let receipt = receipt.unwrap_or_else(|| ApplyReceipt {
+                saved_revision: applied.clone(),
+                running_revision: None,
+                active_source_ids: Vec::new(),
+                issues: Vec::new(),
+                effect: ApplyEffect::DraftOnly,
+            });
+            if receipt.saved_revision != applied
+                || receipt.running_revision.is_some()
+                || receipt.effect != ApplyEffect::DraftOnly
+            {
+                return Err(storage_error());
+            }
+            Ok((saved, Some((primary, receipt))))
+        })
+    }
+
     pub fn applied_inputs(
         &self,
         overrides: SettingsOverrides,
@@ -431,8 +471,8 @@ impl ProfileStore {
                     return Err(invalid("enabledIds"));
                 }
                 db(tx.execute(
-                    "UPDATE profile_config_versions SET applied_revision = saved_revision",
-                    [],
+                    "UPDATE profile_config_versions SET applied_revision = saved_revision, latest_apply = ?1",
+                    [json_encode(receipt)?],
                 ))?;
                 request.save(tx, 0, receipt)?;
                 Ok(receipt.clone())

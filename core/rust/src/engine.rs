@@ -1,12 +1,13 @@
 use anyhow::{anyhow, bail, Context, Result};
 use axum::{
     body::{to_bytes, Body},
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{header, Method, Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     Json, Router,
 };
+use base64::Engine as _;
 use dashmap::DashMap;
 use meow_api::{
     log_stream::LogMessage,
@@ -20,7 +21,11 @@ use meow_listener::{TunListener, TunReady};
 use meow_tunnel::{ProcessLookupMode, Tunnel};
 use parking_lot::RwLock;
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use subtle::ConstantTimeEq;
 use tokio::{
     net::TcpListener,
@@ -32,6 +37,7 @@ use tower::ServiceExt;
 pub struct Engine {
     pub state: Arc<AppState>,
     pub router: Router,
+    home: PathBuf,
     tasks: Mutex<Tasks>,
     interface_binding: RwLock<Option<meow_common::OutboundIfaceGuard>>,
     socket_policy: RwLock<Option<crate::socket_policy::PolicyGuard>>,
@@ -76,6 +82,15 @@ impl Engine {
         document: &Value,
         home: &Path,
         logs: broadcast::Sender<LogMessage>,
+    ) -> Result<Arc<Self>> {
+        Self::create_with_storage(document, home, logs, false).await
+    }
+
+    pub(crate) async fn create_with_storage(
+        document: &Value,
+        home: &Path,
+        logs: broadcast::Sender<LogMessage>,
+        ephemeral_rewrite: bool,
     ) -> Result<Arc<Self>> {
         let process_lookup = process_lookup_mode(document)?;
         crate::direct_dns::validate(document)?;
@@ -127,7 +142,8 @@ impl Engine {
         let state = Arc::new(AppState {
             tunnel,
             secret: None,
-            config_path: Some(home.join("config.yaml").to_string_lossy().into()),
+            config_path: (!ephemeral_rewrite)
+                .then(|| home.join("config.yaml").to_string_lossy().into()),
             raw_config: Arc::new(RwLock::new(config.raw)),
             log_tx: logs,
             proxy_providers,
@@ -143,9 +159,16 @@ impl Engine {
         if let Some(binding) = &interface_binding {
             binding.commit();
         }
+        let router = meow_api::routes::create_router(Arc::clone(&state));
+        let router = if ephemeral_rewrite {
+            router.layer(DefaultBodyLimit::max(crate::protocol::MAX_FRAME * 2))
+        } else {
+            router
+        };
         Ok(Arc::new(Self {
-            router: meow_api::routes::create_router(Arc::clone(&state)),
+            router,
             state,
+            home: home.to_owned(),
             tasks: Mutex::new(Tasks::default()),
             interface_binding: RwLock::new(interface_binding),
             socket_policy: RwLock::new(Some(socket_policy)),
@@ -199,18 +222,20 @@ impl Engine {
         let socket_policy = crate::socket_policy::install(document)?;
         let dns_http3 = crate::dns_http3::install(document)?;
         let interface_binding = outbound_binding(document)?;
-        let home = self
-            .state
-            .config_path
-            .as_deref()
-            .and_then(|path| Path::new(path).parent())
-            .context("Core home is unavailable")?;
+        let home = &self.home;
         let mut routing = document.clone();
         routing["tun"] = json!({"enable": false});
         let yaml = engine_yaml(routing, home)?;
-        let staged = crate::profile::StagedFile::bytes(&home.join("reload.yaml"), yaml.as_bytes())?;
-        self.api("PUT", "/configs", json!({"path":staged.temporary_path()}))
-            .await?;
+        if self.state.config_path.is_none() {
+            let payload = base64::engine::general_purpose::STANDARD.encode(yaml);
+            self.api("PUT", "/configs", json!({"payload":payload}))
+                .await?;
+        } else {
+            let staged =
+                crate::profile::StagedFile::bytes(&home.join("reload.yaml"), yaml.as_bytes())?;
+            self.api("PUT", "/configs", json!({"path":staged.temporary_path()}))
+                .await?;
+        }
         self.state.tunnel.set_process_lookup_mode(process_lookup);
         crate::ownership::schedule(home);
         if let Some(binding) = &interface_binding {

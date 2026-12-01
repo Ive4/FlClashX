@@ -674,6 +674,29 @@ impl DesktopHost {
         );
     }
 
+    pub fn restore_profile_state(
+        &self,
+        saved: ProfileRevision,
+        applied: Option<(ProfileId, ApplyReceipt)>,
+    ) {
+        let shared = self.shared();
+        let mut state = shared.state();
+        let mut config = state.snapshot.state.config.clone();
+        config.saved_revision = Some(saved);
+        if let Some((primary, receipt)) = applied {
+            config.primary_profile = Some(primary);
+            config.latest_apply = Some(receipt);
+        }
+        let core = state.snapshot.state.core.clone();
+        state.publish(
+            &shared.events,
+            RuntimeDelta::Applied {
+                core: Box::new(core),
+                config: Box::new(config),
+            },
+        );
+    }
+
     pub fn reserve_stopped_profile_apply(
         &self,
         expected: &ProfileRevision,

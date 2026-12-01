@@ -45,6 +45,7 @@ pub struct Core {
     test_url: RwLock<String>,
     skip_certificates: std::sync::atomic::AtomicBool,
     geo_schedule: SyncMutex<GeoSchedule>,
+    ephemeral_rewrite: bool,
 }
 
 struct GeoSchedule {
@@ -97,6 +98,14 @@ struct Traffic {
 
 impl Core {
     pub fn new() -> Arc<Self> {
+        Self::with_storage(false)
+    }
+
+    pub fn new_ephemeral_rewrite() -> Arc<Self> {
+        Self::with_storage(true)
+    }
+
+    fn with_storage(ephemeral_rewrite: bool) -> Arc<Self> {
         let (logs, mut receiver) = broadcast::channel(256);
         let _ = tracing_subscriber::registry()
             .with(LogBroadcastLayer { tx: logs.clone() })
@@ -122,6 +131,7 @@ impl Core {
                 interval: Duration::from_secs(24 * 3600),
                 deadline: std::time::Instant::now(),
             }),
+            ephemeral_rewrite,
         });
         let weak = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -483,6 +493,23 @@ impl Core {
             file: None,
         };
         let bytes = protocol::encode(response);
+        if self.ephemeral_rewrite {
+            if bytes.len() <= protocol::MAX_FRAME {
+                return bytes;
+            }
+            return protocol::encode(Response {
+                id: call.id,
+                result: Value::Null,
+                error: Some(
+                    MethodError::new(
+                        "invalid_arguments",
+                        "Response exceeds the in-memory IPC limit",
+                    )
+                    .details(json!({"path":"content"})),
+                ),
+                file: None,
+            });
+        }
         if bytes.len() <= protocol::SPILL_THRESHOLD {
             return bytes;
         }
@@ -549,10 +576,7 @@ impl Core {
         };
         let effective = self.effective(&document, state.listening, mobile)?;
         let staged = match persistence {
-            ConfigPersistence::Commit => Some(profile::StagedFile::document(
-                &home.join("config.yaml"),
-                &document,
-            )?),
+            ConfigPersistence::Commit => self.stage_config(&home.join("config.yaml"), &document)?,
             ConfigPersistence::Recover => None,
         };
         let current = self.engine.read().clone();
@@ -567,7 +591,13 @@ impl Core {
                 engine.stop_listeners().await;
                 Arc::clone(engine)
             } else {
-                let engine = Engine::create(&effective, &home, self.logs.clone()).await?;
+                let engine = Engine::create_with_storage(
+                    &effective,
+                    &home,
+                    self.logs.clone(),
+                    self.ephemeral_rewrite,
+                )
+                .await?;
                 created = Some(Arc::clone(&engine));
                 engine
             };
@@ -656,6 +686,12 @@ impl Core {
         let path = self.home.read().join("config.yaml");
         let engine = self.engine.read().clone();
         if !update_only && request["recover"] == true {
+            if self.ephemeral_rewrite {
+                return Err(MethodError::new(
+                    "unsupported_config",
+                    "Core has no durable runtime config",
+                ));
+            }
             if engine.is_none() {
                 if let Some(document) = persisted_rewrite_config(&path)? {
                     if state.listening {
@@ -687,7 +723,9 @@ impl Core {
             .filter(|_| engine.is_some());
         if expected != running
             || expected.is_some_and(|prior| (prior.len(), prior) >= (revision.len(), revision))
-            || (engine.is_none() && persisted_rewrite_config(&path)?.is_some())
+            || (!self.ephemeral_rewrite
+                && engine.is_none()
+                && persisted_rewrite_config(&path)?.is_some())
         {
             return Err(MethodError::new(
                 "version_conflict",
@@ -746,11 +784,11 @@ impl Core {
             mode => protocol::string(mode)?,
         };
         let before = engine.state.tunnel.mode();
-        let staged = profile::StagedFile::document(path, &candidate)?;
+        let staged = self.stage_config(path, &candidate)?;
         engine
             .api("PATCH", "/configs", json!({"mode":mode}))
             .await?;
-        if let Err(error) = staged.commit() {
+        if let Err(error) = staged.map(profile::StagedFile::commit).transpose() {
             if let Err(rollback) = engine
                 .api("PATCH", "/configs", json!({"mode":before}))
                 .await
@@ -767,6 +805,18 @@ impl Core {
         crate::ownership::schedule(&self.home.read());
         self.refresh_route(engine, RouteUpdate::Observed);
         Ok(())
+    }
+
+    fn stage_config(
+        &self,
+        path: &Path,
+        document: &Value,
+    ) -> protocol::Result<Option<profile::StagedFile>> {
+        if self.ephemeral_rewrite {
+            Ok(None)
+        } else {
+            Ok(Some(profile::StagedFile::document(path, document)?))
+        }
     }
 
     async fn invalidate_engine(&self, state: &mut State) {
@@ -883,26 +933,31 @@ impl Core {
                         "Core is already initialized with a different home",
                     ));
                 }
-                if state.initialized {
-                    return Ok(json!(true));
-                }
-                let responses = home.join("responses");
-                if responses.is_dir() {
-                    for entry in std::fs::read_dir(&responses)
-                        .map_err(anyhow::Error::from)?
-                        .flatten()
-                    {
-                        if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-                            let _ = std::fs::remove_file(entry.path());
+                if !state.initialized {
+                    if !self.ephemeral_rewrite {
+                        let responses = home.join("responses");
+                        if responses.is_dir() {
+                            for entry in std::fs::read_dir(&responses)
+                                .map_err(anyhow::Error::from)?
+                                .flatten()
+                            {
+                                if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                                    let _ = std::fs::remove_file(entry.path());
+                                }
+                            }
                         }
+                        std::fs::create_dir_all(&responses).map_err(anyhow::Error::from)?;
+                        crate::ownership::reclaim_path(&home, &responses)
+                            .map_err(anyhow::Error::from)?;
                     }
+                    *self.home.write() = home;
+                    state.initialized = true;
                 }
-                std::fs::create_dir_all(home.join("responses")).map_err(anyhow::Error::from)?;
-                crate::ownership::reclaim_path(&home, &home.join("responses"))
-                    .map_err(anyhow::Error::from)?;
-                *self.home.write() = home;
-                state.initialized = true;
-                Ok(json!(true))
+                Ok(if self.ephemeral_rewrite {
+                    json!({"runtime-storage":"memory"})
+                } else {
+                    json!(true)
+                })
             }
             "getIsInit" => Ok(json!(self.state.lock().await.initialized)),
             "forceGc" => {
@@ -933,6 +988,12 @@ impl Core {
                 if let Some(rewrite) = a.get("rewrite") {
                     return crate::fusion::build_rewrite(rewrite);
                 }
+                if self.ephemeral_rewrite {
+                    return Err(MethodError::new(
+                        "unsupported_config",
+                        "Use revisioned build for this Core",
+                    ));
+                }
                 let home = self.home.read().clone();
                 let document = profile::merge(a, &home)?;
                 let path = profile::spill_path(&home, "yaml")?;
@@ -942,6 +1003,12 @@ impl Core {
             "setupConfig" => {
                 if let Some(rewrite) = a.get("rewrite") {
                     return Box::pin(self.apply_rewrite(rewrite, false)).await;
+                }
+                if self.ephemeral_rewrite {
+                    return Err(MethodError::new(
+                        "unsupported_config",
+                        "Use revisioned setup for this Core",
+                    ));
                 }
                 let mut state = self.state.lock().await;
                 if !state.initialized {
@@ -1119,7 +1186,10 @@ impl Core {
                 if let Some(proxies) = data["proxies"].as_object_mut() {
                     let mut missing_members = Vec::new();
                     for (name, group) in engine.state.tunnel.route_snapshot().proxies.iter() {
-                        let Some(entry) = proxies.get_mut(name.as_str()).and_then(Value::as_object_mut) else {
+                        let Some(entry) = proxies
+                            .get_mut(name.as_str())
+                            .and_then(Value::as_object_mut)
+                        else {
                             continue;
                         };
                         if let Some(members) = group.member_proxies() {

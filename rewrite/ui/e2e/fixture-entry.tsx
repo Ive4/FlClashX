@@ -45,7 +45,8 @@ const disconnected: AppSnapshot = {
   state: {
     ...empty.state,
     config: {
-      ...connected.state.config, runningRevision: null, latestApply: null, activeSourceIds: [],
+      ...connected.state.config, runningRevision: null, activeSourceIds: [],
+      latestApply: applyReceipt({ ...connected.state.config, runningRevision: null, activeSourceIds: [] }, initialRevision(), 'draftOnly'),
     },
   },
 };
@@ -460,8 +461,8 @@ async function writeProfiles(action: ProfileAction): Promise<ProfileWriteReply> 
         throw contractError('validation_failed');
       }
       enabledIds = action.ids;
-      const state = await client.readState();
-      publishApply(state, applyReceipt(state.config, nextRevision(), 'draftOnly'));
+      const { config, core } = await client.readState();
+      emit({ kind: 'applied', config: { ...config, savedRevision: nextRevision() }, core });
       return { kind: 'setEnabled', list: profileList() };
     }
     case 'apply': {
@@ -470,12 +471,9 @@ async function writeProfiles(action: ProfileAction): Promise<ProfileWriteReply> 
       if (action.revision !== config.savedRevision || action.expected !== (config.runningRevision ?? config.savedRevision)) {
         throw contractError('version_conflict', true);
       }
+      if (state.core.status === 'ready') throw contractError('unsupported_config');
+      if (!enabledIds.length) throw contractError('validation_failed');
       const receipt = applyReceipt(config, action.revision, 'draftOnly');
-      if (state.core.status === 'ready') {
-        receipt.runningRevision = action.revision;
-        receipt.activeSourceIds = enabledIds;
-        receipt.effect = 'reload';
-      }
       publishApply(state, receipt, enabledIds[0] ?? null);
       return { kind: 'apply', receipt };
     }

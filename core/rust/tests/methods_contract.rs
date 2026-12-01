@@ -532,6 +532,63 @@ async fn rewrite_recovers_the_durable_revision_and_rejects_stale_activations() {
 }
 
 #[tokio::test]
+async fn ephemeral_rewrite_builds_and_reloads_without_writing_runtime_documents() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    let previous = b"x-flclash-rewrite-revision: '99'\nmode: rule\n";
+    std::fs::write(&path, previous).unwrap();
+    let responses = home.path().join("responses");
+    std::fs::create_dir(&responses).unwrap();
+    std::fs::write(responses.join("sentinel"), b"previous owner").unwrap();
+
+    let core = Core::new_ephemeral_rewrite();
+    let initialized = rewrite_request(&core, "initClash", json!({"home-dir":home.path()})).await;
+    assert_eq!(initialized["result"], json!({"runtime-storage":"memory"}));
+    let recover = rewrite_request(&core, "setupConfig", json!({"rewrite":{"recover":true}})).await;
+    assert_eq!(recover["error"]["code"], "unsupported_config");
+    assert!(config_snapshot(&core).await["runningRevision"].is_null());
+
+    let marker = "x".repeat(protocol::SPILL_THRESHOLD + 1);
+    let source = format!("x-opaque: {marker}\nrules: ['MATCH,DIRECT']");
+    let compiled = compile_rewrite(&core, json!([{"id":"1","yaml":source}]), Value::Null).await;
+    assert!(compiled.get("file").is_none());
+    assert_eq!(
+        compiled["result"]["document"]["x-opaque"]
+            .as_str()
+            .unwrap()
+            .len(),
+        marker.len()
+    );
+    let first = activate_rewrite(&core, Value::Null, "1", &compiled).await;
+    assert_eq!(first["result"]["runningRevision"], "1");
+    let mut reloaded = compiled;
+    reloaded["result"]["document"]["mixed-port"] = json!(12345);
+    let second = activate_rewrite(&core, json!("1"), "2", &reloaded).await;
+    assert_eq!(second["result"]["effect"], "reload", "{second}");
+    let mut patched = reloaded["result"]["document"].clone();
+    patched["mode"] = json!("direct");
+    let updated = rewrite_request(
+        &core,
+        "updateConfig",
+        json!({"rewrite":{
+            "expected":"2","revision":"3","document":patched
+        }}),
+    )
+    .await;
+    assert_eq!(updated["result"]["effect"], "liveUpdate", "{updated}");
+    assert_eq!(config_snapshot(&core).await["runningRevision"], "3");
+    core.shutdown().await;
+
+    assert_eq!(std::fs::read(path).unwrap(), previous);
+    let entries = std::fs::read_dir(responses)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].file_name(), "sentinel");
+}
+
+#[tokio::test]
 async fn changed_remote_provider_is_validated_without_replacing_the_working_cache() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

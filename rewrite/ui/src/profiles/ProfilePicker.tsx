@@ -7,6 +7,7 @@ import type { ActiveConfig, ProfileId, ProfileList, ReadRequest } from '../api/g
 import { Button } from '../components/ui/button';
 import { IosGroupedSection } from '../components/ui/ios-grouped';
 import { IosSheet } from '../components/ui/ios-sheet';
+import { Switch } from '../components/ui/switch';
 import { errorMessage } from '../shell/errors';
 
 export const profileListRequest = { kind: 'profiles', query: { kind: 'list' } } satisfies ReadRequest;
@@ -28,10 +29,10 @@ export function ProfilePicker({
   const current = saved && (!list || saved.before === list) ? saved.list : list;
   const revision = config?.savedRevision;
   const expected = config?.runningRevision ?? revision;
+  const appliedRevision = config?.runningRevision ?? config?.latestApply?.savedRevision;
 
-  async function prioritize(id: ProfileId) {
-    if (!current || !enabled || busy.current || current.enabledIds[0] === id) return;
-    const ids = [id, ...current.enabledIds.filter((other) => other !== id)];
+  async function saveEnabled(ids: ProfileId[]) {
+    if (!current || !enabled || busy.current) return;
     busy.current = true;
     setPending(true);
     setFeedback(undefined);
@@ -82,18 +83,31 @@ export function ProfilePicker({
     <IosSheet title="切换订阅" onClose={onClose}>
       <IosGroupedSection>
         {current?.profiles.length ? current.profiles.map((profile) => (
-          <button
-            aria-pressed={current.enabledIds[0] === profile.id}
-            className="ios-tile ios-interactive"
-            disabled={!enabled || pending}
-            key={profile.id}
-            type="button"
-            onClick={() => void prioritize(profile.id)}
-          >
-            <span className="ios-tile-label font-medium">{profile.label}</span>
-            {config?.runningRevision && config.primaryProfile === profile.id && <span className="ios-badge">当前使用</span>}
-            {current.enabledIds[0] === profile.id && <Check className="size-5 shrink-0 text-accent" aria-hidden="true" />}
-          </button>
+          <div className="ios-tile" key={profile.id}>
+            <button
+              aria-pressed={current.enabledIds[0] === profile.id}
+              className="ios-interactive flex min-h-11 min-w-0 flex-1 items-center gap-2 text-start"
+              disabled={!enabled || pending}
+              type="button"
+              onClick={() => {
+                if (current.enabledIds[0] !== profile.id) {
+                  void saveEnabled([profile.id, ...current.enabledIds.filter((id) => id !== profile.id)]);
+                }
+              }}
+            >
+              <span className="ios-tile-label font-medium">{profile.label}</span>
+              {config?.runningRevision && config.primaryProfile === profile.id && <span className="ios-badge">当前使用</span>}
+              {current.enabledIds[0] === profile.id && <Check className="size-5 shrink-0 text-accent" aria-hidden="true" />}
+            </button>
+            <Switch
+              aria-label={`启用${profile.label}`}
+              checked={current.enabledIds.includes(profile.id)}
+              disabled={!enabled || pending}
+              onCheckedChange={(checked) => void saveEnabled(checked
+                ? [...current.enabledIds, profile.id]
+                : current.enabledIds.filter((id) => id !== profile.id))}
+            />
+          </div>
         )) : <p className="ios-tile text-muted">{current ? '暂无订阅' : '暂未读取到订阅'}</p>}
       </IosGroupedSection>
       {feedback && (
@@ -105,7 +119,7 @@ export function ProfilePicker({
         <Button asChild variant="plain"><Link to="/profiles/import" onClick={onClose}>
           <Plus className="size-4" aria-hidden="true" />添加订阅
         </Link></Button>
-        {revision && revision !== config?.runningRevision && (
+        {revision && revision !== appliedRevision && !!current?.enabledIds.length && (
           <Button disabled={!enabled || pending} onClick={() => void apply()}>应用配置</Button>
         )}
       </div>

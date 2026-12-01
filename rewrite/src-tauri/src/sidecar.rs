@@ -108,7 +108,11 @@ impl CoreRpc for LeaseRpc {
 impl ProcessLauncher for Sidecar {
     fn spawn(&self) -> io::Result<Box<dyn ProcessHandle>> {
         let (endpoint, address) = Endpoint::bind()?;
-        let child = CommandLauncher::new(self.executable.clone(), vec![address.into()])?.spawn()?;
+        let child = CommandLauncher::new(
+            self.executable.clone(),
+            vec![address.into(), "--ephemeral-rewrite".into()],
+        )?
+        .spawn()?;
         let pid = child.pid();
         let (sender, ready) = watch::channel(None);
         *self.child.lock().unwrap() = Some((pid, ready));
@@ -126,7 +130,7 @@ impl ProcessLauncher for Sidecar {
                 if rpc
                     .call("initClash", json!({"home-dir":home,"version":35}))
                     .await?
-                    != true
+                    != json!({"runtime-storage":"memory"})
                 {
                     return Err(RpcError::Protocol);
                 }

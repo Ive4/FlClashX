@@ -160,7 +160,7 @@ test('requests a mode change through the host and confirms a TUN reconnect separ
 
 test('opens the subscription picker and sends the source selection through the host', async ({ page }) => {
   await page.setViewportSize({ width: 440, height: 956 });
-  await page.goto('/home?fixture=connected');
+  await page.goto('/home?fixture=start');
   const capsule = page.getByRole('button', { name: '当前订阅，青屿网络' });
   await capsule.click();
   const picker = page.getByRole('dialog', { name: '切换订阅' });
@@ -178,9 +178,29 @@ test('opens the subscription picker and sends the source selection through the h
   await expect(capsule).toBeVisible();
   await picker.getByRole('button', { name: '应用配置' }).click();
   await expect(root).toHaveAttribute('data-profile-command', 'apply');
-  await expect(picker.getByText('配置已应用', { exact: true })).toBeVisible();
+  await expect(picker.getByText('配置将在下次连接时使用', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: '当前订阅，星河网络' })).toBeVisible();
+});
+
+test('shows a saved selection while stopped and clears it when applied', async ({ page }) => {
+  await page.goto('/home?fixture=start');
+  const pending = page.getByText('配置已保存，待应用', { exact: true });
+  await expect(pending).toHaveCount(0);
+  await page.getByRole('button', { name: '当前订阅，青屿网络' }).click();
+  const picker = page.getByRole('dialog', { name: '切换订阅' });
+  const enabled = picker.getByRole('switch', { name: '启用青屿网络' });
+  await expect(enabled).toBeChecked();
+  await enabled.click();
+  await expect(enabled).not.toBeChecked();
+  await expect(pending).toBeVisible();
+  await enabled.click();
+  await expect(enabled).toBeChecked();
+  await expect(picker.getByRole('button', { name: '星河网络', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await picker.getByRole('button', { name: '应用配置' }).click();
+  await expect(picker.getByText('配置将在下次连接时使用', { exact: true })).toBeVisible();
+  await expect(pending).toHaveCount(0);
+  await expect(picker.getByRole('button', { name: '应用配置' })).toHaveCount(0);
 });
 
 test('refreshes and edits a single subscription while preserving the current source identity', async ({ page }) => {

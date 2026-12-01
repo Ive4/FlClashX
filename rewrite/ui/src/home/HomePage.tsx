@@ -196,8 +196,10 @@ export function HomePage({
     ? (profiles.kind === 'loading' ? '正在读取订阅' : '当前订阅')
     : '切换订阅');
   const applyIssues = config?.latestApply?.issues.length;
-  const hasPendingDraft = !!config?.savedRevision && config.savedRevision !== config.runningRevision
-    && (config.runningRevision !== null || config.latestApply?.effect === 'draftOnly');
+  const appliedRevision = config?.runningRevision ?? config?.latestApply?.savedRevision;
+  const hasPendingDraft = !!config?.savedRevision && (appliedRevision
+    ? config.savedRevision !== appliedRevision
+    : !!list?.enabledIds.length);
 
   return (
     <>

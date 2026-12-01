@@ -284,6 +284,13 @@ fn profile_selection_and_stopped_apply_replay_without_restoring_a_superseded_dra
     window.destroy().unwrap();
     drop((window, app, service));
     let (_app, window, service) = profile_window(home.path(), dialogs);
+    let reopened = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    assert_eq!(reopened["state"]["config"]["primaryProfile"], *profile);
+    assert_eq!(
+        reopened["state"]["config"]["latestApply"],
+        applied["reply"]["receipt"]
+    );
+    assert_eq!(reopened["state"]["config"]["activeSourceIds"], json!([]));
     assert_eq!(
         write(&window, 842, "profiles", selection).unwrap(),
         selected
@@ -293,7 +300,6 @@ fn profile_selection_and_stopped_apply_replay_without_restoring_a_superseded_dra
         read(&window, "profiles", json!({"kind":"list"})).unwrap()["reply"]["list"],
         empty["reply"]["list"]
     );
-    let reopened = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
     assert_eq!(
         reopened["state"]["config"]["savedRevision"],
         *empty_revision
@@ -364,6 +370,29 @@ fn imported_age_profile_uses_its_applied_order_after_reopening_the_host() {
         json!({"kind":"setEnabled","ids":[plain]}),
     )
     .unwrap();
+
+    let start = json!({"kind":"setConnection","running":true});
+    let stop = json!({"kind":"setConnection","running":false});
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    drop(reservation);
+    let runtime_config = home.path().join("core/config.yaml");
+    let mut persisted = Vec::new();
+    for id in [855, 857] {
+        let started = write(&window, id, "runtime", start.clone());
+        persisted.push(runtime_config.exists());
+        let relayed = started
+            .is_ok()
+            .then(|| std::panic::catch_unwind(|| tunnel(proxy, target)));
+        let stopped = write(&window, id + 1, "runtime", stop.clone()).unwrap();
+        assert_eq!(stopped["reply"]["receipt"]["disposition"], "applied");
+        assert_eq!(
+            started.unwrap()["reply"]["receipt"]["disposition"],
+            "applied"
+        );
+        drop(relayed.unwrap().unwrap());
+        persisted.push(runtime_config.exists());
+    }
     block_on(service.shutdown()).unwrap();
     window.destroy().unwrap();
     drop((window, app, service));
@@ -371,28 +400,31 @@ fn imported_age_profile_uses_its_applied_order_after_reopening_the_host() {
     std::fs::remove_file(home.path().join("local.age")).unwrap();
     identity.entry.delete_credential().unwrap();
     let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
-    let start = json!({"kind":"setConnection","running":true});
-    let failure = write(&window, 856, "runtime", start.clone()).unwrap_err();
+    persisted.push(runtime_config.exists());
+    let failure = write(&window, 859, "runtime", start.clone()).unwrap_err();
     assert_eq!(failure["code"], "permission_denied");
     let failed = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
     assert_eq!(failed["state"]["phase"]["kind"], "failed");
     assert!(failed["state"]["config"]["runningRevision"].is_null());
     identity.entry.set_password(CLASSIC_IDENTITY).unwrap();
-    let (probe, _) = mpsc::channel();
-    let (target, echo) = peer(probe);
-    drop(reservation);
-    let started = write(&window, 855, "runtime", start);
+    let started = write(&window, 860, "runtime", start);
     let running = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    persisted.push(runtime_config.exists());
     let relayed = started
         .is_ok()
         .then(|| std::panic::catch_unwind(|| tunnel(proxy, target)));
     block_on(service.shutdown()).unwrap();
+    persisted.push(runtime_config.exists());
     echo.abort();
     assert_eq!(
         started.unwrap()["reply"]["receipt"]["disposition"],
         "applied"
     );
     drop(relayed.unwrap().unwrap());
+    assert!(
+        persisted.into_iter().all(|written| !written),
+        "Core wrote config.yaml"
+    );
     assert_eq!(running["state"]["config"]["primaryProfile"], *age);
     assert_eq!(
         running["state"]["config"]["activeSourceIds"],

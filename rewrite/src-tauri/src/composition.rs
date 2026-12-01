@@ -136,12 +136,12 @@ impl DesktopService {
                     .map_err(|_| io::Error::other("Cannot open profile database"))?,
             ))
         };
-        let revisions = profiles
+        let profile_state = profiles
             .as_ref()
-            .map(|store| store.profile_config_revisions())
+            .map(|store| store.profile_boot_state())
             .transpose()
             .map_err(|_| io::Error::other("Cannot load profile revisions"))?;
-        let has_applied = revisions
+        let has_applied = profile_state
             .as_ref()
             .is_some_and(|(_, applied)| applied.is_some());
         let primary = profile_inputs(&home, safe_mode || has_applied)?;
@@ -178,8 +178,8 @@ impl DesktopService {
             ProcessTiming::default(),
             source,
         );
-        if let Some((saved, _)) = revisions {
-            host.publish_saved_profile_revision(saved);
+        if let Some((saved, applied)) = profile_state {
+            host.restore_profile_state(saved, applied);
         }
         Ok(Self(Arc::new(Service {
             host,
