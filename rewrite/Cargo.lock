@@ -1548,6 +1548,7 @@ dependencies = [
  "base64 0.23.1",
  "flate2",
  "flclash-contracts",
+ "flclash-profile-codec",
  "hex",
  "meow-common",
  "percent-encoding",

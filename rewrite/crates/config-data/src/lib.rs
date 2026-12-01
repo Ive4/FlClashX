@@ -6,6 +6,7 @@ pub mod profile_script;
 mod credentials;
 mod drafts;
 mod imports;
+mod migration;
 mod profiles;
 mod refresh;
 mod refresh_workers;
@@ -16,6 +17,7 @@ use meow_common::subscription_userinfo;
 pub use imports::{
     ImportOptions, ImportOutcome, ImportStatus, LocalProxy, LocalProxyKind, clipboard_items,
 };
+pub use migration::{LegacyAgeMigration, LegacyAgePreview, LegacyAgeProfile, LegacyAgeReceipt};
 pub use profiles::{CachedProfile, ProfileMetadata, ProfileStore, RemoteSubscription, SourceKind};
 pub use refresh::{RefreshOutcome, RefreshStatus};
 pub use sources::{

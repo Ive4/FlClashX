@@ -23,6 +23,8 @@ pub const MAX_PROFILE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_URL_BYTES: usize = 16 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_LABEL_CHARS: usize = 128;
+pub(crate) const AGE_ARMOR_HEADER: &str = "-----BEGIN AGE ENCRYPTED FILE-----";
+pub(crate) const AGE_BINARY_HEADER: &str = "age-encryption.org/v1";
 const RESERVED_NAMES: &[&str] = &[
     "DIRECT",
     "REJECT",
@@ -241,6 +243,21 @@ pub(crate) struct ValidatedSource {
     pub resources: Vec<ResourceRef>,
     pub credential: Option<CredentialRef>,
     pub proxy_password: Option<CredentialRef>,
+}
+
+impl ValidatedSource {
+    pub(crate) fn age_requiring_identity(original: Vec<u8>) -> Self {
+        Self {
+            hash: hex::encode(Sha256::digest(&original)),
+            original,
+            content: String::new(),
+            format: ConfigFormat::Yaml,
+            counts: ProfileCounts::default(),
+            resources: Vec::new(),
+            credential: None,
+            proxy_password: None,
+        }
+    }
 }
 
 pub(crate) struct FetchFailure {
@@ -498,9 +515,9 @@ fn decompress(bytes: Vec<u8>) -> Result<Vec<u8>, AppError> {
     }
 }
 
-fn is_age(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"-----BEGIN AGE ENCRYPTED FILE-----")
-        || bytes.starts_with(b"age-encryption.org/v1")
+pub(crate) fn is_age(bytes: &[u8]) -> bool {
+    bytes.starts_with(AGE_ARMOR_HEADER.as_bytes())
+        || bytes.starts_with(AGE_BINARY_HEADER.as_bytes())
 }
 
 pub(crate) fn remote_url(text: &str) -> Result<Url, AppError> {

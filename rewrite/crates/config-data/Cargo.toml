@@ -14,7 +14,7 @@ flclash-contracts = { path = "../contracts" }
 meow-common.workspace = true
 percent-encoding = "2"
 hex = "0.4"
-rusqlite = { version = "0.40", features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.40", features = ["bundled", "fallible_uint", "limits"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
@@ -26,4 +26,5 @@ zeroize = "1"
 rquickjs = { version = "=0.12.2", default-features = false, features = ["bindgen"] }
 
 [dev-dependencies]
+flclash-profile-codec = { path = "../../../core/rust/profile-codec" }
 serde-saphyr = "=2.0.0"

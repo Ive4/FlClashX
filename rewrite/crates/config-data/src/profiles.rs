@@ -6,7 +6,7 @@ use crate::{
     drafts::{self, DRAFT_FIELDS, DRAFT_JOIN, summary_row},
     refresh_workers::RefreshWorkers,
     requests::RequestBatch,
-    sources::{ValidatedSource, clean_label, invalid, remote_url},
+    sources::{ValidatedSource, clean_label, invalid, is_age, remote_url},
 };
 use flclash_contracts::{
     config::{
@@ -354,7 +354,7 @@ impl ProfileStore {
     ) -> Result<ConfigSource, AppError> {
         let mut content = match cache.content {
             Some(text) => text,
-            None if cache.credential.is_some() => {
+            None if cache.credential.is_some() || is_age(&cache.original) => {
                 self.validate_source(
                     cache.original,
                     cache.credential.as_ref(),
@@ -675,6 +675,16 @@ pub(crate) fn insert_profile(
     remote: Option<&RemoteSubscription>,
 ) -> Result<i64, AppError> {
     let label = unique_label(tx, label, None)?;
+    insert_profile_row(tx, None, &label, kind, remote)
+}
+
+pub(crate) fn insert_profile_row(
+    tx: &Transaction<'_>,
+    id: Option<i64>,
+    label: &str,
+    kind: SourceKind,
+    remote: Option<&RemoteSubscription>,
+) -> Result<i64, AppError> {
     let credential = remote
         .and_then(|remote| remote.age_credential.as_ref())
         .map(json_encode)
@@ -688,9 +698,9 @@ pub(crate) fn insert_profile(
     let auto_update = remote.is_some_and(|remote| remote.auto_update);
     let interval = remote.map_or(86_400, |remote| remote.interval.as_secs() as i64);
     db(tx.execute(
-        "INSERT INTO profiles (label, kind, url, age_credential, auto_update, interval_seconds, url_key, basic_credential, position)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT coalesce(max(position), -1) + 1 FROM profiles))",
-        params![label, kind as i64, url, credential, auto_update, interval, url_key, basic_credential],
+        "INSERT INTO profiles (id, label, kind, url, age_credential, auto_update, interval_seconds, url_key, basic_credential, position)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, (SELECT coalesce(max(position), -1) + 1 FROM profiles))",
+        params![id, label, kind as i64, url, credential, auto_update, interval, url_key, basic_credential],
     ))?;
     Ok(tx.last_insert_rowid())
 }
@@ -726,7 +736,9 @@ pub(crate) fn put_cache(
     source: &ValidatedSource,
 ) -> Result<(), AppError> {
     let format = encode_format(source.format);
-    let content = (source.credential.is_none() && source.content.as_bytes() != source.original)
+    let content = (source.credential.is_none()
+        && !is_age(&source.original)
+        && source.content.as_bytes() != source.original)
         .then_some(&source.content);
     let credential = source.credential.as_ref().map(json_encode).transpose()?;
     let proxy_password = source

@@ -6,7 +6,7 @@ use crate::{
         unique_label,
     },
     requests::RequestBatch,
-    sources::{check_size, clean_label, invalid},
+    sources::{AGE_ARMOR_HEADER, AGE_BINARY_HEADER, check_size, clean_label, invalid},
 };
 use flclash_contracts::{
     config::{ProfileDetail, ProfileDraft, ProfileSummary, ResourceRef},
@@ -55,19 +55,24 @@ impl ProfileStore {
             let sql = format!(
                 "SELECT {DRAFT_FIELDS}, coalesce(d.resources, c.resources) AS resources,
                     CASE WHEN d.revision IS NOT NULL THEN d.content
-                         WHEN c.credential IS NOT NULL THEN ''
-                         ELSE coalesce(c.content, c.original, '') END AS content,
-                    d.revision IS NULL AND c.credential IS NOT NULL AS age_protected
+                         WHEN c.credential IS NOT NULL
+                            OR substr(c.original, 1, length(?2)) = CAST(?2 AS BLOB)
+                            OR substr(c.original, 1, length(?3)) = CAST(?3 AS BLOB) THEN NULL
+                         ELSE coalesce(c.content, c.original, '') END AS content
                  {PROFILE_JOIN} {DRAFT_JOIN} WHERE p.id = ?1"
             );
             let (summary, draft, age_protected) = db(connection
-                .query_row(&sql, [number], |row| {
-                    Ok((
-                        summary_row(row)?,
-                        draft_row(row)?,
-                        row.get::<_, bool>("age_protected")?,
-                    ))
-                })
+                .query_row(
+                    &sql,
+                    params![number, AGE_ARMOR_HEADER, AGE_BINARY_HEADER],
+                    |row| {
+                        Ok((
+                            summary_row(row)?,
+                            draft_row(row)?,
+                            row.get_ref("content")? == ValueRef::Null,
+                        ))
+                    },
+                )
                 .optional())?
             .ok_or_else(|| missing_profile(id))?;
             let issues = age_protected
@@ -262,6 +267,7 @@ pub(crate) fn summary_row(row: &Row<'_>) -> rusqlite::Result<ProfileSummary> {
 fn draft_row(row: &Row<'_>) -> rusqlite::Result<ProfileDraft> {
     let index = row.as_ref().column_index("content")?;
     let content = match row.get_ref(index)? {
+        ValueRef::Null => String::new(),
         ValueRef::Blob(bytes) => str::from_utf8(bytes).map(str::to_owned).map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(index, Type::Blob, Box::new(error))
         })?,
