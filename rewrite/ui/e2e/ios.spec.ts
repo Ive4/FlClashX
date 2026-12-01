@@ -377,6 +377,7 @@ test('shows each age identity failure and retries the original import request', 
   await expect(page.getByText('第 1 项：配置已可用')).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(2);
   await expect(page.getByRole('alert').nth(0)).toContainText('第 2 项');
+  await expect(page.getByRole('alert').nth(0)).toContainText('age 身份文件');
   await expect(page.getByRole('alert').nth(1)).toContainText('第 3 项');
   await expect(page.getByRole('alert').nth(1)).toContainText('age 身份文件');
   const request = await page.locator('html').getAttribute('data-import-request');

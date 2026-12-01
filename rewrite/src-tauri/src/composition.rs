@@ -246,6 +246,11 @@ impl DesktopService {
                         Some(&|index| dialogs.select_identity(index)),
                     )?)
                 }
+                ProfileAction::SaveDraft {
+                    id: profile_id,
+                    expected,
+                    draft,
+                } => store.save_draft_request(id, profile_id, expected, draft)?,
                 _ => return Err(AppError::new(ErrorCode::UnsupportedConfig)),
             };
             Ok(WriteReply::Profiles { reply })
@@ -353,7 +358,10 @@ impl AppCommandService for DesktopService {
 
     async fn write(&self, request: WriteRequest) -> WriteResult {
         if let WriteAction::Profiles {
-            action: action @ (ProfileAction::Import { .. } | ProfileAction::Refresh { .. }),
+            action:
+                action @ (ProfileAction::Import { .. }
+                | ProfileAction::Refresh { .. }
+                | ProfileAction::SaveDraft { .. }),
         } = request.action
         {
             return self.profile_write(request.request_id, action).await;

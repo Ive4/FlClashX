@@ -561,7 +561,10 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
         const profile = getProfile(hongKong.group.sourceId).summary;
         return { kind: 'profiles', reply: { kind: 'import', results: action.action.items.map((_, index) =>
           index === 0 || retry ? { kind: 'imported', profile } :
-            { kind: 'failed', error: { ...contractError('permission_denied'), field: 'ageCredential' } }) } };
+            { kind: 'failed', error: {
+              ...contractError(index === 1 ? 'validation_failed' : 'permission_denied'),
+              field: 'ageCredential',
+            } }) } };
       }
       return { kind: 'profiles', reply: await writeProfiles(action.action) };
     case 'settings':

@@ -24,8 +24,13 @@ export function errorMessage(error: unknown) {
 }
 
 export function profileSourceError(error: unknown) {
-  if (isAppError(error) && error.code === 'permission_denied' && error.field === 'ageCredential') {
-    return '请重试，并在文件选择器中选择与此订阅匹配的 age 身份文件';
+  if (isAppError(error) && error.field === 'ageCredential') {
+    if (error.code === 'validation_failed') {
+      return '无法读取 age 身份文件，请选择有效的文本密钥文件后重试';
+    }
+    if (error.code === 'permission_denied') {
+      return '请重试，并在文件选择器中选择与此订阅匹配的 age 身份文件';
+    }
   }
   return errorMessage(error);
 }

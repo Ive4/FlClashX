@@ -220,6 +220,52 @@ fn profile_window(
 }
 
 #[test]
+fn profile_command_saves_draft_and_replays_after_reopening_the_host() {
+    let home = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().join("unused-profile"),
+        selections: Default::default(),
+    });
+    let (app, window, service) = profile_window(home.path(), dialogs.clone());
+    let imported = write(
+        &window,
+        831,
+        "profiles",
+        json!({"kind":"import","items":[{"kind":"text","content":"mode: rule"}]}),
+    )
+    .unwrap();
+    let profile = &imported["reply"]["results"][0]["profile"];
+    let detail_query = json!({"kind":"detail","id":profile["id"]});
+    let draft = json!({"format":"yaml","label":"Edited","content":"mode: direct","resources":[]});
+    let save = json!({
+        "kind":"saveDraft","id":profile["id"],"expected":profile["draftRevision"],"draft":draft
+    });
+    let receipt = write(&window, 832, "profiles", save.clone()).unwrap();
+    assert_eq!(receipt["reply"]["kind"], "saveDraft");
+    let saved_profile = &receipt["reply"]["profile"];
+    assert_eq!(saved_profile["id"], profile["id"]);
+    assert_ne!(saved_profile["draftRevision"], profile["draftRevision"]);
+    let saved = read(&window, "profiles", detail_query.clone()).unwrap();
+    assert_eq!(saved["reply"]["detail"]["summary"], *saved_profile);
+    assert_eq!(saved["reply"]["detail"]["draft"], draft);
+    let stale = write(&window, 833, "profiles", save.clone()).unwrap_err();
+    assert_eq!(stale["code"], "version_conflict");
+    assert_eq!(stale["field"], "expected");
+    assert_eq!(
+        write(&window, 832, "profiles", save.clone()).unwrap(),
+        receipt
+    );
+
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+    let (_app, window, service) = profile_window(home.path(), dialogs);
+    assert_eq!(write(&window, 832, "profiles", save).unwrap(), receipt);
+    assert_eq!(read(&window, "profiles", detail_query).unwrap(), saved);
+    block_on(service.shutdown()).unwrap();
+}
+
+#[test]
 fn profile_command_retries_encrypted_slots_and_refreshes_using_the_persisted_identity() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let home = tempfile::tempdir().unwrap();
