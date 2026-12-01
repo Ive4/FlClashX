@@ -1,5 +1,5 @@
 use crate::{
-    profiles::{ProfileStore, conflict, db},
+    profiles::{ProfileStore, conflict, db, json_encode, storage_error},
     requests::RequestBatch,
     sources::invalid,
 };
@@ -12,29 +12,37 @@ use flclash_contracts::{
     runtime::ActiveConfig,
 };
 use rusqlite::{Connection, params};
+use std::collections::HashSet;
 
 #[derive(Clone)]
 struct SavedSettings {
     revision: i64,
     agent: SubscriptionUserAgent,
+    presets: Vec<String>,
     shortcut: Option<String>,
 }
 
 fn current(connection: &Connection) -> Result<SavedSettings, AppError> {
-    db(connection.query_row(
-        "SELECT revision, user_agent, toggle_connection_shortcut FROM subscription_settings WHERE singleton = 1",
+    let (revision, agent, shortcut, presets): (_, Option<String>, _, Option<String>) = db(connection.query_row(
+        "SELECT revision, user_agent, toggle_connection_shortcut, user_agent_presets FROM subscription_settings WHERE singleton = 1",
         [],
-        |row| {
-            let custom: Option<String> = row.get(1)?;
-            Ok(SavedSettings {
-                revision: row.get(0)?,
-                agent: custom
-                    .map(|value| SubscriptionUserAgent::Custom { value })
-                    .unwrap_or_default(),
-                shortcut: row.get(2)?,
-            })
-        },
-    ))
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ))?;
+    Ok(SavedSettings {
+        revision,
+        agent: user_agent(agent),
+        presets: presets
+            .map(|value| serde_json::from_str(&value).map_err(|_| storage_error()))
+            .transpose()?
+            .unwrap_or_default(),
+        shortcut,
+    })
+}
+
+fn user_agent(custom: Option<String>) -> SubscriptionUserAgent {
+    custom
+        .map(|value| SubscriptionUserAgent::Custom { value })
+        .unwrap_or_default()
 }
 
 pub(crate) fn valid_user_agent(value: &str) -> bool {
@@ -43,26 +51,39 @@ pub(crate) fn valid_user_agent(value: &str) -> bool {
         && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
 }
 
-pub(crate) fn restore_legacy_user_agent(
+pub(crate) fn restore_legacy_subscription_settings(
     connection: &Connection,
     expected: &ProfileRevision,
     source: Option<&str>,
+    source_presets: &[String],
 ) -> Result<bool, AppError> {
-    let settings = current(connection)?;
+    let mut settings = current(connection)?;
     if settings.revision.to_string() != expected.0 {
         return Err(conflict("previewId"));
     }
-    let Some(source) = source else {
-        return Ok(false);
+    let saved = match &settings.agent {
+        SubscriptionUserAgent::Default => None,
+        SubscriptionUserAgent::Custom { value } => Some(value.as_str()),
     };
-    if let SubscriptionUserAgent::Custom { value } = settings.agent {
-        return Ok(value != source);
+    let selected = saved.or(source);
+    let initial_count = settings.presets.len();
+    let mut seen: HashSet<_> = settings.presets.iter().map(String::as_str).collect();
+    let added: Vec<_> = source_presets
+        .iter()
+        .filter(|preset| seen.insert(preset.as_str()))
+        .cloned()
+        .collect();
+    settings.presets.extend(added);
+    if selected != saved || settings.presets.len() != initial_count {
+        let presets = (!settings.presets.is_empty())
+            .then(|| json_encode(&settings.presets))
+            .transpose()?;
+        db(connection.execute(
+            "UPDATE subscription_settings SET revision = revision + 1, user_agent = ?1, user_agent_presets = ?2 WHERE singleton = 1",
+            params![selected, presets],
+        ))?;
     }
-    db(connection.execute(
-        "UPDATE subscription_settings SET revision = revision + 1, user_agent = ?1 WHERE singleton = 1",
-        [source],
-    ))?;
-    Ok(false)
+    Ok(matches!((saved, source), (Some(saved), Some(source)) if saved != source))
 }
 
 fn update(
@@ -83,6 +104,7 @@ fn update(
     if let Some(network) = network {
         let NetworkSettings {
             subscription_user_agent,
+            subscription_user_agent_presets: None,
             system_proxy: None,
             tun: None,
             vpn_http_proxy: None,
@@ -124,7 +146,13 @@ fn update(
 
 impl ProfileStore {
     pub fn subscription_user_agent(&self) -> Result<SubscriptionUserAgent, AppError> {
-        self.read(|connection| Ok(current(connection)?.agent))
+        self.read(|connection| {
+            db(connection.query_row(
+                "SELECT user_agent FROM subscription_settings WHERE singleton = 1",
+                [],
+                |row| row.get(0).map(user_agent),
+            ))
+        })
     }
 
     pub fn settings(&self) -> Result<SettingsState, AppError> {
@@ -138,6 +166,8 @@ impl ProfileStore {
             },
             network: NetworkSettings {
                 subscription_user_agent: Some(current.agent),
+                subscription_user_agent_presets: (!current.presets.is_empty())
+                    .then_some(current.presets),
                 ..Default::default()
             },
             resources: Default::default(),

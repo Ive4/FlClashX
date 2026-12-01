@@ -15,7 +15,7 @@ fn selected_archive_previews_plain_and_age_caches_then_confirms_once() {
     let plain = b"mixed-port: 17892\nrules: ['MATCH,DIRECT']\n";
     let archive = source.path().join("legacy.zip");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
-    let settings = br#"{"version":1,"currentProfileId":9007199254740995,"patchClashConfig":{"global-ua":"Isolated/9.1"}}"#;
+    let settings = br#"{"version":1,"currentProfileId":9007199254740995,"patchClashConfig":{"global-ua":"Isolated/9.1"},"appSettingProps":{"userAgents":["OptInPreset/1.0"]}}"#;
     let backed_up = std::fs::read(&database).unwrap();
     for (name, content) in [
         ("database.sqlite", backed_up.as_slice()),
@@ -92,10 +92,10 @@ fn selected_archive_previews_plain_and_age_caches_then_confirms_once() {
         [plain_id], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
     assert_eq!(stored, plain);
-    assert_eq!(
-        read(&window, "settings", json!({"kind":"get"})).unwrap()["settings"]["network"]["subscriptionUserAgent"],
-        json!({"kind":"default"})
-    );
+    let saved = read(&window, "settings", json!({"kind":"get"})).unwrap();
+    let network = &saved["settings"]["network"];
+    assert_eq!(network["subscriptionUserAgent"], json!({"kind":"default"}));
+    assert!(network.get("subscriptionUserAgentPresets").is_none());
     assert_eq!(enabled, Some(0));
     assert_eq!(std::fs::read(&archive).unwrap(), original);
     assert_eq!(std::fs::read(&database).unwrap(), backed_up);
@@ -103,7 +103,7 @@ fn selected_archive_previews_plain_and_age_caches_then_confirms_once() {
 }
 
 #[test]
-fn archive_user_agent_is_opt_in_revision_fenced_and_replayed() {
+fn archive_user_agent_and_presets_are_opt_in_revision_fenced_and_replayed() {
     let home = tempfile::tempdir().unwrap();
     let source = tempfile::tempdir().unwrap();
     let database = legacy_database(source.path());
@@ -117,7 +117,10 @@ fn archive_user_agent_is_opt_in_revision_fenced_and_replayed() {
     let config = br#"{
         "version":1,
         "patchClashConfig":{"global-ua":"  LegacyAgent/4.2  "},
-        "appSettingProps":{"userAgents":["clash-verge/v2.4.2", "LegacyPreset/2.0"]}
+        "appSettingProps":{
+            "userAgents":["clash-verge/v2.4.2", " LegacyPreset/2.0 ", "LegacyPreset/2.0", "ClashforWindows/0.19.23", "invalid\r\nline", 17, "LegacyPreset/1.0"],
+            "customUserAgent":"Superseded/1.0"
+        }
     }"#;
     for (name, content) in [
         ("database.sqlite", backed_up.as_slice()),
@@ -166,10 +169,15 @@ fn archive_user_agent_is_opt_in_revision_fenced_and_replayed() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|i| i["field"] == "legacyUserAgentPresets")
+            .any(|i| i["field"] == "legacyUserAgentPresetsInvalid")
     );
     assert_eq!(get()["revision"], first_revision);
     assert_eq!(get()["network"]["subscriptionUserAgent"], default);
+    assert!(
+        get()["network"]
+            .get("subscriptionUserAgentPresets")
+            .is_none()
+    );
 
     change(1362, custom("Destination/1.0"));
     let local = get();
@@ -186,7 +194,14 @@ fn archive_user_agent_is_opt_in_revision_fenced_and_replayed() {
             .iter()
             .any(|i| i["field"] == "legacyUserAgentExisting")
     );
-    assert_eq!(get(), local);
+    let kept = get();
+    let presets = json!(["LegacyPreset/2.0", "LegacyPreset/1.0"]);
+    assert_ne!(kept["revision"], local["revision"]);
+    assert_eq!(
+        kept["network"]["subscriptionUserAgent"],
+        custom("Destination/1.0")
+    );
+    assert_eq!(kept["network"]["subscriptionUserAgentPresets"], presets);
 
     change(1367, default);
     let before = get();
@@ -199,6 +214,7 @@ fn archive_user_agent_is_opt_in_revision_fenced_and_replayed() {
         restored["network"]["subscriptionUserAgent"],
         custom("LegacyAgent/4.2")
     );
+    assert_eq!(restored["network"]["subscriptionUserAgentPresets"], presets);
     assert!(
         result["reply"]["receipt"]["restoredProfileIds"]
             .as_array()
@@ -210,7 +226,7 @@ fn archive_user_agent_is_opt_in_revision_fenced_and_replayed() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|i| i["field"] == "legacyUserAgentPresets")
+            .any(|i| i["field"] == "legacyUserAgentPresetsInvalid")
     );
     assert_eq!(
         write(&window, 1370, "backup", restore.clone()).unwrap(),
@@ -298,25 +314,45 @@ fn selecting_settings_alone_requires_an_archive() {
 }
 
 #[test]
-fn settings_only_archive_without_agent_reports_the_preserved_default() {
+fn settings_only_archive_restores_the_legacy_single_preset_without_selecting_it() {
     let home = tempfile::tempdir().unwrap();
+    rusqlite::Connection::open(home.path().join("profiles.sqlite3"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE subscription_settings (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                revision INTEGER NOT NULL,
+                user_agent TEXT,
+                toggle_connection_shortcut TEXT
+            );
+            INSERT INTO subscription_settings (singleton, revision) VALUES (1, 12);",
+        )
+        .unwrap();
     let source = tempfile::tempdir().unwrap();
     let archive = source.path().join("settings-only.zip");
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
-    zip.start_file("config.json", zip::write::SimpleFileOptions::default())
-        .unwrap();
-    zip.write_all(br#"{"version":1}"#).unwrap();
-    zip.finish().unwrap();
+    let write_archive = |config: &[u8]| {
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        zip.start_file("config.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(config).unwrap();
+        zip.finish().unwrap();
+    };
+    write_archive(br#"{"version":1,"appSettingProps":{"customUserAgent":"SinglePreset/1.0"}}"#);
 
     let dialogs = Arc::new(TestDialogs {
-        path: archive,
+        path: archive.clone(),
         selections: Default::default(),
     });
     let (_app, window, service) = profile_window(home.path(), dialogs);
-    let grant = write(&window, 1390, "native", json!({"kind":"selectFile"})).unwrap();
-    let mut action = preview_action(&grant["reply"]["grant"]);
-    action["scope"] = json!({"profiles":false,"settings":true,"applicationRules":false});
-    let preview = write(&window, 1391, "backup", action).unwrap()["reply"]["preview"].clone();
+    let prepare = |id| {
+        let grant = write(&window, id, "native", json!({"kind":"selectFile"})).unwrap();
+        let mut action = preview_action(&grant["reply"]["grant"]);
+        action["scope"] = json!({"profiles":false,"settings":true,"applicationRules":false});
+        write(&window, id + 1, "backup", action).unwrap()["reply"]["preview"].clone()
+    };
+    let settings = || read(&window, "settings", json!({"kind":"get"})).unwrap()["settings"].clone();
+    assert_eq!(settings()["revision"], "12");
+    let preview = prepare(1390);
     assert_eq!(preview["issues"][0]["field"], "legacyUserAgentMissing");
     let receipt = write(&window, 1392, "backup", restore_action(&preview)).unwrap();
     assert_eq!(
@@ -324,8 +360,25 @@ fn settings_only_archive_without_agent_reports_the_preserved_default() {
         "legacyUserAgentMissing"
     );
     assert_eq!(
-        read(&window, "settings", json!({"kind":"get"})).unwrap()["settings"]["network"]["subscriptionUserAgent"],
+        settings()["network"]["subscriptionUserAgent"],
         json!({"kind":"default"})
     );
+    assert_eq!(
+        settings()["network"]["subscriptionUserAgentPresets"],
+        json!(["SinglePreset/1.0"])
+    );
+
+    write_archive(
+        br#"{"version":1,"appSettingProps":{"userAgents":["NextPreset/2.0","SinglePreset/1.0"]}}"#,
+    );
+    write(&window, 1395, "backup", restore_action(&prepare(1393))).unwrap();
+    let merged = settings();
+    assert_eq!(merged["revision"], "14");
+    assert_eq!(
+        merged["network"]["subscriptionUserAgentPresets"],
+        json!(["SinglePreset/1.0", "NextPreset/2.0"])
+    );
+    write(&window, 1398, "backup", restore_action(&prepare(1396))).unwrap();
+    assert_eq!(settings(), merged);
     block_on(service.shutdown()).unwrap();
 }

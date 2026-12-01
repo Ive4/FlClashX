@@ -664,10 +664,10 @@ test('previews legacy age subscriptions and confirms restoration explicitly', as
   await expect(page.getByRole('button', { name: '确认恢复' })).toHaveCount(0);
 });
 
-test('opts into restoring the legacy subscription User-Agent alone', async ({ page }) => {
+test('opts into restoring User-Agent settings and selects a restored preset', async ({ page }) => {
   await page.goto('/settings/legacy-restore?fixture=connected');
   const profiles = page.getByRole('switch', { name: '订阅和缓存' });
-  const userAgent = page.getByRole('switch', { name: '订阅下载 User-Agent' });
+  const userAgent = page.getByRole('switch', { name: '订阅下载 User-Agent 和预设' });
   await expect(profiles).toBeChecked();
   await expect(userAgent).not.toBeChecked();
   await profiles.click();
@@ -675,11 +675,21 @@ test('opts into restoring the legacy subscription User-Agent alone', async ({ pa
   await userAgent.click();
   await page.getByRole('button', { name: '选择旧版数据库或备份' }).click();
   await expect(page.getByText('可恢复 2 个订阅')).toHaveCount(0);
-  const omission = page.getByText('自建的 User-Agent 预设仍保存在原备份中。');
+  const omission = page.getByText('备份中格式不支持的 User-Agent 预设已跳过。');
   await expect(omission).toBeVisible();
   await page.getByRole('button', { name: '确认恢复' }).click();
-  await expect(page.getByRole('link', { name: '查看当前 User-Agent' })).toBeVisible();
+  const viewSettings = page.getByRole('link', { name: '查看 User-Agent 和预设' });
+  await expect(viewSettings).toBeVisible();
   await expect(omission).toBeVisible();
+  await viewSettings.click();
+  const presets = page.getByRole('combobox', { name: 'User-Agent 预设' });
+  const field = page.getByRole('textbox', { name: '订阅 User-Agent' });
+  await expect(field).toHaveValue('FlClashX');
+  await presets.selectOption('LegacyPreset/2.0');
+  await expect(field).toHaveValue('LegacyPreset/2.0');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(page.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
+  await expect(presets).toHaveValue('LegacyPreset/2.0');
 });
 
 test('disables legacy restore when the profile store is unavailable in diagnostic mode', async ({ page }) => {

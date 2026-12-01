@@ -73,6 +73,7 @@ function SubscriptionDownloadSettings({
   view, enabled,
 }: { view: SettingsView; enabled: boolean }) {
   const saved = view.settings?.network.subscriptionUserAgent;
+  const presets = [...subscriptionUserAgentPresets, ...(view.settings?.network.subscriptionUserAgentPresets ?? [])];
   const [draft, setDraft] = useState<string>();
   const current = saved?.kind === 'custom' ? saved.value : 'FlClashX';
   const value = draft ?? current;
@@ -101,12 +102,12 @@ function SubscriptionDownloadSettings({
             <span className="font-medium">User-Agent 预设</span>
             <select
               className="ios-field w-full"
-              value={subscriptionUserAgentPresets.includes(value) ? value : ''}
+              value={presets.includes(value) ? value : ''}
               disabled={disabled}
               onChange={(event) => setDraft(event.target.value)}
             >
               <option value="" disabled>选择预设</option>
-              {subscriptionUserAgentPresets.map((preset) => <option key={preset} value={preset}>{preset}</option>)}
+              {presets.map((preset) => <option key={preset} value={preset}>{preset}</option>)}
             </select>
           </label>
           <div className="flex gap-2">

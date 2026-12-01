@@ -43,6 +43,7 @@ function issueMessage(issue: AppError) {
   if (issue.field === 'legacyUserAgentInvalid') return '备份中的 User-Agent 格式不支持，保留当前值。';
   if (issue.field === 'legacyUserAgentMissing') return '备份未设置自定义 User-Agent，保留当前值。';
   if (issue.field === 'legacyUserAgentPresets') return '自建的 User-Agent 预设仍保存在原备份中。';
+  if (issue.field === 'legacyUserAgentPresetsInvalid') return '备份中格式不支持的 User-Agent 预设已跳过。';
   if (issue.field === 'legacyUserAgentExisting') return '已保留当前自定义的 User-Agent。';
   return restoreError(issue);
 }
@@ -141,7 +142,7 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
         />
       </div>
       <div className="flex items-center justify-between gap-3">
-        <label htmlFor="restore-user-agent">订阅下载 User-Agent</label>
+        <label htmlFor="restore-user-agent">订阅下载 User-Agent 和预设</label>
         <Switch
           id="restore-user-agent"
           checked={scope.settings}
@@ -149,7 +150,7 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
           onCheckedChange={(value) => chooseScope('settings', value)}
         />
       </div>
-      {scope.settings && <p className="ios-detail">当前使用默认值时可恢复备份中的 User-Agent。其他下载设置会保留。</p>}
+      {scope.settings && <p className="ios-detail">将备份中的自建预设添加到当前列表。使用默认 User-Agent 时，也会恢复备份中选中的值。</p>}
       <Button variant="outline" disabled={!canChoose || (!scope.profiles && !scope.settings)} onClick={() => void run(select)}>选择旧版数据库或备份</Button>
       {stage.kind === 'readFailed' && <Button variant="plain" onClick={() => setCheck((value) => value + 1)}>重新读取</Button>}
       {stage.kind === 'preview' && <>
@@ -164,7 +165,7 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
           <p role="status">已恢复 {stage.receipt.restoredProfileIds.length} 个订阅</p>
           <Button asChild variant="outline"><Link to="/profiles">查看配置</Link></Button>
         </>}
-        {stage.scope.settings && <Button asChild variant="outline"><Link to="/settings/connection">查看当前 User-Agent</Link></Button>}
+        {stage.scope.settings && <Button asChild variant="outline"><Link to="/settings/connection">查看 User-Agent 和预设</Link></Button>}
       </>}
       {issues.map((issue) => <p key={`${issue.field}:${issue.profile_id}`} role="status">{issueMessage(issue)}</p>)}
       {error && <p role="alert" className="text-error">{error}</p>}

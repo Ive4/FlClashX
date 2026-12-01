@@ -320,6 +320,8 @@ pub struct NetworkSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subscription_user_agent: Option<SubscriptionUserAgent>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub subscription_user_agent_presets: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub system_proxy: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tun: Option<bool>,

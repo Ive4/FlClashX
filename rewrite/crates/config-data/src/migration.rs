@@ -7,7 +7,7 @@ use crate::{
     },
     requests::RequestBatch,
     sources::{MAX_PROFILE_BYTES, ValidatedSource, bounded_read, invalid, is_age},
-    subscription_settings::{restore_legacy_user_agent, valid_user_agent},
+    subscription_settings::{restore_legacy_subscription_settings, valid_user_agent},
 };
 use flclash_contracts::{
     backup::{RestoreReceipt, RestoreRequest},
@@ -45,40 +45,49 @@ struct ArchivePreferences {
     omissions: crate::LegacyArchiveOmissions,
     user_agent: Option<String>,
     invalid_user_agent: bool,
-    omitted_presets: bool,
+    presets: Vec<String>,
+    invalid_presets: bool,
 }
 
 impl ArchivePreferences {
     fn from_config(config: &BackupConfig, omissions: crate::LegacyArchiveOmissions) -> Self {
+        use serde_json::Value;
+
         const BUILTINS: &[&str] = &["clash-verge/v2.4.2", "ClashforWindows/0.19.23"];
         let header = config.patch_clash_config.get("global-ua");
-        let selected = header.and_then(serde_json::Value::as_str).map(str::trim);
+        let selected = header.and_then(Value::as_str).map(str::trim);
         let user_agent = selected
             .filter(|value| valid_user_agent(value))
             .map(str::to_owned);
         let invalid_user_agent = header.is_some_and(|value| !value.is_null())
             && selected != Some("")
             && user_agent.is_none();
-        let custom = |value: &serde_json::Value| {
-            value
-                .as_str()
-                .map(str::trim)
-                .is_some_and(|value| !value.is_empty() && !BUILTINS.contains(&value))
+        let mut presets = Vec::new();
+        let mut invalid_presets = false;
+        let mut add_preset = |entry: &Value| match entry.as_str().map(str::trim) {
+            Some(value) if BUILTINS.contains(&value) => {}
+            Some(value) if valid_user_agent(value) => presets.push(value.to_owned()),
+            _ => invalid_presets = true,
         };
-        let omitted_presets = match config.app_setting_props.get("userAgents") {
-            Some(presets) => presets
-                .as_array()
-                .is_some_and(|items| items.iter().any(custom)),
-            None => config
-                .app_setting_props
-                .get("customUserAgent")
-                .is_some_and(custom),
-        };
+        match config.app_setting_props.get("userAgents") {
+            Some(Value::Array(entries)) => entries.iter().for_each(add_preset),
+            Some(Value::Null) => {}
+            Some(_) => invalid_presets = true,
+            None => {
+                if let Some(entry) = config.app_setting_props.get("customUserAgent")
+                    && !entry.is_null()
+                    && entry.as_str().map(str::trim) != Some("")
+                {
+                    add_preset(entry);
+                }
+            }
+        }
         Self {
             omissions,
             user_agent,
             invalid_user_agent,
-            omitted_presets,
+            presets,
+            invalid_presets,
         }
     }
 }
@@ -361,8 +370,8 @@ impl LegacyAgeMigration {
                 restore_settings && !archive.invalid_user_agent && archive.user_agent.is_none(),
             ),
             (
-                "legacyUserAgentPresets",
-                restore_settings && archive.omitted_presets,
+                "legacyUserAgentPresetsInvalid",
+                restore_settings && archive.invalid_presets,
             ),
         ]
         .into_iter()
@@ -471,7 +480,12 @@ impl ProfileStore {
             |tx, receipt| {
                 let mut issues = legacy.archive_issues(request.scope.settings);
                 if let Some((expected, archive)) = settings
-                    && restore_legacy_user_agent(tx, expected, archive.user_agent.as_deref())?
+                    && restore_legacy_subscription_settings(
+                        tx,
+                        expected,
+                        archive.user_agent.as_deref(),
+                        &archive.presets,
+                    )?
                 {
                     issues.push(unsupported_legacy("legacyUserAgentExisting"));
                 }

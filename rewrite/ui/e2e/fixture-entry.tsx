@@ -686,7 +686,7 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       if (!isRestorePreviewId(previewId)) throw new Error('Invalid restore fixture');
       const ids = [hongKong.group.sourceId, tokyo.group.sourceId];
       const profileIssue = { ...contractError('permission_denied'), field: 'ageCredential', profile_id: tokyo.group.sourceId };
-      const presetIssue = { ...contractError('unsupported_config'), field: 'legacyUserAgentPresets' };
+      const presetIssue = { ...contractError('unsupported_config'), field: 'legacyUserAgentPresetsInvalid' };
       if (action.action.kind === 'preview' && action.action.source.kind === 'localFile') {
         const { scope, policy } = action.action;
         return { kind: 'backup', reply: { kind: 'preview', preview: {
@@ -697,6 +697,13 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       }
       if (action.action.kind === 'restore' && action.action.request.previewId === previewId) {
         const { scope } = action.action.request;
+        if (scope.settings) {
+          settings = {
+            ...settings,
+            revision: nextRevision(),
+            network: { ...settings.network, subscriptionUserAgentPresets: ['LegacyPreset/2.0'] },
+          };
+        }
         return { kind: 'backup', reply: { kind: 'restore', receipt: {
           previewId, savedRevision: initialRevision(), restoredProfileIds: scope.profiles ? ids : [],
           issues: [...(scope.profiles ? [profileIssue] : []), ...(scope.settings ? [presetIssue] : [])],
