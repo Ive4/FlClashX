@@ -4,6 +4,12 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU8, Ordering},
 };
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "compile-check shared Tauri APIs in test builds")
+)]
+mod macos_window;
 #[cfg(windows)]
 mod windows_activation;
 #[cfg(windows)]
@@ -68,7 +74,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                 }
             });
             app.manage(Arc::new(service.clone()) as Arc<dyn AppCommandService>);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             app.manage(service.background());
             app.manage(RuntimeHost {
                 service,
@@ -93,7 +99,9 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                     *app.state::<RuntimeHost>().activation.lock().unwrap() = Some(worker);
                 }
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            macos_window::setup(app.handle())?;
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 let readiness = flclash_tauri::ViewerReadiness::default();
                 readiness.opened_local();
@@ -134,8 +142,12 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         if windows_tray::handle_event(app, &event) {
             return;
         }
+        #[cfg(target_os = "macos")]
+        if macos_window::handle_event(app, &event) {
+            return;
+        }
         match event {
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos")))]
             RunEvent::WindowEvent {
                 label,
                 event: WindowEvent::Destroyed,
