@@ -7,7 +7,7 @@ use std::{
     io::{ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 
@@ -365,6 +365,8 @@ const CLASSIC: &[u8] = include_bytes!("../../../core/rust/tests/fixtures/age/cla
 const HYBRID: &[u8] = include_bytes!("../../../core/rust/tests/fixtures/age/hybrid.age.armor");
 const CLASSIC_IDENTITY: &str = include_str!("../../../core/rust/tests/fixtures/age/classic.key");
 const HYBRID_IDENTITY: &str = include_str!("../../../core/rust/tests/fixtures/age/hybrid.key");
+
+static AGE_FIXTURE_LISTENER: Mutex<()> = Mutex::new(());
 
 struct TestSecret {
     reference: CredentialRef,
@@ -824,6 +826,9 @@ fn legacy_restore_rejects_replaced_grants_archives_and_unsupported_options() {
 #[test]
 #[ignore = "requires the verified Core sidecar and the age fixture's loopback port"]
 fn migrated_age_profile_connects_using_regular_apply() {
+    let _listener = AGE_FIXTURE_LISTENER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
     let home = tempfile::tempdir().unwrap();
     let source = tempfile::tempdir().unwrap();
@@ -1187,6 +1192,9 @@ fn stopped_apply_starts_and_reopens_on_the_exact_approved_draft() {
 #[test]
 #[ignore = "requires the verified R1.2 Core sidecar and the age fixture's loopback port"]
 fn imported_age_profile_uses_its_applied_order_after_reopening_the_host() {
+    let _listener = AGE_FIXTURE_LISTENER
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("local.age");

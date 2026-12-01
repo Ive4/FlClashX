@@ -186,6 +186,33 @@ fn entry(reference: &CredentialRef) -> Result<keyring::Entry, SourceAccessError>
         .map_err(|_| SourceAccessError::PermissionDenied)
 }
 
+#[cfg(windows)]
+fn confirm_new_credential(
+    expected: &str,
+    mut read: impl FnMut() -> keyring::Result<String>,
+    rollback: impl FnOnce(),
+) -> Result<(), SourceAccessError> {
+    let mut retry_delays = [5, 10, 20, 40].into_iter();
+    loop {
+        match read().map(Zeroizing::new) {
+            Ok(value) if value.as_str() == expected => return Ok(()),
+            Err(keyring::Error::NoEntry) => {
+                let Some(delay) = retry_delays.next() else {
+                    break;
+                };
+                std::thread::sleep(Duration::from_millis(delay));
+            }
+            Err(keyring::Error::BadEncoding(bytes)) => {
+                drop(Zeroizing::new(bytes));
+                break;
+            }
+            _ => break,
+        }
+    }
+    rollback();
+    Err(SourceAccessError::PermissionDenied)
+}
+
 impl ProfileIo for NativeProfileIo {
     fn download_settings(&self, _: &Url) -> Result<DownloadSettings, SourceAccessError> {
         let agent = match self.settings.get() {
@@ -239,9 +266,18 @@ impl ProfileIo for NativeProfileIo {
 
     fn store_credential(&self, value: &str) -> Result<CredentialRef, SourceAccessError> {
         let reference = CredentialRef(Uuid::new_v4());
-        entry(&reference)?
+        let entry = entry(&reference)?;
+        entry
             .set_password(value)
             .map_err(|_| SourceAccessError::PermissionDenied)?;
+        #[cfg(windows)]
+        confirm_new_credential(
+            value,
+            || entry.get_password(),
+            || {
+                let _ = entry.delete_credential();
+            },
+        )?;
         Ok(reference)
     }
 
@@ -346,6 +382,65 @@ mod tests {
         net::TcpListener,
         thread,
     };
+
+    #[cfg(windows)]
+    #[test]
+    fn new_credential_confirmation_retries_until_the_exact_value_is_visible() {
+        let mut reads = 0;
+        let mut rolled_back = false;
+        let verified = confirm_new_credential(
+            "fixture-value",
+            || {
+                reads += 1;
+                if reads < 3 {
+                    Err(keyring::Error::NoEntry)
+                } else {
+                    Ok("fixture-value".into())
+                }
+            },
+            || rolled_back = true,
+        );
+        assert_eq!(verified, Ok(()));
+        assert_eq!(reads, 3);
+        assert!(!rolled_back);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn new_credential_confirmation_stops_after_five_misses_and_rolls_back() {
+        let mut reads = 0;
+        let mut rolled_back = false;
+        let verified = confirm_new_credential(
+            "fixture-value",
+            || {
+                reads += 1;
+                Err(keyring::Error::NoEntry)
+            },
+            || rolled_back = true,
+        );
+        assert_eq!(verified, Err(SourceAccessError::PermissionDenied));
+        assert_eq!(reads, 5);
+        assert!(rolled_back);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn new_credential_confirmation_rolls_back_a_mismatch_or_invalid_encoding() {
+        for result in [
+            Ok("another-value".into()),
+            Err(keyring::Error::BadEncoding(vec![0xff])),
+        ] {
+            let mut result = Some(result);
+            let mut rolled_back = false;
+            let verified = confirm_new_credential(
+                "fixture-value",
+                || result.take().expect("only missing entries are retried"),
+                || rolled_back = true,
+            );
+            assert_eq!(verified, Err(SourceAccessError::PermissionDenied));
+            assert!(rolled_back);
+        }
+    }
 
     fn server(
         serve: impl FnOnce(std::net::TcpStream, Vec<String>) + Send + 'static,
