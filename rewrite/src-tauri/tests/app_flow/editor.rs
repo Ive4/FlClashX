@@ -203,6 +203,22 @@ fn registered_profile_editor_fences_utf16_versions_editors_and_reopened_windows(
             .unwrap_err()["code"],
         "validation_failed"
     );
+    {
+        let oversized = "x".repeat(flclash_config_data::MAX_PROFILE_BYTES + 1);
+        assert_eq!(
+            old.write(
+                Uuid::new_v4(),
+                "editor",
+                replace(start + 1, start + 2, &oversized)
+            )
+            .unwrap_err()["code"],
+            "validation_failed"
+        );
+        assert_eq!(
+            old.query(a, 0, 2, start).unwrap()["reply"]["offset"],
+            start + 2
+        );
+    }
     let edit = replace(start + 1, start + 2, "🧪\r\n");
     assert_eq!(
         old.write(Uuid::new_v4(), "editor", edit.clone()).unwrap()["reply"]["version"],
