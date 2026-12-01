@@ -1,3 +1,5 @@
+mod custom;
+
 use crate::{
     ProfileCodec, ProfileStore, RemoteSubscription, SourceAccessError, SourceKind,
     credentials::PendingCredential,
@@ -273,22 +275,41 @@ impl LegacyAgeMigration {
         if columns.iter().any(|(_, hidden)| *hidden != 0) {
             return Err(invalid("legacySchema"));
         }
+        let (custom_count, mut omitted_local_profiles): (usize, bool) = if from_archive {
+            db(tx.query_row(
+                "SELECT count(*) FILTER (WHERE type='custom'),
+                count(*) FILTER (WHERE type NOT IN ('file','url','custom')) > 0 FROM profiles",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            ))?
+        } else {
+            (0, false)
+        };
+        let mut custom_yaml = if custom_count > 0 && schema == 23 {
+            custom::rule_profiles(&tx)?
+        } else {
+            HashMap::new()
+        };
+        omitted_local_profiles |= custom_yaml.len() < custom_count;
         let profiles = all_rows(
             &tx,
             "SELECT id, label, url, age_secret_key, last_update_date, auto_update,
-                    auto_update_duration_millis, subscription_info, type = 'file'
-             FROM profiles WHERE type = 'url' OR (?1 AND type = 'file')
+                    auto_update_duration_millis, subscription_info, type
+             FROM profiles WHERE type = 'url' OR (?1 AND type IN ('file','custom'))
              ORDER BY \"order\" IS NULL, \"order\", id",
             [from_archive],
             |row| {
-                Ok(LegacyProfile {
-                    id: row.get(0)?,
+                let id = row.get(0)?;
+                let kind = match row.get::<_, String>(8)?.as_str() {
+                    "file" => SourceKind::Local,
+                    "custom" if custom_yaml.contains_key(&id) => SourceKind::Custom,
+                    "custom" => return Ok(None),
+                    _ => SourceKind::Remote,
+                };
+                Ok(Some(LegacyProfile {
+                    id,
                     label: row.get(1)?,
-                    kind: if row.get(8)? {
-                        SourceKind::Local
-                    } else {
-                        SourceKind::Remote
-                    },
+                    kind,
                     url: Zeroizing::new(row.get(2)?),
                     identity: row
                         .get::<_, Option<String>>(3)?
@@ -301,15 +322,9 @@ impl LegacyAgeMigration {
                     cache: None,
                     needs_age_identity: false,
                     script: None,
-                })
+                }))
             },
         )?;
-        let mut omitted_local_profiles = from_archive
-            && db(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM profiles WHERE type NOT IN ('url', 'file'))",
-                [],
-                |row| row.get::<_, bool>(0),
-            ))?;
         let script_links = if from_archive && columns.iter().any(|(name, _)| name == "script_id") {
             archive_script_links(&tx)?
         } else {
@@ -325,7 +340,7 @@ impl LegacyAgeMigration {
         let mut selected = Vec::new();
         let mut total_bytes = 0usize;
         let mut restored_scripts = HashSet::new();
-        for mut profile in profiles {
+        for mut profile in profiles.into_iter().flatten() {
             let path = format!("profiles/{}.yaml", profile.id);
             let mut cache = files.open(path)?;
             if !from_archive
@@ -342,7 +357,18 @@ impl LegacyAgeMigration {
             if profile.id < 0 {
                 return Err(profile_error(invalid("id"), &id));
             }
-            if let Some(mut file) = cache {
+            if profile.kind == SourceKind::Custom {
+                let Some(bytes) = custom_yaml.remove(&profile.id).filter(|_| cache.is_none())
+                else {
+                    omitted_local_profiles = true;
+                    continue;
+                };
+                total_bytes += bytes.len();
+                if total_bytes > MAX_PROFILE_BYTES {
+                    return Err(invalid("legacySize"));
+                }
+                profile.cache = Some(bytes);
+            } else if let Some(mut file) = cache {
                 file.rewind().map_err(|_| storage_error())?;
                 let bytes = bounded_read(&mut file, SourceAccessError::Invalid, "legacyCache")?;
                 total_bytes += bytes.len();
@@ -357,7 +383,7 @@ impl LegacyAgeMigration {
                         .is_none_or(|key| codec.decrypt_age(&bytes, key).is_err());
                 profile.cache = Some(bytes);
             }
-            if profile.kind == SourceKind::Local && !profile.can_restore_local(codec) {
+            if profile.kind != SourceKind::Remote && !profile.can_restore_local(codec) {
                 omitted_local_profiles = true;
                 continue;
             }
@@ -502,6 +528,22 @@ impl ProfileStore {
                     .map(|script| (p.id, hex::encode(Sha256::digest(script.as_bytes()))))
             })
             .collect();
+        let custom: Vec<_> = legacy
+            .profiles
+            .iter()
+            .filter(|p| p.kind == SourceKind::Custom)
+            .map(|p| p.id)
+            .collect();
+        if !custom.is_empty() {
+            return self.commit_legacy(
+                request_id,
+                &(payload, scripts, custom),
+                legacy,
+                None,
+                true,
+                |_, r| Ok(r),
+            );
+        }
         if !scripts.is_empty() {
             return self.commit_legacy(
                 request_id,
@@ -618,7 +660,7 @@ impl ProfileStore {
                     if collision {
                         return Err(for_profile(conflict("legacyProfiles")));
                     }
-                    if profile.kind == SourceKind::Local {
+                    if profile.kind != SourceKind::Remote {
                         let bytes = profile
                             .cache
                             .clone()
@@ -636,11 +678,17 @@ impl ProfileStore {
                             tx,
                             Some(profile.id),
                             &profile.label,
-                            SourceKind::Local,
+                            profile.kind,
                             None,
                         )
                         .map_err(for_profile)?;
                         put_cache(tx, profile.id, 1, &cache).map_err(for_profile)?;
+                        if profile.kind == SourceKind::Custom {
+                            db(tx.execute(
+                                "UPDATE profiles SET last_success=?1, interval_seconds=?2 WHERE id=?3",
+                                params![profile.last_success, profile.interval_ms / 1000, profile.id],
+                            ))?;
+                        }
                         restore_profile_script(tx, profile)?;
                         receipt.migrated_ids.push(id);
                         continue;

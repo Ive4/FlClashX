@@ -877,6 +877,124 @@ fn archives_restore_plain_local_yaml_disabled_and_keep_unsupported_profiles_in_b
     }
 }
 
+#[test]
+fn restores_whole_standalone_custom_rule_profiles_in_their_drift_order() {
+    let (legacy, db) = Legacy::new();
+    db.execute_batch(
+        r#"
+        CREATE TABLE rules (id INTEGER PRIMARY KEY, profile_id INTEGER, rule_action TEXT,
+            content TEXT, rule_target TEXT, custom_exit INTEGER DEFAULT 0, rule_provider TEXT,
+            sub_rule TEXT, no_resolve INTEGER DEFAULT 0, src INTEGER DEFAULT 0,
+            application_proxy_rule INTEGER DEFAULT 0, "order" TEXT);
+        CREATE TABLE proxy_groups (id INTEGER PRIMARY KEY, profile_id INTEGER, name TEXT);
+        CREATE TABLE proxy_dialers (profile_id INTEGER, proxy_id INTEGER, target TEXT);
+        CREATE TABLE disabled_rules (profile_id INTEGER, rule_id INTEGER);"#,
+    )
+    .unwrap();
+    for (id, name) in [
+        (10, "Standalone"),
+        (11, "Own group"),
+        (12, "Own DNS"),
+        (13, "Needs rule set"),
+        (14, "Own dialer"),
+        (15, "Ambiguous order"),
+        (16, "Application rule"),
+        (17, "Unexpected YAML"),
+    ] {
+        legacy.put(&db, id, name, "", None, None, id);
+        db.execute("UPDATE profiles SET type='custom', extend_type='standard', subscription_info=NULL, selected_map='{}' WHERE id=?1", [id]).unwrap();
+        db.execute(r#"INSERT INTO rules (profile_id,rule_action,rule_target,"order") VALUES (?1,'MATCH','DIRECT','a1')"#, [id]).unwrap();
+    }
+    db.execute_batch(r#"
+        INSERT INTO rules (profile_id,rule_action,content,rule_target,"order") VALUES
+            (10,'DOMAIN_SUFFIX','example.org','REJECT','a0'), (10,'DOMAIN','node.example.org','DIRECT','Zz'),
+            (13,'RULE_SET','sites','DIRECT','a0'), (15,'DOMAIN','duplicate.test','DIRECT','a1');
+        INSERT INTO proxy_groups VALUES (100,11,'Group');
+        UPDATE profiles SET overrides='{"dns":{"enable":true}}' WHERE id=12;
+        INSERT INTO proxy_dialers VALUES (14,75,'exit');
+        UPDATE rules SET application_proxy_rule=1 WHERE profile_id=16;
+    "#).unwrap();
+    drop(db);
+    let database = fs::read(legacy.0.path().join("database.sqlite")).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in [
+        ("database.sqlite", database.as_slice()),
+        ("config.json", br#"{"version":1,"currentProfileId":10}"#),
+        ("profiles/17.yaml", b"rules: ['MATCH,REJECT']"),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    let zip = zip.finish().unwrap().into_inner();
+    let archive = LegacyArchive::read(zip.as_slice()).unwrap();
+    let staged = LegacyAgeMigration::stage_archive(&archive, codec()).unwrap();
+    let preview = staged.preview();
+    assert_eq!(
+        preview.profiles.iter().map(|p| &p.id).collect::<Vec<_>>(),
+        [&id(10)]
+    );
+    assert!(preview.enabled_ids.is_empty());
+    assert!(
+        staged
+            .archive_issues(false)
+            .iter()
+            .any(|issue| issue.field.as_deref() == Some("legacyLocalProfiles"))
+    );
+
+    let destination = tempdir().unwrap();
+    let path = destination.path().join("profiles.sqlite3");
+    let io = Arc::new(FixtureIo::default());
+    let profiles = store(&path, &io);
+    let restore = RestoreRequest {
+        scope: RestoreScope {
+            profiles: true,
+            settings: false,
+            application_rules: false,
+        },
+        policy: ConflictPolicy::KeepExisting,
+        application_rule_sync_mode: ApplicationRuleSyncMode::LocalOnly,
+        preview_id: RestorePreviewId(request(44).0),
+    };
+    let expected = profiles.profile_config_revisions().unwrap().0;
+    let receipt = profiles
+        .restore_legacy_age_profiles(request(45), &restore, &staged, Some(&expected), None)
+        .unwrap();
+    assert_eq!(receipt.restored_profile_ids, [id(10)]);
+    assert_eq!(
+        profiles
+            .legacy_restore_receipt(&request(45), &restore)
+            .unwrap(),
+        Some(receipt)
+    );
+    drop(profiles);
+    let reopened = store(&path, &io);
+    let meta = reopened.metadata(&id(10)).unwrap();
+    assert!(!meta.enabled && !meta.auto_update);
+    assert_eq!(meta.kind, SourceKind::Custom);
+    assert_eq!(reopened.cache(&id(10)).unwrap().unwrap().original, b"rules:\n  - DOMAIN,node.example.org,DIRECT\n  - DOMAIN-SUFFIX,example.org,REJECT\n  - MATCH,DIRECT\n");
+    let detail = reopened.detail(&id(10)).unwrap();
+    assert!(
+        detail
+            .draft
+            .content
+            .contains("DOMAIN-SUFFIX,example.org,REJECT")
+    );
+    let mut draft = detail.draft;
+    draft.content = draft.content.replace("example.org", "example.net");
+    let revised = reopened
+        .save_draft(id(10), detail.summary.draft_revision, draft)
+        .unwrap();
+    let edited = reopened.detail(&id(10)).unwrap();
+    assert_eq!(edited.summary.draft_revision, revised);
+    assert!(
+        edited
+            .draft
+            .content
+            .contains("DOMAIN-SUFFIX,example.net,REJECT")
+    );
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn ordinary_caches_fit_a_low_descriptor_limit() {
