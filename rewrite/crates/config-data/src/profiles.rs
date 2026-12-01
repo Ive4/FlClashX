@@ -282,6 +282,7 @@ impl ProfileStore {
         drafts::install_schema(&tx)?;
         crate::saved_script::install_schema(&tx)?;
         add_text_column(&tx, "profile_drafts", "credential")?;
+        add_text_column(&tx, "profile_drafts", "rule_provider_file")?;
         if !column_exists(&tx, "profile_applied_sources", "draft_revision")? {
             db(tx.execute_batch(
                 "ALTER TABLE profile_applied_sources ADD COLUMN draft_revision INTEGER;
@@ -290,6 +291,7 @@ impl ProfileStore {
             ))?;
         }
         add_text_column(&tx, "profile_applied_sources", "draft_credential")?;
+        add_text_column(&tx, "profile_applied_sources", "draft_rule_provider_file")?;
         db(tx.commit())?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -424,7 +426,7 @@ impl ProfileStore {
             let sql = format!(
                 "SELECT {CACHE_FIELDS}, p.id, p.enabled_order, e.revision AS draft_revision,
                     e.format AS draft_format, e.content AS draft_content, e.resources AS draft_resources,
-                    e.credential AS draft_credential,
+                    e.credential AS draft_credential, e.rule_provider_file AS draft_rule_provider_file,
                     p.age_credential IS NOT NULL AS has_age_key, p.effective_draft_revision
                  {PROFILE_JOIN} {EFFECTIVE_DRAFT_JOIN}
                  WHERE p.enabled_order IS NOT NULL ORDER BY p.position, p.id"
@@ -446,16 +448,19 @@ impl ProfileStore {
                 return Err(draft_confirmation_error(&profile.id));
             }
             if let Some(draft) = &mut profile.draft {
+                let rule_provider_file = profile.draft_rule_provider_file.take();
                 let validated = self.validate_authored_draft(
                     draft,
                     profile.cache.as_ref(),
                     profile.draft_credential.as_ref(),
                     has_age_key,
                     resources,
+                    rule_provider_file.as_ref(),
                     running,
                 )?;
-                needs_provider_payloads |=
-                    validated.counts.proxy_providers > 0 || validated.counts.rule_providers > 0;
+                needs_provider_payloads |= rule_provider_file.is_none()
+                    && (validated.counts.proxy_providers > 0
+                        || validated.counts.rule_providers > 0);
                 draft.content = validated.content;
                 authored.push(profile.id.clone());
             }
@@ -473,6 +478,7 @@ impl ProfileStore {
         draft_credential: Option<&CredentialRef>,
         has_age_key: bool,
         resources: Option<Vec<ResourceRef>>,
+        rule_provider_file: Option<&crate::rule_provider_file::RuleProviderFile>,
         running: bool,
     ) -> Result<ValidatedSource, AppError> {
         let unsupported = |field: &str| AppError {
@@ -492,9 +498,16 @@ impl ProfileStore {
         if draft.format != ConfigFormat::Yaml || cache.format != ConfigFormat::Yaml {
             return Err(unsupported("format"));
         }
-        let source =
+        let mut source =
             self.validate_draft_payload(draft, draft_credential.or(cache.credential.as_ref()))?;
-        if resources.is_some_and(|items| !items.is_empty()) {
+        if let Some(file) = rule_provider_file {
+            if resources.as_deref() != Some(&[file.reference(&draft.id)]) {
+                return Err(unsupported("resources"));
+            }
+            source.content = self
+                .materialize_rule_provider_file(&source.content, file)
+                .map_err(|error| profile_error(error, &draft.id))?;
+        } else if resources.is_some_and(|items| !items.is_empty()) {
             return Err(unsupported("resources"));
         }
         let document = self
@@ -568,7 +581,7 @@ impl ProfileStore {
     ) -> Result<Option<ProfileInputs>, AppError> {
         let (revision, profiles) = self.read(|connection| {
             let sql = format!(
-                "SELECT {CACHE_FIELDS}, c.id, c.enabled_order, draft_revision, draft_format, draft_content, draft_credential
+                "SELECT {CACHE_FIELDS}, c.id, c.enabled_order, draft_revision, draft_format, draft_content, draft_credential, draft_rule_provider_file
                  FROM profile_applied_sources AS c ORDER BY c.position, c.id"
             );
             let tx = db(connection.unchecked_transaction())?;
@@ -612,8 +625,8 @@ impl ProfileStore {
                     &format!(
                         "INSERT INTO profile_applied_sources (id, enabled_order, position,
                              revision, format, original, content, hash, counts, resources, credential,
-                             proxy_password, draft_revision, draft_format, draft_content, draft_credential)
-                         SELECT p.id, p.enabled_order, p.position, {CACHE_FIELDS}, e.revision, e.format, e.content, e.credential
+                             proxy_password, draft_revision, draft_format, draft_content, draft_credential, draft_rule_provider_file)
+                         SELECT p.id, p.enabled_order, p.position, {CACHE_FIELDS}, e.revision, e.format, e.content, e.credential, e.rule_provider_file
                          {PROFILE_JOIN} {EFFECTIVE_DRAFT_JOIN} WHERE p.enabled_order IS NOT NULL"
                     ),
                     [],
@@ -650,6 +663,7 @@ impl ProfileStore {
             cache,
             draft,
             draft_credential,
+            draft_rule_provider_file,
         } in profiles
         {
             if let Some(mut draft) = draft {
@@ -658,6 +672,11 @@ impl ProfileStore {
                         .as_ref()
                         .or_else(|| cache.as_ref().and_then(|cache| cache.credential.as_ref()));
                     draft.content = self.validate_draft_payload(&draft, credential)?.content;
+                }
+                if let Some(file) = draft_rule_provider_file {
+                    draft.content = self
+                        .materialize_rule_provider_file(&draft.content, &file)
+                        .map_err(|error| profile_error(error, &id))?;
                 }
                 sources.push(draft);
             } else if let Some(cache) = cache {
@@ -1230,6 +1249,7 @@ struct InputRow {
     cache: Option<CachedProfile>,
     draft: Option<ConfigSource>,
     draft_credential: Option<CredentialRef>,
+    draft_rule_provider_file: Option<crate::rule_provider_file::RuleProviderFile>,
 }
 
 fn input_row(row: &Row<'_>) -> rusqlite::Result<InputRow> {
@@ -1245,6 +1265,7 @@ fn input_row(row: &Row<'_>) -> rusqlite::Result<InputRow> {
         cache,
         draft: None,
         draft_credential: None,
+        draft_rule_provider_file: None,
     })
 }
 
@@ -1252,6 +1273,7 @@ fn input_with_draft(row: &Row<'_>) -> rusqlite::Result<InputRow> {
     let mut profile = input_row(row)?;
     if let Some(revision) = row.get::<_, Option<i64>>("draft_revision")? {
         profile.draft_credential = json_column(row, "draft_credential")?;
+        profile.draft_rule_provider_file = json_column(row, "draft_rule_provider_file")?;
         profile.draft = Some(ConfigSource {
             id: profile.id.clone(),
             revision: ProfileRevision(revision.to_string()),

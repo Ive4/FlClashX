@@ -2,6 +2,245 @@ use super::*;
 
 #[test]
 #[ignore = "requires the verified packaged Core sidecar"]
+fn authorized_local_rule_provider_is_revision_bound_and_survives_reopen() {
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let resource = home.path().join("rules.txt");
+    std::fs::write(&resource, "# loopback fixture\r\n 127.0.0.1/32 \r\n").unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: resource.clone(),
+        selections: Default::default(),
+    });
+    let mixed = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = mixed.local_addr().unwrap();
+    drop(mixed);
+    let document = format!(
+        "mixed-port: {}\nrule-providers:\n  local: {{type: file, format: text, behavior: ipcidr, path: never-read.txt}}\nrules: ['RULE-SET,local,DIRECT','MATCH,REJECT']\n",
+        address.port()
+    );
+    let open = || {
+        let service = Arc::new(
+            block_on(async {
+                DesktopService::open_with_dialogs(
+                    core.clone(),
+                    home.path().into(),
+                    false,
+                    dialogs.clone(),
+                )
+            })
+            .unwrap(),
+        );
+        let background = service.background();
+        let claim = || {
+            background
+                .attach(AttachRequest {
+                    expected: background.status().window,
+                    client_id: Uuid::new_v4(),
+                })
+                .unwrap()
+        };
+        let session = claim();
+        let readiness = ViewerReadiness::default();
+        readiness.opening(session.credential);
+        readiness.opened(session.credential);
+        let app = register_app_commands(
+            mock_builder()
+                .manage(background.clone())
+                .manage(readiness.clone()),
+            Arc::new(TestHostLifetime(Arc::downgrade(&service))),
+        )
+        .build(mock_context(noop_assets()))
+        .unwrap();
+        let window = WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        (app, window, service, background, readiness, session)
+    };
+    let sha = |window: &WebviewWindow<MockRuntime>, credential| {
+        invoke_as(window, SNAPSHOT_COMMAND, json!({}), Some(credential)).unwrap()["state"]["config"]
+            .clone()
+    };
+    let write_with = |window: &WebviewWindow<MockRuntime>, credential, domain, action| {
+        invoke_as(
+            window,
+            WRITE_COMMAND,
+            json!({"request":{"requestId":Uuid::new_v4(),"action":{"kind":domain,"action":action}}}),
+            Some(credential),
+        )
+    };
+    let (app, window, service, background, readiness, mut owner) = open();
+    let imported = write_with(
+        &window,
+        owner.credential,
+        "profiles",
+        json!({"kind":"import","items":[{"kind":"text","content":"rules: ['MATCH,REJECT']"}]}),
+    )
+    .unwrap();
+    let id = &imported["reply"]["results"][0]["profile"]["id"];
+    write_with(
+        &window,
+        owner.credential,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[id]}),
+    )
+    .unwrap();
+    let initial = &imported["reply"]["results"][0]["profile"]["draftRevision"];
+    let draft = json!({"format":"yaml","label":"Local rules","content":document,"resources":[]});
+    let save = write_with(
+        &window,
+        owner.credential,
+        "profiles",
+        json!({"kind":"saveDraft","id":id,"expected":initial,"draft":draft}),
+    )
+    .unwrap();
+    let expected = &save["reply"]["profile"]["draftRevision"];
+    let before = sha(&window, owner.credential);
+    let apply = |expected: &Value, revision: &Value| json!({"kind":"apply","expected":expected,"revision":revision});
+    assert_eq!(
+        write_with(
+            &window,
+            owner.credential,
+            "profiles",
+            apply(&before["savedRevision"], &before["savedRevision"])
+        )
+        .unwrap_err()["field"],
+        "resources"
+    );
+
+    let target = json!({"id":id,"expected":expected,"provider":"local"});
+    let selected = |credential| {
+        write_with(
+            &window,
+            credential,
+            "native",
+            json!({"kind":"selectRuleProviderFile","target":target}),
+        )
+        .unwrap()["reply"]["grant"]
+            .clone()
+    };
+    let attach = |credential, grant| {
+        write_with(
+            &window,
+            credential,
+            "profiles",
+            json!({"kind":"saveRuleProviderFile","target":target,"grant":grant}),
+        )
+    };
+    let foreign = selected(owner.credential);
+    assert_eq!(
+        background.detach(owner.window, true).disposition,
+        DetachDisposition::Detached
+    );
+    owner = background
+        .attach(AttachRequest {
+            expected: background.status().window,
+            client_id: Uuid::new_v4(),
+        })
+        .unwrap();
+    readiness.opening(owner.credential);
+    readiness.opened(owner.credential);
+    assert!(attach(owner.credential, foreign).is_err());
+    let grant = selected(owner.credential);
+    for wrong_target in [
+        json!({"id":id,"expected":expected,"provider":"other"}),
+        json!({"id":"9999","expected":expected,"provider":"local"}),
+    ] {
+        assert!(
+            write_with(
+                &window,
+                owner.credential,
+                "profiles",
+                json!({"kind":"saveRuleProviderFile","target":wrong_target,"grant":grant}),
+            )
+            .is_err()
+        );
+    }
+    let attached = attach(owner.credential, grant.clone()).unwrap();
+    assert_ne!(attached["reply"]["profile"]["draftRevision"], *expected);
+    assert!(attach(owner.credential, grant).is_err());
+    std::fs::write(&resource, "192.0.2.1/32\n").unwrap();
+
+    let approved = sha(&window, owner.credential)["savedRevision"].clone();
+    write_with(
+        &window,
+        owner.credential,
+        "profiles",
+        apply(&approved, &approved),
+    )
+    .unwrap();
+    let start = json!({"kind":"setConnection","running":true});
+    write_with(&window, owner.credential, "runtime", start.clone()).unwrap();
+    let (probe, _) = mpsc::channel();
+    let (echo_address, echo) = peer(probe);
+    drop(tunnel(address, echo_address));
+    let detail = invoke_as(
+        &window,
+        READ_COMMAND,
+        json!({"request":{"kind":"profiles","query":{"kind":"detail","id":id}}}),
+        Some(owner.credential),
+    )
+    .unwrap();
+    assert_eq!(detail["reply"]["detail"]["draft"]["content"], document);
+
+    let attached_revision = &attached["reply"]["profile"]["draftRevision"];
+    let replacement_target = json!({"id":id,"expected":attached_revision,"provider":"local"});
+    for bad in [b"not a CIDR\n".to_vec(), vec![b'x'; 1024 * 1024 + 1]] {
+        std::fs::write(&resource, bad).unwrap();
+        let selected = write_with(
+            &window,
+            owner.credential,
+            "native",
+            json!({"kind":"selectRuleProviderFile","target":replacement_target}),
+        )
+        .unwrap();
+        assert!(write_with(&window, owner.credential, "profiles", json!({
+            "kind":"saveRuleProviderFile","target":replacement_target,"grant":selected["reply"]["grant"]
+        })).is_err());
+        assert_eq!(sha(&window, owner.credential)["savedRevision"], approved);
+    }
+
+    let edited = document.replace("never-read.txt", "new-unapproved.txt");
+    let changed_draft = json!({"format":"yaml","label":"Local rules","content":edited,"resources":detail["reply"]["detail"]["draft"]["resources"]});
+    write_with(
+        &window,
+        owner.credential,
+        "profiles",
+        json!({"kind":"saveDraft","id":id,"expected":attached_revision,"draft":changed_draft}),
+    )
+    .unwrap();
+    let pending = sha(&window, owner.credential)["savedRevision"].clone();
+    assert_eq!(
+        write_with(
+            &window,
+            owner.credential,
+            "profiles",
+            apply(&approved, &pending)
+        )
+        .unwrap_err()["field"],
+        "resources"
+    );
+    assert_eq!(sha(&window, owner.credential)["runningRevision"], approved);
+    drop(tunnel(address, echo_address));
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service, background, readiness));
+    let (_app, window, service, _, _, owner) = open();
+    write_with(&window, owner.credential, "runtime", start).unwrap();
+    drop(tunnel(address, echo_address));
+    let detail = invoke_as(
+        &window,
+        READ_COMMAND,
+        json!({"request":{"kind":"profiles","query":{"kind":"detail","id":id}}}),
+        Some(owner.credential),
+    )
+    .unwrap();
+    assert_eq!(detail["reply"]["detail"]["draft"]["content"], edited);
+    block_on(service.shutdown()).unwrap();
+    echo.abort();
+}
+
+#[test]
+#[ignore = "requires the verified packaged Core sidecar"]
 fn shared_user_agent_reaches_core_providers_on_start_live_apply_and_restart() {
     let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
     let home = tempfile::tempdir().unwrap();

@@ -603,6 +603,7 @@ async function writeProfiles(action: ProfileAction): Promise<ProfileWriteReply> 
       profiles.set(action.id, updated);
       return { kind: 'saveDraft', profile: updated.summary };
     }
+    case 'saveRuleProviderFile': throw contractError('permission_denied');
     case 'saveScript': {
       if (scriptGrants.get(action.grant) !== action.id) {
         throw { ...contractError('validation_failed'), field: 'scriptFile' };

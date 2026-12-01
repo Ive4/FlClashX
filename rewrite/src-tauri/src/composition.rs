@@ -384,6 +384,7 @@ impl DesktopService {
                 ProfileAction::SetEnabled { .. }
                     | ProfileAction::Refresh { .. }
                     | ProfileAction::SaveDraft { .. }
+                    | ProfileAction::SaveRuleProviderFile { .. }
             );
             let reply = match action {
                 ProfileAction::Import { items } => {
@@ -406,6 +407,21 @@ impl DesktopService {
                     expected,
                     draft,
                 } => store.save_draft_request(id, profile_id, expected, draft)?,
+                ProfileAction::SaveRuleProviderFile { target, grant } => {
+                    let owner = viewer.ok_or_else(|| AppError::new(ErrorCode::StaleSession))?;
+                    service.require_regular_host()?;
+                    let file = service.profile_io.rule_provider_file(&grant, owner, &target)?;
+                    let profile = if let Some(profile) = store.rule_provider_file_receipt(&id, &target, &grant)? {
+                        profile
+                    } else {
+                        store.check_rule_provider_file_target(&target)?;
+                        let text = NativeProfileIo::read_rule_provider_file(file)?;
+                        check_viewer(&service.host, viewer)?;
+                        service.require_regular_host()?;
+                        store.save_rule_provider_file(id, &target, &grant, text)?
+                    };
+                    ProfileWriteReply::SaveDraft { profile }
+                }
                 ProfileAction::SaveScript {
                     id: profile_id,
                     expected,
@@ -880,6 +896,7 @@ impl DesktopService {
                 action: BackupAction::Preview { .. }
             } | WriteAction::Native {
                 action: NativeAction::SelectFile {} | NativeAction::SelectScriptFile { .. }
+                    | NativeAction::SelectRuleProviderFile { .. }
             }
         );
         if needs_regular_host {
@@ -974,6 +991,7 @@ impl DesktopService {
                 action: NativeAction::Exit {}
                     | NativeAction::SelectFile {}
                     | NativeAction::SelectScriptFile { .. }
+                    | NativeAction::SelectRuleProviderFile { .. }
             } | WriteAction::Records {
                 action: RecordAction::Close { .. }
                     | RecordAction::CloseAll {}
@@ -1054,12 +1072,27 @@ impl DesktopService {
                             WriteAction::Native {
                                 action: NativeAction::SelectFile {}
                                     | NativeAction::SelectScriptFile { .. }
+                                    | NativeAction::SelectRuleProviderFile { .. }
                             }
                         ) =>
                         {
                             blocking(move || {
                                 check_viewer(&service.host, viewer)?;
                                 service.require_regular_host()?;
+                                if let WriteAction::Native {
+                                    action: NativeAction::SelectRuleProviderFile { target },
+                                } = request.action
+                                {
+                                    let owner = viewer.ok_or_else(|| AppError::new(ErrorCode::StaleSession))?;
+                                    let store = service.profiles.as_ref().ok_or_else(diagnostic_mode_error)?;
+                                    store.check_rule_provider_file_target(&target)?;
+                                    let selected = service.dialogs.select_rule_provider_file();
+                                    check_viewer(&service.host, viewer)?;
+                                    service.require_regular_host()?;
+                                    store.check_rule_provider_file_target(&target)?;
+                                    let grant = selected.map(|path| service.profile_io.grant_rule_provider(path, owner, target)).transpose()?;
+                                    return Ok(WriteReply::Native { reply: NativeReply::File { grant } });
+                                }
                                 let script = if let WriteAction::Native {
                                     action: NativeAction::SelectScriptFile { save_for },
                                 } = request.action

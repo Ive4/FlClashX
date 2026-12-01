@@ -13,7 +13,9 @@ use flclash_config_data::{
 };
 use flclash_config_data::{
     LegacyAgeMigration, LegacyArchive, ProfileCodec, profile_script::MAX_SCRIPT_BYTES,
+    rule_provider_file::MAX_RULE_PROVIDER_FILE_BYTES,
 };
+use flclash_contracts::config::RuleProviderFileTarget;
 use flclash_contracts::model::{AppError, CredentialRef, ErrorCode, FileGrant, ProfileId};
 use flclash_desktop_host::AttachmentCredential;
 use reqwest::header::{AUTHORIZATION, CONTENT_DISPOSITION, LOCATION};
@@ -25,6 +27,9 @@ use zeroize::Zeroizing;
 pub trait ProfileDialogs: Send + Sync {
     fn select_profile_file(&self) -> Option<PathBuf>;
     fn select_script_file(&self, _save: bool) -> Option<PathBuf> {
+        self.select_profile_file()
+    }
+    fn select_rule_provider_file(&self) -> Option<PathBuf> {
         self.select_profile_file()
     }
     fn select_identity(&self, index: usize) -> Result<ImportIdentity, SourceAccessError>;
@@ -50,6 +55,13 @@ impl ProfileDialogs for SystemProfileDialogs {
                 "选择 JavaScript 脚本"
             })
             .add_filter("JavaScript", &["js"])
+            .pick_file()
+    }
+
+    fn select_rule_provider_file(&self) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("授权订阅读取一个本地 CIDR 规则文件")
+            .add_filter("CIDR 文本规则", &["txt", "list"])
             .pick_file()
     }
 
@@ -103,6 +115,10 @@ enum GrantPurpose {
         viewer: Option<AttachmentCredential>,
         save_for: Option<ProfileId>,
     },
+    RuleProvider {
+        viewer: AttachmentCredential,
+        target: RuleProviderFileTarget,
+    },
 }
 
 struct LegacyFile {
@@ -153,6 +169,47 @@ impl NativeProfileIo {
 
     pub fn grant(&self, path: PathBuf) -> Result<FileGrant, SourceAccessError> {
         self.grant_file(path, GrantPurpose::Profile)
+    }
+
+    pub(crate) fn grant_rule_provider(
+        &self,
+        path: PathBuf,
+        viewer: AttachmentCredential,
+        target: RuleProviderFileTarget,
+    ) -> Result<FileGrant, AppError> {
+        self.grant_file(path, GrantPurpose::RuleProvider { viewer, target })
+            .map_err(|_| grant_error())
+    }
+
+    pub(crate) fn rule_provider_file(
+        &self,
+        token: &FileGrant,
+        viewer: AttachmentCredential,
+        target: &RuleProviderFileTarget,
+    ) -> Result<Arc<File>, AppError> {
+        let mut grants = self.grants.lock().unwrap();
+        grants.retain(|grant| grant.issued.elapsed() < Duration::from_secs(600));
+        let purpose = GrantPurpose::RuleProvider {
+            viewer,
+            target: target.clone(),
+        };
+        let grant = grants
+            .iter()
+            .find(|grant| &grant.token == token && grant.purpose == purpose)
+            .ok_or_else(grant_error)?;
+        Ok(grant.file.clone())
+    }
+
+    pub(crate) fn read_rule_provider_file(file: Arc<File>) -> Result<String, AppError> {
+        let mut text = String::new();
+        FileReader { file, offset: 0 }
+            .take(MAX_RULE_PROVIDER_FILE_BYTES as u64 + 1)
+            .read_to_string(&mut text)
+            .map_err(|_| grant_error())?;
+        if text.len() > MAX_RULE_PROVIDER_FILE_BYTES {
+            return Err(grant_error());
+        }
+        Ok(text)
     }
 
     pub(crate) fn grant_script(

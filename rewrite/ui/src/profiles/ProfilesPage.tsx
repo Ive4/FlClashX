@@ -33,6 +33,10 @@ function EditForm({
   const [scriptStatus, setScriptStatus] = useState<Feedback>();
   const [savedScriptRevision, setSavedScriptRevision] = useState(detail.savedScriptRevision);
   const editor = useProfileDocument({ client, detail, enabled, subscriber });
+  const hostWindow: Window & { __FLCLASH_VIEWER__?: string } = window;
+  const [ruleProviderName, setRuleProviderName] = useState(
+    detail.draft.resources.find((resource) => resource.kind === 'ruleProvider')?.provider.name ?? '',
+  );
   const canRunScript = detail.draft.format === 'yaml' && detail.draft.resources.length === 0
     && !detail.issues.some((issue) => issue.field === 'ageCredential');
 
@@ -143,6 +147,42 @@ function EditForm({
     }
   }
 
+  async function attachRuleProvider() {
+    const textarea = editor.textarea.current;
+    const provider = ruleProviderName.trim();
+    if (!enabled || busy.current || script.current || !textarea?.form || !provider) return;
+    busy.current = true;
+    setPending(true);
+    setError(undefined);
+    const generation = ++editGeneration.current;
+    try {
+      const values = new FormData(textarea.form);
+      if (String(values.get('label') ?? '').trim() !== detail.draft.label
+        || !await editor.sameAsOpen(wellFormedProfileText(textarea.value))) {
+        setError('请先保存配置草稿，再授权规则文件。');
+        return;
+      }
+      if (generation !== editGeneration.current) return;
+      const target = { id: detail.summary.id, expected: detail.summary.draftRevision, provider };
+      const selected = await client.write({
+        requestId: newRequestId(), action: { kind: 'native', action: { kind: 'selectRuleProviderFile', target } },
+      });
+      if (generation !== editGeneration.current || selected.kind !== 'native'
+        || selected.reply.kind !== 'file' || !selected.reply.grant) return;
+      const saved = await client.write({
+        requestId: newRequestId(), action: { kind: 'profiles', action: {
+          kind: 'saveRuleProviderFile', target, grant: selected.reply.grant,
+        } },
+      });
+      if (generation === editGeneration.current && saved.kind === 'profiles' && saved.reply.kind === 'saveDraft') onSaved();
+    } catch (reason) {
+      if (generation === editGeneration.current) setError(errorMessage(reason));
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }
+
   return (
     <form className="space-y-3" onSubmit={(event) => void submit(event)}>
       <label className="block space-y-1">
@@ -175,6 +215,16 @@ function EditForm({
         role={editor.feedback.kind === 'error' ? 'alert' : 'status'}>{editor.feedback.message}</p>}
       {scriptStatus && <p className={scriptStatus.error ? 'text-error' : 'ios-detail'}
         role={scriptStatus.error ? 'alert' : 'status'}>{scriptStatus.message}</p>}
+      {detail.draft.format === 'yaml' && hostWindow.__FLCLASH_VIEWER__ && <div className="space-y-2">
+        <label className="block space-y-1">
+          <span className="ios-detail">本地规则 Provider 名称</span>
+          <input className="ios-field" value={ruleProviderName} maxLength={128} disabled={!enabled || pending}
+            onChange={(event) => setRuleProviderName(event.target.value)} />
+        </label>
+        <p className="ios-detail">授权一个已保存的 file / text / ipcidr 规则 Provider。文件上限 1 MiB，选择后在订阅页应用配置。</p>
+        <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending || !ruleProviderName.trim()}
+          onClick={() => void attachRuleProvider()}>选择并授权规则文件</Button>
+      </div>}
       <div className="flex flex-wrap justify-between gap-2">
         <Button type="button" variant="outline" disabled={!enabled || pending || !editor.ready}
           onClick={() => void editor.queryIndex('matchingBracket')}>跳转到匹配括号</Button>

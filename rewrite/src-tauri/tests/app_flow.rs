@@ -657,6 +657,13 @@ impl AppCommandService for TestHostLifetime {
     async fn write(&self, request: WriteRequest) -> Result<WriteReply, AppError> {
         self.0.upgrade().unwrap().write(request).await
     }
+    async fn write_attached(
+        &self,
+        request: WriteRequest,
+        viewer: AttachmentCredential,
+    ) -> Result<WriteReply, AppError> {
+        self.0.upgrade().unwrap().write_attached(request, viewer).await
+    }
 }
 
 fn profile_window(

@@ -12,6 +12,7 @@ mod profiles;
 mod refresh;
 mod refresh_workers;
 mod requests;
+pub mod rule_provider_file;
 mod saved_script;
 mod script_draft;
 mod sources;

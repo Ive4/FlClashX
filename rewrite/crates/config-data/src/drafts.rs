@@ -6,11 +6,12 @@ use crate::{
         unique_label,
     },
     requests::RequestBatch,
+    rule_provider_file::RuleProviderFile,
     sources::{AGE_ARMOR_HEADER, AGE_BINARY_HEADER, check_size, clean_label, invalid, is_age},
 };
 use flclash_contracts::{
-    config::{ProfileDetail, ProfileDraft, ProfileSummary, ResourceRef},
-    model::{AppError, ProfileId, ProfileRevision, RequestId},
+    config::{ProfileDetail, ProfileDraft, ProfileSummary, ResourceRef, RuleProviderFileTarget},
+    model::{AppError, FileGrant, ProfileId, ProfileRevision, RequestId},
     wire::ProfileWriteReply,
 };
 use rusqlite::{
@@ -166,7 +167,7 @@ impl ProfileStore {
         expected: ProfileRevision,
         draft: ProfileDraft,
     ) -> Result<ProfileRevision, AppError> {
-        self.save_draft_summary(&id, expected, draft, None)
+        self.save_draft_summary(&id, expected, draft, None, None)
             .map(|summary| summary.draft_revision)
     }
 
@@ -177,7 +178,7 @@ impl ProfileStore {
         expected: ProfileRevision,
         draft: ProfileDraft,
     ) -> Result<ProfileWriteReply, AppError> {
-        let profile = self.save_draft_summary(&id, expected, draft, None)?;
+        let profile = self.save_draft_summary(&id, expected, draft, None, None)?;
         Ok(ProfileWriteReply::SaveDraft { profile })
     }
 
@@ -188,8 +189,39 @@ impl ProfileStore {
         expected: ProfileRevision,
         draft: ProfileDraft,
     ) -> Result<ProfileWriteReply, AppError> {
-        let profile = self.save_draft_summary(&id, expected, draft, Some(request_id))?;
+        let profile = self.save_draft_summary(&id, expected, draft, Some(request_id), None)?;
         Ok(ProfileWriteReply::SaveDraft { profile })
+    }
+
+    pub fn rule_provider_file_receipt(
+        &self,
+        request: &RequestId,
+        target: &RuleProviderFileTarget,
+        grant: &FileGrant,
+    ) -> Result<Option<ProfileSummary>, AppError> {
+        RequestBatch::replay(self, request, &("saveRuleProviderFile/v1", target, grant))
+    }
+
+    pub fn save_rule_provider_file(
+        &self,
+        request: RequestId,
+        target: &RuleProviderFileTarget,
+        grant: &FileGrant,
+        text: String,
+    ) -> Result<ProfileSummary, AppError> {
+        let draft = self.check_rule_provider_file_target(target)?;
+        let file = RuleProviderFile {
+            provider: target.provider.clone(),
+            text,
+        };
+        self.materialize_rule_provider_file(&draft.content, &file)?;
+        self.save_draft_summary(
+            &target.id,
+            target.expected.clone(),
+            draft,
+            Some(request),
+            Some((target, grant, file)),
+        )
     }
 
     fn save_draft_summary(
@@ -198,6 +230,7 @@ impl ProfileStore {
         expected: ProfileRevision,
         draft: ProfileDraft,
         request_id: Option<RequestId>,
+        approved_file: Option<(&RuleProviderFileTarget, &FileGrant, RuleProviderFile)>,
     ) -> Result<ProfileSummary, AppError> {
         let for_profile = |error| profile_error(error, id);
         let save = |tx: &Transaction<'_>, request: Option<RequestBatch>| {
@@ -216,25 +249,28 @@ impl ProfileStore {
             let sql = format!(
                 "SELECT {DRAFT_FIELDS}, coalesce(d.resources, c.resources) AS resources,
                     {EDITOR_CONTENT} AS content, p.effective_draft_revision,
-                    d.credential AS draft_credential, c.credential AS cache_credential
+                    d.credential AS draft_credential, c.credential AS cache_credential,
+                    d.rule_provider_file
                  {PROFILE_JOIN} {DRAFT_JOIN} WHERE p.id = ?1"
             );
-            let (summary, previous, effective, draft_credential, cache_credential) = db(tx
-                .query_row(
-                    &sql,
-                    params![number, AGE_ARMOR_HEADER, AGE_BINARY_HEADER],
-                    |row| {
-                        Ok((
-                            summary_row(row)?,
-                            draft_row(row)?,
-                            row.get::<_, Option<i64>>("effective_draft_revision")?,
-                            row.get::<_, Option<String>>("draft_credential")?,
-                            row.get::<_, Option<String>>("cache_credential")?,
-                        ))
-                    },
-                )
-                .optional())?
-            .ok_or_else(|| missing_profile(id))?;
+            let (summary, previous, effective, draft_credential, cache_credential, previous_file) =
+                db(tx
+                    .query_row(
+                        &sql,
+                        params![number, AGE_ARMOR_HEADER, AGE_BINARY_HEADER],
+                        |row| {
+                            Ok((
+                                summary_row(row)?,
+                                draft_row(row)?,
+                                row.get::<_, Option<i64>>("effective_draft_revision")?,
+                                row.get::<_, Option<String>>("draft_credential")?,
+                                row.get::<_, Option<String>>("cache_credential")?,
+                                json_column::<RuleProviderFile>(row, "rule_provider_file")?,
+                            ))
+                        },
+                    )
+                    .optional())?
+                .ok_or_else(|| missing_profile(id))?;
             if summary.draft_revision != expected {
                 return Err(conflict("expected"));
             }
@@ -245,19 +281,30 @@ impl ProfileStore {
             } else {
                 unique_label(tx, &label, Some(number))?
             };
-            let mut known: HashSet<_> = previous
+            let content_changed = !editor_lines(&previous.content).eq(editor_lines(&draft.content));
+            let keep_file = !content_changed && previous.format == draft.format;
+            let file = approved_file
+                .as_ref()
+                .map(|(_, _, file)| file)
+                .or_else(|| previous_file.as_ref().filter(|_| keep_file));
+            let previous_ref = previous_file.as_ref().map(|file| file.reference(id));
+            let mut known = HashSet::new();
+            let mut retained: Vec<_> = previous
                 .resources
                 .iter()
-                .map(|item| (&item.provider, mem::discriminant(&item.kind)))
+                .chain(&draft.resources)
+                .filter(|resource| Some(*resource) != previous_ref.as_ref())
+                .filter(|resource| {
+                    known.insert((&resource.provider, mem::discriminant(&resource.kind)))
+                })
+                .cloned()
                 .collect();
-            let mut retained: Vec<_> = previous.resources.iter().collect();
-            retained.extend(
-                draft
-                    .resources
-                    .iter()
-                    .filter(|item| known.insert((&item.provider, mem::discriminant(&item.kind)))),
-            );
-            let content_changed = !editor_lines(&previous.content).eq(editor_lines(&draft.content));
+            if let Some(file) = file {
+                if !retained.is_empty() {
+                    return Err(invalid("resources"));
+                }
+                retained.push(file.reference(id));
+            }
             let credential = if is_age(draft.content.as_bytes()) {
                 if content_changed {
                     cache_credential
@@ -270,8 +317,10 @@ impl ProfileStore {
             let config_changed = effective == Some(DRAFT_CONFIRMATION_PENDING)
                 || previous.format != draft.format
                 || content_changed
-                || retained.len() != previous.resources.len();
+                || retained != previous.resources
+                || file != previous_file.as_ref();
             let resources = json_encode(&retained)?;
+            let snapshot = file.map(json_encode).transpose()?;
             db(tx.execute(
                 "UPDATE profiles SET label = ?1 WHERE id = ?2",
                 params![label, number],
@@ -288,9 +337,9 @@ impl ProfileStore {
                 ))?;
             }
             db(tx.execute(
-                "INSERT INTO profile_drafts (profile_id, revision, label, format, content, resources, credential)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![number, revision, label, encode_format(draft.format), draft.content, resources, credential],
+                "INSERT INTO profile_drafts (profile_id, revision, label, format, content, resources, credential, rule_provider_file)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![number, revision, label, encode_format(draft.format), draft.content, resources, credential, snapshot],
             ))?;
             let summary = ProfileSummary {
                 id: summary.id,
@@ -304,14 +353,20 @@ impl ProfileStore {
             Ok(summary)
         };
 
-        match request_id {
-            Some(request_id) => RequestBatch::bind_with(
+        match (request_id, approved_file.as_ref()) {
+            (Some(request_id), Some((target, grant, _))) => RequestBatch::bind_with(
+                self,
+                request_id,
+                &("saveRuleProviderFile/v1", target, grant),
+                |tx, request| save(tx, Some(request)),
+            ),
+            (Some(request_id), None) => RequestBatch::bind_with(
                 self,
                 request_id,
                 &("saveDraft/v1", id, &expected, &draft),
                 |tx, request| save(tx, Some(request)),
             ),
-            None => self.write(|tx| save(tx, None)),
+            (None, _) => self.write(|tx| save(tx, None)),
         }
         .map_err(for_profile)
     }
@@ -326,8 +381,8 @@ pub(crate) fn rename(
     let current = decimal_number(&current_revision.0).ok_or_else(storage_error)?;
     let next = next_revision(current)?;
     let saved = db(tx.execute(
-        "INSERT INTO profile_drafts (profile_id, revision, label, format, content, resources, credential)
-         SELECT profile_id, ?1, ?2, format, content, resources, credential FROM profile_drafts
+        "INSERT INTO profile_drafts (profile_id, revision, label, format, content, resources, credential, rule_provider_file)
+         SELECT profile_id, ?1, ?2, format, content, resources, credential, rule_provider_file FROM profile_drafts
          WHERE profile_id = ?3 AND revision = ?4",
         params![next, label, number, current],
     ))?;
