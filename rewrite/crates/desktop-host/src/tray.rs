@@ -36,6 +36,10 @@ impl BackgroundHost {
         self.host.attach_window(request)
     }
 
+    pub fn authorizes_viewer(&self, credential: AttachmentCredential) -> bool {
+        self.host.authorizes_viewer(credential)
+    }
+
     pub fn detach(&self, window: WindowToken, tray_ready: bool) -> DetachReceipt {
         self.host.detach_window(window, tray_ready)
     }

@@ -837,6 +837,11 @@ impl DesktopHost {
         })
     }
 
+    pub(crate) fn authorizes_viewer(&self, credential: AttachmentCredential) -> bool {
+        let state = self.shared().state();
+        !state.desired.exiting && state.window.authorizes(credential)
+    }
+
     pub(crate) fn detach_window(&self, window: WindowToken, tray_ready: bool) -> DetachReceipt {
         let mut state = self.shared().state();
         let disposition = if state.desired.exiting {

@@ -26,6 +26,7 @@ use tray_icon::{
     menu::{self, CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
 };
 
+#[derive(Default)]
 pub struct TrayLabels {
     pub show: String,
     pub lightweight: String,
@@ -70,6 +71,7 @@ pub struct NativeTray {
     view: TrayView,
     labels: TrayLabels,
     tooltip: String,
+    host_only: bool,
 }
 
 impl NativeTray {
@@ -79,6 +81,22 @@ impl NativeTray {
         options: NativeTrayOptions,
         runtime: Option<ConfirmedTrayRuntime<'_>>,
     ) -> Result<Self, TraySetupError> {
+        Self::create(background, options, runtime, false)
+    }
+
+    pub fn host_controls(
+        background: BackgroundHost,
+        options: NativeTrayOptions,
+    ) -> Result<Self, TraySetupError> {
+        Self::create(background, options, None, true)
+    }
+
+    fn create(
+        background: BackgroundHost,
+        options: NativeTrayOptions,
+        runtime: Option<ConfirmedTrayRuntime<'_>>,
+        host_only: bool,
+    ) -> Result<Self, TraySetupError> {
         #[cfg(target_os = "macos")]
         if objc2::MainThreadMarker::new().is_none() {
             return Err(TraySetupError::Icon(tray_icon::Error::NotMainThread));
@@ -86,8 +104,8 @@ impl NativeTray {
 
         let context = background.desktop_host().native_context();
         let view = TrayView::new(&context, runtime);
-        let (native, menu) =
-            build_menu(&view, &options.labels, &context).map_err(TraySetupError::Menu)?;
+        let (native, menu) = build_menu(&view, &options.labels, &context, host_only)
+            .map_err(TraySetupError::Menu)?;
         let builder = TrayIcon::builder();
         #[cfg(target_os = "macos")]
         let builder = if options.template {
@@ -113,6 +131,7 @@ impl NativeTray {
             view,
             labels: options.labels,
             tooltip: options.tooltip,
+            host_only,
         })
     }
 
@@ -126,8 +145,8 @@ impl NativeTray {
             return Ok(());
         }
 
-        let (native, menu) =
-            build_menu(&view, &self.labels, &context).map_err(TraySetupError::Menu)?;
+        let (native, menu) = build_menu(&view, &self.labels, &context, self.host_only)
+            .map_err(TraySetupError::Menu)?;
         self.icon.set_menu(Some(Box::new(native)));
         self.menu = menu;
         self.view = view;
@@ -187,6 +206,7 @@ fn build_menu(
     view: &TrayView,
     labels: &TrayLabels,
     context: &NativeContext,
+    host_only: bool,
 ) -> menu::Result<(Menu, RenderedMenu)> {
     let menu = Menu::new();
     let mut rendered = RenderedMenu {
@@ -200,6 +220,18 @@ fn build_menu(
     } else {
         &labels.start
     };
+    if host_only {
+        menu.append(&MenuItem::with_id(show, &labels.show, true, None))?;
+        if !view.safe_mode {
+            menu.append(&MenuItem::with_id(running, connection_label, true, None))?;
+        }
+        let exit = rendered.routes.bind(NativeCommand::Host(HostIntent::Exit));
+        menu.append_items(&[
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id(exit, &labels.exit, true, None),
+        ])?;
+        return Ok((menu, rendered));
+    }
     menu.append_items(&[
         &MenuItem::with_id(show, &labels.show, true, None),
         &rendered.checkbox(

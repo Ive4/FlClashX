@@ -10,7 +10,7 @@ use flclash_contracts::{
 };
 use serde::Deserialize;
 use tauri::{
-    AppHandle, Builder, Runtime, State,
+    AppHandle, Builder, Manager, Runtime, State,
     ipc::{CommandArg, CommandItem, InvokeError},
 };
 
@@ -32,7 +32,32 @@ pub fn register_app_commands<R: Runtime>(
 }
 
 pub fn app_command_handlers<R: Runtime>(builder: Builder<R>) -> Builder<R> {
-    builder.invoke_handler(tauri::generate_handler![app_snapshot, app_read, app_write])
+    let handle: fn(tauri::ipc::Invoke<R>) -> bool = tauri::generate_handler![app_snapshot, app_read, app_write];
+    builder.invoke_handler(move |invoke| {
+        let view = invoke.message.webview_ref();
+        if let Some(host) = view.try_state::<flclash_desktop_host::BackgroundHost>() {
+            let credential = invoke
+                .message
+                .headers()
+                .get("x-flclash-viewer")
+                .and_then(|header| header.to_str().ok())
+                .and_then(|value| {
+                    serde::Deserialize::deserialize(serde::de::value::StrDeserializer::<
+                        serde::de::value::Error,
+                    >::new(value))
+                    .ok()
+                });
+            if view.label() != "main"
+                || !credential.is_some_and(|value| host.authorizes_viewer(value))
+            {
+                invoke
+                    .resolver
+                    .reject(AppError::new(ErrorCode::StaleSession));
+                return true;
+            }
+        }
+        handle(invoke)
+    })
 }
 
 struct RequestArg<T>(T);
@@ -77,8 +102,8 @@ async fn app_write<R: Runtime>(
         && matches!(
             reply,
             WriteReply::Native {
-                reply: NativeReply::Ack { .. }
-            }
+                reply: NativeReply::Ack { ref receipt }
+            } if receipt.disposition != flclash_contracts::runtime::IntentDisposition::Superseded
         )
     {
         app.exit(0);

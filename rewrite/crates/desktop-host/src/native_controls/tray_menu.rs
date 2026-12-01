@@ -14,6 +14,7 @@ pub(super) struct TrayView {
     pub(super) connection: HostIntent,
     pub(super) mode: Mode,
     pub(super) attached: bool,
+    pub(super) safe_mode: bool,
     pub(super) groups: Vec<TrayGroup>,
 }
 
@@ -30,6 +31,7 @@ impl TrayView {
             connection: context.connection_intent(),
             mode: context.mode,
             attached: context.attached,
+            safe_mode: context.safe_mode,
             groups: Vec::new(),
         };
         if let Some((mode, groups)) = runtime.and_then(|runtime| context.confirmed_runtime(runtime))

@@ -4,11 +4,13 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU8, Ordering},
 };
+#[cfg(windows)]
+mod windows_tray;
 
 use flclash_tauri::{
-    AppCommandService, DesktopService, app_command_handlers, forward_runtime_events,
+    AppCommandService, DesktopService, app_command_handlers, forward_runtime_events_observing,
 };
-use tauri::{AppHandle, Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
 struct RuntimeHost {
     service: DesktopService,
@@ -32,42 +34,66 @@ fn main() {
             let events = service.events();
             let handle = app.handle().clone();
             let publisher = tauri::async_runtime::spawn(async move {
-                if let Err(error) = forward_runtime_events(&handle, events).await {
+                let refresh = || {
+                    #[cfg(windows)]
+                    let _ = handle.run_on_main_thread(windows_tray::refresh);
+                };
+                if let Err(error) = forward_runtime_events_observing(&handle, events, refresh).await
+                {
                     eprintln!("Runtime event forwarding stopped: {error}");
                 }
             });
             app.manage(Arc::new(service.clone()) as Arc<dyn AppCommandService>);
+            #[cfg(windows)]
+            app.manage(service.background());
             app.manage(RuntimeHost {
                 service,
                 publisher: Mutex::new(Some(publisher)),
                 exit: AtomicU8::new(0),
             });
-            WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
+            #[cfg(windows)]
+            windows_tray::setup(app.handle())?;
+            #[cfg(not(windows))]
+            tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("initialize FlClashX");
 
-    app.run(|app, event| match event {
-        RunEvent::WindowEvent {
-            label,
-            event: WindowEvent::CloseRequested { api, .. },
-            ..
-        } if label == "main" => {
-            api.prevent_close();
-            request_exit(app, 0);
+    app.run(|app, event| {
+        #[cfg(windows)]
+        if windows_tray::handle_event(app, &event) {
+            return;
         }
-        RunEvent::ExitRequested { code, api, .. }
-            if app.state::<RuntimeHost>().exit.load(Ordering::Acquire) != 2 =>
-        {
-            api.prevent_exit();
-            request_exit(app, code.unwrap_or_default());
+        match event {
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::CloseRequested { api, .. },
+                ..
+            } if label == "main" => {
+                api.prevent_close();
+                request_exit(app, 0);
+            }
+            RunEvent::ExitRequested { code, api, .. }
+                if app.state::<RuntimeHost>().exit.load(Ordering::Acquire) != 2 =>
+            {
+                api.prevent_exit();
+                request_exit(app, code.unwrap_or_default());
+            }
+            _ => {}
         }
-        _ => {}
     });
 }
 
 fn request_exit(app: &AppHandle, code: i32) {
+    exit_after(app, code, async { Ok(true) });
+}
+
+fn exit_after(
+    app: &AppHandle,
+    code: i32,
+    admitted: impl Future<Output = Result<bool, flclash_contracts::model::AppError>> + Send + 'static,
+) {
     let host = app.state::<RuntimeHost>();
     if host
         .exit
@@ -79,7 +105,15 @@ fn request_exit(app: &AppHandle, code: i32) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let host = handle.state::<RuntimeHost>();
-        match host.service.shutdown().await {
+        let result = match admitted.await {
+            Ok(true) => host.service.shutdown().await,
+            Ok(false) => {
+                host.exit.store(0, Ordering::Release);
+                return;
+            }
+            Err(error) => Err(error),
+        };
+        match result {
             Ok(()) => {
                 let publisher = host.publisher.lock().unwrap().take();
                 if let Some(publisher) = publisher {
