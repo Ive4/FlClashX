@@ -386,6 +386,104 @@ async fn denied_tun_keeps_an_existing_proxy_and_reports_the_capability_error() {
     assert_eq!(os.read().unwrap(), before);
 }
 
+#[tokio::test]
+async fn startup_recovers_an_owned_proxy_before_returning_an_inactive_adapter() {
+    let scratch = Scratch::new();
+    let mut os = FakeProxy::new();
+    let mut original = os.read().unwrap();
+    {
+        let mut abandoned = ProxyTakeover::open(os.clone(), scratch.path()).unwrap();
+        abandoned.apply(&session(), &manual()).unwrap();
+        os.0.lock().unwrap().options.bypass = "external.example".into();
+    }
+
+    let open = os.clone();
+    let path = scratch.path().to_owned();
+    let takeover =
+        WindowsTakeover::recovering_proxy(move || ProxyTakeover::open(open, &path), DeniedTun)
+            .await
+            .unwrap();
+    original.bypass = "external.example".into();
+    assert_eq!(os.read().unwrap(), original);
+
+    takeover.bind_session(session()).unwrap();
+    let mut listener_only = intent(session(), 1, false, false);
+    listener_only.desired.local_listener = true;
+    let result = takeover
+        .reconcile_user_proxy(listener_only, Some("127.0.0.1:7890".parse().unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(result.status.local_listener, TakeoverStatus::On);
+    assert_eq!(result.status.system_proxy, TakeoverStatus::Off);
+    assert_eq!(os.read().unwrap(), original);
+}
+
+#[tokio::test]
+async fn user_proxy_requires_confirmation_and_rejects_active_target_changes() {
+    let scratch = Scratch::new();
+    let mut os = FakeProxy::new();
+    let original = os.read().unwrap();
+    let takeover = WindowsTakeover::new(
+        ProxyTakeover::open(os.clone(), scratch.path()).unwrap(),
+        DeniedTun,
+    );
+    takeover.bind_session(session()).unwrap();
+
+    let unavailable = takeover
+        .reconcile_user_proxy(intent(session(), 1, true, false), None)
+        .await
+        .unwrap();
+    assert_eq!(unavailable.status.local_listener, TakeoverStatus::Failed);
+    assert_eq!(unavailable.status.system_proxy, TakeoverStatus::Failed);
+    assert_eq!(os.read().unwrap(), original);
+
+    for endpoint in ["127.0.0.1:0", "192.0.2.1:7890"] {
+        let error = takeover
+            .reconcile_user_proxy(
+                intent(session(), 2, true, false),
+                Some(endpoint.parse().unwrap()),
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, ErrorCode::ValidationFailed);
+        assert_eq!(os.read().unwrap(), original);
+    }
+    let port = "127.0.0.1:7890".parse().unwrap();
+    let next_port = "127.0.0.1:7891".parse().unwrap();
+    let active = takeover
+        .reconcile_user_proxy(intent(session(), 2, true, false), Some(port))
+        .await
+        .unwrap();
+    assert_eq!(active.status.system_proxy, TakeoverStatus::On);
+    assert_eq!(os.read().unwrap().server, "127.0.0.1:7890");
+    let duplicate = takeover
+        .reconcile_user_proxy(intent(session(), 2, true, false), Some(port))
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status.system_proxy, TakeoverStatus::On);
+    let replay = takeover
+        .reconcile_user_proxy(intent(session(), 2, true, false), Some(next_port))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(replay.code, ErrorCode::VersionConflict);
+    let changed = takeover
+        .reconcile_user_proxy(intent(session(), 3, true, false), Some(next_port))
+        .await
+        .unwrap();
+    assert_eq!(changed.status.system_proxy, TakeoverStatus::Failed);
+    assert_eq!(changed.issues[0].code, ErrorCode::VersionConflict);
+    assert_eq!(os.read().unwrap().server, "127.0.0.1:7890");
+
+    let stopped = takeover
+        .reconcile_user_proxy(intent(session(), 4, false, false), None)
+        .await
+        .unwrap();
+    assert_eq!(stopped.status.system_proxy, TakeoverStatus::Off);
+    assert_eq!(os.read().unwrap(), original);
+}
+
 #[derive(Clone)]
 struct DelayedTun {
     request_started: Arc<tokio::sync::Notify>,

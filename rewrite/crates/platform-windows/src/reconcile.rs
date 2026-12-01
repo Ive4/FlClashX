@@ -1,6 +1,10 @@
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    io,
+    net::SocketAddr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use async_trait::async_trait;
@@ -13,7 +17,7 @@ use tokio::{sync::Mutex as AsyncMutex, task};
 
 use crate::{ProxyConfig, ProxyOs, ProxyTakeover, TunPort, TunTarget, issue, unavailable};
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct WindowsTargets {
     pub listener_ready: bool,
     pub proxy: Option<ProxyConfig>,
@@ -96,6 +100,21 @@ impl<P: ProxyOs, T: TunPort> WindowsTakeover<P, T> {
         }
     }
 
+    /// Recover any journaled WinINet change before admitting local listener intents.
+    pub async fn recovering_proxy(
+        open: impl FnOnce() -> io::Result<ProxyTakeover<P>> + Send + 'static,
+        tun: T,
+    ) -> Result<Self, AppError> {
+        let proxy = task::spawn_blocking(move || {
+            let mut proxy = open().map_err(crate::system_state::proxy_error)?;
+            proxy.restore()?;
+            Ok::<_, AppError>(proxy)
+        })
+        .await
+        .map_err(|_| unavailable("systemProxy"))??;
+        Ok(Self::new(proxy, tun))
+    }
+
     pub fn bind_session(&self, session: SessionId) -> Result<(), AppError> {
         if session.0.is_nil() {
             return Err(AppError::new(ErrorCode::ValidationFailed));
@@ -134,7 +153,38 @@ impl<P: ProxyOs, T: TunPort> WindowsTakeover<P, T> {
         Ok(())
     }
 
-    fn admit(&self, intent: &TakeoverIntent) -> Result<(WindowsTargets, CancelOnDrop), AppError> {
+    /// Pass the current host lease's confirmed mixed-listener address.
+    pub async fn reconcile_user_proxy(
+        &self,
+        intent: TakeoverIntent,
+        confirmed_listener: Option<SocketAddr>,
+    ) -> Result<TakeoverReport, AppError> {
+        let desired = intent.desired;
+        if desired.tun || desired.vpn || desired.vpn_http_proxy {
+            return Err(issue(ErrorCode::UnsupportedConfig, "systemProxy", false));
+        }
+        if (!desired.local_listener && (desired.system_proxy || confirmed_listener.is_some()))
+            || confirmed_listener
+                .is_some_and(|endpoint| !endpoint.ip().is_loopback() || endpoint.port() == 0)
+        {
+            return Err(issue(ErrorCode::ValidationFailed, "systemProxy", false));
+        }
+        let targets = WindowsTargets {
+            listener_ready: confirmed_listener.is_some(),
+            proxy: confirmed_listener.map(|endpoint| ProxyConfig::Manual {
+                endpoint,
+                bypass: Vec::new(),
+            }),
+            tun: None,
+        };
+        self.reconcile_targets(intent, Some(targets)).await
+    }
+
+    fn admit(
+        &self,
+        intent: &TakeoverIntent,
+        supplied_targets: Option<WindowsTargets>,
+    ) -> Result<(WindowsTargets, CancelOnDrop), AppError> {
         let sequence = &intent.sequence.0;
         if sequence.is_empty()
             || !sequence.bytes().all(|digit| digit.is_ascii_digit())
@@ -150,13 +200,16 @@ impl<P: ProxyOs, T: TunPort> WindowsTakeover<P, T> {
             .as_mut()
             .filter(|bound| bound.session == intent.session_id)
             .ok_or_else(|| AppError::new(ErrorCode::StaleSession))?;
-        let mut targets = bound.targets.clone();
+        let target_is_supplied = supplied_targets.is_some();
+        let mut targets = supplied_targets.unwrap_or_else(|| bound.targets.clone());
         if let Some(previous) = &bound.pending {
             if intent.sequence < previous.sequence {
                 return Err(AppError::new(ErrorCode::StaleSession));
             }
             if intent.sequence == previous.sequence {
-                if intent.desired != previous.desired {
+                if intent.desired != previous.desired
+                    || (target_is_supplied && targets != previous.targets)
+                {
                     return Err(AppError::new(ErrorCode::VersionConflict));
                 }
                 targets = previous.targets.clone();
@@ -172,12 +225,13 @@ impl<P: ProxyOs, T: TunPort> WindowsTakeover<P, T> {
         });
         Ok((targets, CancelOnDrop(cancelled)))
     }
-}
 
-#[async_trait]
-impl<P: ProxyOs, T: TunPort> TakeoverPort for WindowsTakeover<P, T> {
-    async fn reconcile(&self, intent: TakeoverIntent) -> Result<TakeoverReport, AppError> {
-        let (targets, cancel_on_drop) = self.admit(&intent)?;
+    async fn reconcile_targets(
+        &self,
+        intent: TakeoverIntent,
+        supplied_targets: Option<WindowsTargets>,
+    ) -> Result<TakeoverReport, AppError> {
+        let (targets, cancel_on_drop) = self.admit(&intent, supplied_targets)?;
         let mut runtime = self.runtime.clone().lock_owned().await;
         let cancelled = cancel_on_drop.0.clone();
         let tun = self.tun.clone();
@@ -240,6 +294,24 @@ impl<P: ProxyOs, T: TunPort> TakeoverPort for WindowsTakeover<P, T> {
         })
         .await
         .map_err(|_| unavailable("takeover"))?
+    }
+}
+
+#[cfg(windows)]
+impl WindowsTakeover<crate::WinInetProxy, crate::WindowsHelper> {
+    pub async fn open_for_current_user() -> Result<Self, AppError> {
+        Self::recovering_proxy(
+            crate::WinInetProxy::open_for_current_user,
+            crate::WindowsHelper,
+        )
+        .await
+    }
+}
+
+#[async_trait]
+impl<P: ProxyOs, T: TunPort> TakeoverPort for WindowsTakeover<P, T> {
+    async fn reconcile(&self, intent: TakeoverIntent) -> Result<TakeoverReport, AppError> {
+        self.reconcile_targets(intent, None).await
     }
 }
 

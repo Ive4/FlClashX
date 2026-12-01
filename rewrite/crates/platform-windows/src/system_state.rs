@@ -146,7 +146,7 @@ fn normalize_bypass(entries: &[String]) -> Result<String, AppError> {
     Ok(normalized.join(";"))
 }
 
-fn proxy_error(error: io::Error) -> AppError {
+pub(crate) fn proxy_error(error: io::Error) -> AppError {
     if error.kind() == io::ErrorKind::PermissionDenied {
         issue(ErrorCode::PermissionDenied, "systemProxy", true)
     } else {
