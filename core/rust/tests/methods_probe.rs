@@ -425,7 +425,38 @@ async fn http_provider_side_load_uses_uploaded_payload_without_refetching_remote
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let prior = core.active().unwrap();
     let before = requests.load(Ordering::SeqCst);
-    let result=invoke(&core,"sideLoadExternalProvider",json!({"providerName":"http-feed","data":"proxies:\n - {name: uploaded, type: socks5, server: 127.0.0.1, port: 1081}\n"})).await;
+    let original = std::fs::read(&path).unwrap();
+    let oversized = 256 * 1024 * 1024 + 1;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(oversized)
+        .unwrap();
+    let detail = invoke(&core, "getProxyDefinition", json!("remote")).await;
+    let upload = json!({
+        "providerName": "http-feed",
+        "data": "proxies:\n - {name: uploaded, type: socks5, server: 127.0.0.1, port: 1081}\n"
+    });
+    let rejected = invoke(&core, "sideLoadExternalProvider", upload.clone()).await;
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().len(),
+        oversized,
+        "{rejected}"
+    );
+    assert_eq!(
+        rejected["error"]["code"], "provider_update_error",
+        "{rejected}"
+    );
+    assert!(
+        detail["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("256 MiB"),
+        "{detail}"
+    );
+    std::fs::write(&path, original).unwrap();
+    let result = invoke(&core, "sideLoadExternalProvider", upload).await;
     assert_eq!(result["result"], "", "{result}");
     let proxies = invoke(&core, "getProxies", Value::Null).await;
     assert_eq!(

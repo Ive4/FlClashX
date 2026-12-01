@@ -1,5 +1,5 @@
 use crate::{
-    core::Core,
+    core::{Core, State},
     engine::Engine,
     profile,
     protocol::{self, MethodError},
@@ -603,7 +603,13 @@ pub(crate) fn proxy_definition(
             continue;
         };
         let path = active_provider_path(core, document, "proxy-providers", &provider.name)?;
-        let bytes = profile::read_bytes(&path)?;
+        let source = CandidateProvider {
+            section: "proxy-providers",
+            name: &provider.name,
+            mapping,
+            path,
+        };
+        let bytes = source.read_payload(&source.path)?;
         let payload = parse_proxy_provider(mapping, &bytes)?;
         if let Some(proxy) = payload["proxies"].as_array().and_then(|proxies| {
             proxies
@@ -779,14 +785,14 @@ pub(crate) async fn provider_records(
     })
 }
 
-pub async fn providers(core: &Core, method: &str, arguments: &Value) -> protocol::Result<Value> {
+pub(crate) async fn update_provider(
+    core: &Core,
+    state: &mut State,
+    name: &str,
+    upload: Option<&str>,
+) -> protocol::Result<Value> {
     let engine = core.active()?;
-    let document = core.document().await;
-    let name = if method == "sideLoadExternalProvider" {
-        protocol::field(arguments, "providerName")?
-    } else {
-        protocol::string(arguments)?
-    };
+    let document = &state.document;
     let rule = document["rule-providers"].get(name).is_some();
     let section = if rule {
         "rule-providers"
@@ -811,10 +817,55 @@ pub async fn providers(core: &Core, method: &str, arguments: &Value) -> protocol
             name,
         ));
     }
-    let _claim = UpdateClaim::new(core, format!("provider:{name}")).ok_or_else(|| {
-        provider_error("provider_updating", name, "external provider is updating")
-    })?;
-    if method == "updateExternalProvider" {
+    if let Some(text) = upload {
+        let source = CandidateProvider {
+            section,
+            name,
+            mapping,
+            path: active_provider_path(core, document, section, name)?,
+        };
+        source
+            .check_payload_size(text.len() as u64)
+            .map_err(|error| source.error(error))?;
+        validate_provider_payload(mapping, text.as_bytes(), rule)
+            .map_err(|error| source.error(error))?;
+        let path = source.path.as_path();
+        let old = match source.read_payload(path) {
+            Ok(bytes) => Some(profile::StagedFile::bytes(path, &bytes)?),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == ErrorKind::NotFound) =>
+            {
+                None
+            }
+            Err(error) => return Err(source.error(error)),
+        };
+        profile::StagedFile::bytes(path, text.as_bytes())?.commit()?;
+        let path = source.path;
+        if let Err(error) = core.reload_provider_locked(state, name, rule).await {
+            let restore = match old {
+                Some(old) => old.commit(),
+                None => std::fs::remove_file(&path).map_err(anyhow::Error::from),
+            };
+            if let Err(restore) = restore {
+                core.invalidate_engine(state).await;
+                return Err(provider_error(
+                    "provider_rollback_failed",
+                    name,
+                    format!("{error}; restore provider cache: {restore}"),
+                ));
+            }
+            if let Err(rollback) = core.reload_current_locked(state).await {
+                return Err(provider_error(
+                    "provider_rollback_failed",
+                    name,
+                    format!("{error}; rollback: {rollback}"),
+                ));
+            }
+            return Err(provider_error("provider_update_error", name, error));
+        }
+    } else {
         if rule {
             let provider = engine
                 .state
@@ -842,29 +893,6 @@ pub async fn providers(core: &Core, method: &str, arguments: &Value) -> protocol
                 .refresh()
                 .await
                 .map_err(|e| update_error(name, e))?;
-        }
-    } else {
-        let text = protocol::field(arguments, "data")?;
-        validate_provider_payload(mapping, text.as_bytes(), rule)
-            .map_err(|e| provider_error("provider_update_error", name, e))?;
-        let path = active_provider_path(core, &document, section, name)?;
-        let old = std::fs::read(&path).ok();
-        profile::StagedFile::bytes(&path, text.as_bytes())?.commit()?;
-        if let Err(error) = core.reload_provider(name, rule).await {
-            if let Some(old) = old {
-                let _ =
-                    profile::StagedFile::bytes(&path, &old).and_then(profile::StagedFile::commit);
-            } else {
-                let _ = std::fs::remove_file(&path);
-            }
-            if let Err(rollback) = core.reload_current().await {
-                return Err(provider_error(
-                    "provider_rollback_failed",
-                    name,
-                    format!("{error}; rollback: {rollback}"),
-                ));
-            }
-            return Err(provider_error("provider_update_error", name, error));
         }
     }
     core.route_changed(false);
@@ -1932,11 +1960,17 @@ pub async fn geo(core: &Core, arguments: &Value) -> protocol::Result<Value> {
     Ok(json!(""))
 }
 
-struct UpdateClaim<'a> {
+pub(crate) struct UpdateClaim<'a> {
     core: &'a Core,
     key: String,
 }
 impl<'a> UpdateClaim<'a> {
+    pub(crate) fn provider(core: &'a Core, name: &str) -> protocol::Result<Self> {
+        Self::new(core, format!("provider:{name}")).ok_or_else(|| {
+            provider_error("provider_updating", name, "external provider is updating")
+        })
+    }
+
     fn new(core: &'a Core, key: String) -> Option<Self> {
         if !core.updates.lock().insert(key.clone()) {
             return None;

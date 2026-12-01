@@ -61,8 +61,8 @@ struct GeoSchedule {
     deadline: std::time::Instant,
 }
 
-struct State {
-    document: Value,
+pub(crate) struct State {
+    pub(crate) document: Value,
     previous_activation: Option<PreviousActivation>,
     listening: bool,
     initialized: bool,
@@ -391,13 +391,26 @@ impl Core {
 
     pub async fn reload_current(&self) -> protocol::Result<()> {
         let mut state = self.state.lock().await;
+        self.reload_current_locked(&mut state).await
+    }
+
+    pub(crate) async fn reload_current_locked(&self, state: &mut State) -> protocol::Result<()> {
         let document = state.document.clone();
-        self.apply(&mut state, document, None, ConfigPersistence::Commit)
+        self.apply(state, document, None, ConfigPersistence::Commit)
             .await
     }
 
     pub async fn reload_provider(&self, name: &str, rule: bool) -> protocol::Result<()> {
         let state = self.state.lock().await;
+        self.reload_provider_locked(&state, name, rule).await
+    }
+
+    pub(crate) async fn reload_provider_locked(
+        &self,
+        state: &State,
+        name: &str,
+        rule: bool,
+    ) -> protocol::Result<()> {
         let engine = self.active()?;
         let home = self.home.read().clone();
         let effective = self.effective(
@@ -914,7 +927,7 @@ impl Core {
         }
     }
 
-    async fn invalidate_engine(&self, state: &mut State) {
+    pub(crate) async fn invalidate_engine(&self, state: &mut State) {
         let stale = self.engine.write().take();
         if let Some(stale) = stale {
             stale.shutdown().await;
@@ -1593,7 +1606,20 @@ impl Core {
                 extras::provider_records(self, &state.document, name).await
             }
             "updateExternalProvider" | "sideLoadExternalProvider" => {
-                extras::providers(self, &call.method, a).await
+                let upload = call.method == "sideLoadExternalProvider";
+                let name = if upload {
+                    protocol::field(a, "providerName")?
+                } else {
+                    protocol::string(a)?
+                };
+                let _claim = extras::UpdateClaim::provider(self, name)?;
+                let mut state = self.state.lock().await;
+                let data = if upload {
+                    Some(protocol::field(a, "data")?)
+                } else {
+                    None
+                };
+                extras::update_provider(self, &mut state, name, data).await
             }
             "getProxyDefinition" => {
                 let state = self.state.lock().await;
