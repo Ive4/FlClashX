@@ -265,6 +265,9 @@ impl ProfileIo for NativeProfileIo {
     }
 
     fn store_credential(&self, value: &str) -> Result<CredentialRef, SourceAccessError> {
+        #[cfg(windows)]
+        let _vault =
+            crate::lock_windows_profile_vault().map_err(|_| SourceAccessError::PermissionDenied)?;
         let reference = CredentialRef(Uuid::new_v4());
         let entry = entry(&reference)?;
         entry
@@ -285,6 +288,9 @@ impl ProfileIo for NativeProfileIo {
         &self,
         reference: &CredentialRef,
     ) -> Result<Zeroizing<String>, SourceAccessError> {
+        #[cfg(windows)]
+        let _vault =
+            crate::lock_windows_profile_vault().map_err(|_| SourceAccessError::PermissionDenied)?;
         entry(reference)?
             .get_password()
             .map(Zeroizing::new)
@@ -292,6 +298,10 @@ impl ProfileIo for NativeProfileIo {
     }
 
     fn discard_credential(&self, reference: &CredentialRef) {
+        #[cfg(windows)]
+        let Ok(_vault) = crate::lock_windows_profile_vault() else {
+            return;
+        };
         if let Ok(entry) = entry(reference) {
             let _ = entry.delete_credential();
         }

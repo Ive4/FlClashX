@@ -514,6 +514,7 @@ impl AppCommandService for DesktopService {
             }
             ReadRequest::Runtime { .. } => self.0.runtime().await,
             ReadRequest::Records { query } => self.0.records(query).await,
+            ReadRequest::Editor { .. } => Err(AppError::new(ErrorCode::StaleSession)),
         }
     }
 

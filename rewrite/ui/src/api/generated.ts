@@ -132,6 +132,10 @@ export type ReadReply =
       reply: ProfileReadReply;
     }
   | {
+      kind: 'editor';
+      reply: EditorReadReply;
+    }
+  | {
       kind: 'settings';
       settings: SettingsState;
     }
@@ -153,6 +157,14 @@ export type ProfileReadReply =
       preview: ProfilePreview;
     };
 export type ResourceKind = 'proxyProvider' | 'ruleProvider' | 'geodata' | 'script';
+export type EditorReadReply = {
+  document: EditorDocumentId;
+  generation: number;
+  kind: 'matchingBracket';
+  offset: number | null;
+  version: number;
+};
+export type EditorDocumentId = Brand<'EditorDocumentId'>;
 export type HomeSection = 'network' | 'profile' | 'traffic' | 'records';
 export type Theme = 'system' | 'light' | 'dark';
 export type SubscriptionUserAgent =
@@ -211,6 +223,10 @@ export type ReadRequest =
       query: ProfileQuery;
     }
   | {
+      kind: 'editor';
+      query: EditorQuery;
+    }
+  | {
       kind: 'settings';
       query: SettingsQuery;
     }
@@ -234,6 +250,13 @@ export type ProfileQuery =
       kind: 'preview';
       revision: ProfileRevision;
     };
+export type EditorQuery = {
+  document: EditorDocumentId;
+  generation: number;
+  kind: 'matchingBracket';
+  offset: number;
+  version: number;
+};
 export type SettingsQuery = {
   kind: 'get';
 };
@@ -256,6 +279,10 @@ export type WriteReply =
   | {
       kind: 'profiles';
       reply: ProfileWriteReply;
+    }
+  | {
+      kind: 'editor';
+      reply: EditorWriteReply;
     }
   | {
       kind: 'settings';
@@ -341,6 +368,21 @@ export type ImportResult =
   | {
       error: AppError;
       kind: 'failed';
+    };
+export type EditorWriteReply =
+  | {
+      document: EditorDocumentId;
+      kind: 'opened';
+      version: number;
+    }
+  | {
+      document: EditorDocumentId;
+      kind: 'replaced';
+      version: number;
+    }
+  | {
+      document: EditorDocumentId;
+      kind: 'released';
     };
 export type SettingsWriteReply =
   | {
@@ -441,6 +483,10 @@ export type WriteAction =
       kind: 'profiles';
     }
   | {
+      action: EditorAction;
+      kind: 'editor';
+    }
+  | {
       action: SettingsAction;
       kind: 'settings';
     }
@@ -517,6 +563,24 @@ export type ImportItem =
   | {
       draft: ProfileDraft;
       kind: 'draft';
+    };
+export type EditorAction =
+  | {
+      expected: ProfileRevision;
+      id: ProfileId;
+      kind: 'open';
+    }
+  | {
+      document: EditorDocumentId;
+      end: number;
+      kind: 'replace';
+      start: number;
+      text: string;
+      version: number;
+    }
+  | {
+      document: EditorDocumentId;
+      kind: 'release';
     };
 export type SettingsAction =
   | {

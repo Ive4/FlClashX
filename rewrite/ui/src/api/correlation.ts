@@ -25,6 +25,10 @@ export function matchesReadReply(request: ReadRequest, reply: ReadReply): boolea
           && result.preview.revision === query.revision;
       }
     }
+    case 'editor': return reply.kind === 'editor'
+      && reply.reply.document === request.query.document
+      && reply.reply.version === request.query.version
+      && reply.reply.generation === request.query.generation;
     case 'records': {
       if (reply.kind !== 'records') return false;
       const { query } = request;
@@ -106,6 +110,18 @@ export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boo
         case 'save': return reply.reply.kind === 'save';
         case 'confirmReconnect': return reply.reply.kind === 'confirmReconnect'
           && reply.reply.receipt.savedRevision === action.revision;
+      }
+    }
+    case 'editor': {
+      if (reply.kind !== 'editor') return false;
+      const { action } = requestAction;
+      const result = reply.reply;
+      switch (action.kind) {
+        case 'open': return result.kind === 'opened'
+          && String(result.document) === String(requestId) && result.version === 0;
+        case 'replace': return result.kind === 'replaced' && result.document === action.document
+          && result.version === action.version + (action.start === action.end && !action.text ? 0 : 1);
+        case 'release': return result.kind === 'released' && result.document === action.document;
       }
     }
     case 'records': {

@@ -4,13 +4,15 @@ import scenarios from '../../fixtures/v1/scenarios.json';
 import { contractError, parseEvent, parseSnapshot } from '../src/api/bridge';
 import type {
   ActiveConfig, AppSnapshot, ApplyReceipt, GroupRef, ImportItem, ImportResult, IntentDisposition, NodeRef, NodeSummary,
+  EditorAction, EditorDocumentId, EditorWriteReply,
   ProfileAction, ProfileDetail, ProfileDraft, ProfileId, ProfileRevision, ProfileSummary, ProfileWriteReply, ReadReply,
   RecordAction, RecordWriteReply,
   ReadRequest, RecordRow, RuntimeAction, RuntimeDelta, RuntimeState, RuntimeWriteReply, SettingsAction, SettingsState,
   SettingsWriteReply, TakeoverState, WriteReply, WriteRequest,
 } from '../src/api/generated';
-import { isFileGrant, isProfileId, isProfileRevision, isRestorePreviewId } from '../src/api/generated.validators';
+import { isEditorDocumentId, isFileGrant, isProfileId, isProfileRevision, isRestorePreviewId } from '../src/api/generated.validators';
 import { MockAppClient } from '../src/api/mock';
+import { wellFormedProfileText } from '../src/profiles/profile-edit';
 import { App } from '../src/shell/App';
 import '../src/shell/theme.css';
 
@@ -71,6 +73,8 @@ function initialSnapshot(): AppSnapshot {
     case 'longLabels':
     case 'ageImport':
     case 'filePending':
+    case 'editorPending':
+    case 'editorLarge':
     case 'diagnostics':
     case 'uiErrors':
     case 'stopAfterSuspend':
@@ -127,7 +131,12 @@ if (fixtureName !== 'empty') {
       ? `青屿网络${'LongSubscriptionName'.repeat(12)}` : '青屿网络' },
     { sourceId: tokyo.group.sourceId, label: '星河网络' },
   ]) {
-    const draft: ProfileDraft = { label, format: 'yaml', content: 'mode: rule\n', resources: [] };
+    let content = 'mode: rule\n';
+    if (fixtureName === 'editorLarge' && sourceId === hongKong.group.sourceId) {
+      const line = '# ' + 'x'.repeat(61);
+      content = (line + '\n').repeat(65_535) + line + '😃\r\nname: [old]';
+    }
+    const draft: ProfileDraft = { label, format: 'yaml', content, resources: [] };
     profiles.set(sourceId, profileDetail(sourceId, draft, initialRevision()));
     enabledIds.push(sourceId);
   }
@@ -141,6 +150,60 @@ function getProfile(id: ProfileId): ProfileDetail {
   const profile = profiles.get(id);
   if (!profile) throw contractError('validation_failed');
   return profile;
+}
+
+const editorDocuments = new Map<EditorDocumentId, { text: string; version: number; generation: number }>();
+let pausedEditorQuery = false;
+
+function writeEditor(requestId: WriteRequest['requestId'], action: EditorAction): EditorWriteReply {
+  switch (action.kind) {
+    case 'open': {
+      const profile = getProfile(action.id);
+      if (profile.summary.draftRevision !== action.expected) throw contractError('version_conflict');
+      if (!isEditorDocumentId(requestId)) throw contractError('validation_failed');
+      editorDocuments.set(requestId, {
+        text: profile.draft.content.replace(/\r\n?/g, '\n'), version: 0, generation: 0,
+      });
+      return { kind: 'opened', document: requestId, version: 0 };
+    }
+    case 'replace': {
+      const editor = editorDocuments.get(action.document);
+      if (!editor) throw contractError('stale_session');
+      if (editor.version !== action.version) throw contractError('version_conflict');
+      const splitsPair = (index: number) => /[\uDC00-\uDFFF]/.test(editor.text[index] ?? '');
+      if (action.start > action.end || action.end > editor.text.length
+        || splitsPair(action.start) || splitsPair(action.end) || wellFormedProfileText(action.text) !== action.text) {
+        throw contractError('validation_failed');
+      }
+      if (action.start !== action.end || action.text) {
+        editor.text = editor.text.slice(0, action.start) + action.text + editor.text.slice(action.end);
+        editor.version++;
+      }
+      return { kind: 'replaced', document: action.document, version: editor.version };
+    }
+    case 'release':
+      editorDocuments.delete(action.document);
+      document.documentElement.dataset.releasedEditor = action.document;
+      return { kind: 'released', document: action.document };
+  }
+}
+
+function matchingBracket(text: string, offset: number): number | null {
+  const open = '([{';
+  const close = ')]}';
+  const current = text[offset];
+  if (!current) return null;
+  const start = open.indexOf(current);
+  const end = close.indexOf(current);
+  const target = start >= 0 ? close[start] : open[end];
+  if (!target) return null;
+  const step = start >= 0 ? 1 : -1;
+  let depth = 1;
+  for (let index = offset + step; index >= 0 && index < text.length; index += step) {
+    if (text[index] === current) depth++;
+    if (text[index] === target && --depth === 0) return index;
+  }
+  return null;
 }
 
 let settings: SettingsState = {
@@ -221,6 +284,24 @@ async function read(request: ReadRequest): Promise<ReadReply> {
           preview: { id: query.id, revision: query.revision, issues: [], redactedYaml: 'mode: rule\n' },
         },
       };
+    }
+    case 'editor': {
+      const { document: handle, version, generation, offset } = request.query;
+      const editor = editorDocuments.get(handle);
+      if (!editor) throw contractError('stale_session');
+      if (version !== editor.version) throw contractError('version_conflict');
+      if (generation <= editor.generation) throw contractError('stale_session');
+      editor.generation = generation;
+      const match = matchingBracket(editor.text, offset);
+      if (fixtureName === 'editorPending' && !pausedEditorQuery) {
+        pausedEditorQuery = true;
+        document.documentElement.dataset.pendingEditor = handle;
+        await new Promise<void>((resolve) => {
+          window.addEventListener('flclash:e2e:editor', () => resolve(), { once: true });
+        });
+        document.documentElement.dataset.returnedEditor = handle;
+      }
+      return { kind: 'editor', reply: { kind: 'matchingBracket', document: handle, version, generation, offset: match } };
     }
     case 'records': {
       const { query } = request;
@@ -587,6 +668,8 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       return { kind: 'profiles', reply: await writeProfiles(action.action) };
     case 'settings':
       return { kind: 'settings', reply: await writeSettings(action.action) };
+    case 'editor':
+      return { kind: 'editor', reply: writeEditor(requestId, action.action) };
     case 'records':
       if (fixtureName !== 'diagnostics') throw contractError('unsupported_config');
       return { kind: 'records', reply: writeRecords(action.action) };

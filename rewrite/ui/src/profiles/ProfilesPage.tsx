@@ -15,27 +15,31 @@ import { PageTitle } from '../shell/AppShell';
 import { errorMessage, profileSourceError } from '../shell/errors';
 import { useAppRead } from '../shell/use-app-read';
 import { ProfilePicker, profileListRequest } from './ProfilePicker';
+import { wellFormedProfileText } from './profile-edit';
+import { useProfileDocument } from './use-profile-document';
 
 type Feedback = { message: string; error?: boolean };
 
 function EditForm({
-  detail, client, enabled, onSaved,
-}: { detail: ProfileDetail; client: AppClient; enabled: boolean; onSaved: () => void }) {
+  detail, client, enabled, subscriber, onSaved,
+}: { detail: ProfileDetail; client: AppClient; enabled: boolean; subscriber: number; onSaved: () => void }) {
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState<string>();
+  const editor = useProfileDocument({ client, detail, enabled, subscriber });
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!enabled || busy.current) return;
     const values = new FormData(event.currentTarget);
     const label = String(values.get('label') ?? '').trim();
-    const content = String(values.get('content') ?? '');
+    const content = wellFormedProfileText(String(values.get('content') ?? ''));
     if (!label || !content.trim()) {
       setError('请填写名称和配置内容');
       return;
     }
     busy.current = true;
+    editor.cancelMatch();
     setPending(true);
     setError(undefined);
     try {
@@ -67,6 +71,7 @@ function EditForm({
       <label className="block space-y-1">
         <span className="ios-detail">配置内容</span>
         <textarea
+          ref={editor.textarea}
           className="ios-field resize-y font-mono"
           name="content"
           defaultValue={detail.draft.content}
@@ -74,12 +79,17 @@ function EditForm({
           disabled={!enabled || pending}
           spellCheck={false}
           autoComplete="off"
+          onChange={(event) => editor.changed(event.currentTarget.value)}
           required
         />
       </label>
       {detail.issues.length > 0 && <p className="ios-detail text-error">{errorMessage(detail.issues[0])}</p>}
       {error && <p className="text-error" role="alert">{error}</p>}
-      <div className="flex justify-end">
+      {editor.feedback && <p className={editor.feedback.kind === 'error' ? 'text-error' : 'ios-detail'}
+        role={editor.feedback.kind === 'error' ? 'alert' : 'status'}>{editor.feedback.message}</p>}
+      <div className="flex justify-between gap-2">
+        <Button type="button" variant="outline" disabled={!enabled || pending || !editor.ready}
+          onClick={() => void editor.findBracket()}>跳转到匹配括号</Button>
         <Button type="submit" disabled={!enabled || pending}>{pending ? '正在保存' : '保存'}</Button>
       </div>
     </form>
@@ -87,10 +97,10 @@ function EditForm({
 }
 
 function EditSheet({
-  profile, client, session, enabled, onSaved, onClose,
+  profile, client, session, enabled, subscriber, onSaved, onClose,
 }: {
   profile: ProfileSummary; client: AppClient; session: SessionId;
-  enabled: boolean; onSaved: () => void; onClose: () => void;
+  enabled: boolean; subscriber: number; onSaved: () => void; onClose: () => void;
 }) {
   const request = useMemo(() => ({
     kind: 'profiles', query: { kind: 'detail', id: profile.id },
@@ -103,7 +113,7 @@ function EditSheet({
   return (
     <IosSheet title="编辑订阅" onClose={onClose}>
       {detail ? (
-        <EditForm key={detail.summary.draftRevision} client={client} detail={detail} enabled={enabled} onSaved={onSaved} />
+        <EditForm key={detail.summary.draftRevision} client={client} detail={detail} enabled={enabled} subscriber={subscriber} onSaved={onSaved} />
       ) : read.kind === 'error' ? (
         <div className="space-y-2">
           <p className="text-error" role="alert">暂无法读取订阅配置</p>
@@ -115,8 +125,8 @@ function EditSheet({
 }
 
 export const ProfilesPage = memo(function ProfilesPage({
-  client, session, enabled, config,
-}: { client: AppClient; session: SessionId | null; enabled: boolean; config: ActiveConfig | undefined }) {
+  client, session, enabled, config, subscriber,
+}: { client: AppClient; session: SessionId | null; enabled: boolean; config: ActiveConfig | undefined; subscriber: number }) {
   const [reload, setReload] = useState(0);
   const [picker, setPicker] = useState(false);
   const [editing, setEditing] = useState<ProfileSummary>();
@@ -250,7 +260,7 @@ export const ProfilesPage = memo(function ProfilesPage({
       )}
       {editing && session && (
         <EditSheet
-          profile={editing} client={client} session={session} enabled={enabled}
+          profile={editing} client={client} session={session} enabled={enabled} subscriber={subscriber}
           onSaved={() => { refreshList(); setEditing(undefined); }}
           onClose={() => setEditing(undefined)}
         />

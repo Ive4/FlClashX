@@ -1,5 +1,7 @@
 #![cfg(windows)]
 
+#[path = "app_flow/editor.rs"]
+mod editor;
 #[path = "app_flow/subscription_scheduler.rs"]
 mod subscription_scheduler;
 
@@ -30,7 +32,7 @@ use flclash_tauri::{
 };
 use serde_json::{Value, json};
 use tauri::{
-    Listener, WebviewWindow, WebviewWindowBuilder,
+    Listener, Manager, WebviewWindow, WebviewWindowBuilder,
     async_runtime::{block_on, spawn},
     ipc::CallbackFn,
     test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets},
@@ -219,10 +221,23 @@ fn invoke_as(
     args: Value,
     credential: Option<flclash_desktop_host::AttachmentCredential>,
 ) -> Result<Value, Value> {
+    invoke_as_page(window, command, args, credential, None)
+}
+
+fn invoke_as_page(
+    window: &WebviewWindow<MockRuntime>,
+    command: &str,
+    args: Value,
+    credential: Option<flclash_desktop_host::AttachmentCredential>,
+    page: Option<Uuid>,
+) -> Result<Value, Value> {
     let mut headers = tauri::http::HeaderMap::new();
     if let Some(credential) = credential {
         let value = serde_json::to_value(credential).unwrap();
         headers.insert("x-flclash-viewer", value.as_str().unwrap().parse().unwrap());
+    }
+    if let Some(page) = page {
+        headers.insert("x-flclash-editor-page", page.to_string().parse().unwrap());
     }
     get_ipc_response(
         window,
@@ -377,14 +392,27 @@ impl TestSecret {
     fn new(value: &str) -> Self {
         let reference = CredentialRef(Uuid::new_v4());
         let entry = keyring::Entry::new("FlClashX.Profile", &reference.0.to_string()).unwrap();
-        entry.set_password(value).unwrap();
-        Self { reference, entry }
+        let secret = Self { reference, entry };
+        secret.set_password(value).unwrap();
+        secret
+    }
+
+    fn set_password(&self, value: &str) -> keyring::Result<()> {
+        let _vault = flclash_tauri::lock_windows_profile_vault()
+            .map_err(|error| keyring::Error::NoStorageAccess(Box::new(error)))?;
+        self.entry.set_password(value)
+    }
+
+    fn delete_credential(&self) -> keyring::Result<()> {
+        let _vault = flclash_tauri::lock_windows_profile_vault()
+            .map_err(|error| keyring::Error::NoStorageAccess(Box::new(error)))?;
+        self.entry.delete_credential()
     }
 }
 
 impl Drop for TestSecret {
     fn drop(&mut self) {
-        let _ = self.entry.delete_credential();
+        let _ = self.delete_credential();
     }
 }
 
@@ -450,8 +478,10 @@ fn profile_window_with_core(
         block_on(async { DesktopService::open_with_dialogs(core, home.into(), false, dialogs) })
             .unwrap(),
     );
+    let readiness = ViewerReadiness::default();
+    readiness.opened_local();
     let app = register_app_commands(
-        mock_builder(),
+        mock_builder().manage(readiness),
         Arc::new(TestHostLifetime(Arc::downgrade(&service))),
     )
     .build(mock_context(noop_assets()))
@@ -1317,7 +1347,7 @@ fn imported_age_profile_uses_its_applied_order_after_reopening_the_host() {
     drop((window, app, service));
 
     std::fs::remove_file(home.path().join("local.age")).unwrap();
-    identity.entry.delete_credential().unwrap();
+    identity.delete_credential().unwrap();
     let (app, window, service) =
         profile_window_with_core(home.path(), core.clone(), dialogs.clone());
     persisted.push(runtime_config.exists());
@@ -1326,7 +1356,7 @@ fn imported_age_profile_uses_its_applied_order_after_reopening_the_host() {
     let failed = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
     assert_eq!(failed["state"]["phase"]["kind"], "failed");
     assert!(failed["state"]["config"]["runningRevision"].is_null());
-    identity.entry.set_password(CLASSIC_IDENTITY).unwrap();
+    identity.set_password(CLASSIC_IDENTITY).unwrap();
     let started = write(&window, 860, "runtime", start.clone());
     let running = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
     persisted.push(runtime_config.exists());
@@ -1336,7 +1366,7 @@ fn imported_age_profile_uses_its_applied_order_after_reopening_the_host() {
     write(&window, 861, "runtime", stop).unwrap();
     let stopped = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
     assert_eq!(stopped["state"]["config"]["activeSourceIds"], json!([]));
-    identity.entry.delete_credential().unwrap();
+    identity.delete_credential().unwrap();
     let replacement = write(
         &window,
         862,
@@ -1557,6 +1587,34 @@ fn profile_command_retries_encrypted_slots_and_refreshes_using_the_persisted_ide
     let detail_query = json!({"kind":"detail","id":profile["id"]});
     let detail = read(&window, "profiles", detail_query.clone()).unwrap();
     assert_eq!(detail["reply"]["detail"]["draft"]["content"], "");
+    let page = Uuid::new_v4();
+    assert!(
+        app.state::<ViewerReadiness>()
+            .editor_navigation(None)
+            .unwrap()
+            .attest(page)
+    );
+    let write_editor = |action| {
+        invoke_as_page(
+            &window,
+            WRITE_COMMAND,
+            json!({"request": {"requestId":Uuid::new_v4(),"action":{"kind":"editor","action":action}}}),
+            None,
+            Some(page),
+        )
+    };
+    let editor = write_editor(json!({
+        "kind":"open","id":profile["id"],"expected":detail["reply"]["detail"]["summary"]["draftRevision"],
+    })).unwrap();
+    let document = &editor["reply"]["document"];
+    assert_eq!(
+        write_editor(json!({
+            "kind":"replace","document":document,"version":0,"start":1,"end":1,"text":"[",
+        }))
+        .unwrap_err()["code"],
+        "validation_failed"
+    );
+    write_editor(json!({"kind":"release","document":document})).unwrap();
     let refresh = json!({"kind":"refresh","ids":[profile["id"]]});
     block_on(service.shutdown()).unwrap();
     window.destroy().unwrap();
@@ -1623,7 +1681,7 @@ fn profile_command_retries_encrypted_slots_and_refreshes_using_the_persisted_ide
         write(&window, 816, "profiles", refresh.clone()).unwrap(),
         repaired
     );
-    classic.entry.delete_credential().unwrap();
+    classic.delete_credential().unwrap();
     let replacement = TestSecret::new(CLASSIC_IDENTITY);
     dialogs.selections.lock().unwrap().push_back((
         0,

@@ -240,6 +240,132 @@ test('keeps advanced settings and the real records view accessible from the sett
     .toHaveAttribute('aria-current', 'page');
 });
 
+test('uses the current UTF-16 draft for bracket navigation and saves through the existing editor', async ({ page }) => {
+  await page.goto('/profiles?fixture=editorPending');
+  const card = page.getByRole('article').filter({ hasText: '青屿网络' });
+  const root = page.locator('html');
+  await card.getByRole('button', { name: /^编辑/ }).click();
+  const edit = page.getByRole('dialog', { name: '编辑订阅' });
+  const content = edit.getByRole('textbox', { name: '配置内容' });
+  const jump = edit.getByRole('button', { name: '跳转到匹配括号' });
+  const worker = page.waitForEvent('worker');
+  await content.fill('\uFEFF# 😃\r\nmode: rule\r\nname: [old]');
+  expect((await worker).url()).toContain('profile-edit.worker');
+  await content.evaluate((element) => {
+    if (!(element instanceof HTMLTextAreaElement)) throw new Error('Expected an editor');
+    const offset = element.value.indexOf('[');
+    element.setSelectionRange(offset, offset);
+  });
+  await jump.click();
+  await expect(root).toHaveAttribute('data-pending-editor', /.+/);
+  const oldEditor = await root.getAttribute('data-pending-editor');
+  if (!oldEditor) throw new Error('Expected an in-flight query');
+
+  const latest = '\uFEFF# 😁\nmode: rule\nname: [new, [nested]]';
+  await content.fill(latest);
+  await content.evaluate((element) => {
+    if (!(element instanceof HTMLTextAreaElement)) throw new Error('Expected an editor');
+    const offset = element.value.indexOf('[');
+    element.setSelectionRange(offset, offset);
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:editor')));
+  await expect(root).toHaveAttribute('data-returned-editor', oldEditor);
+  await expect.poll(() => content.evaluate((element) =>
+    element instanceof HTMLTextAreaElement && element.selectionEnd,
+  )).toBe(latest.indexOf('['));
+  await jump.click();
+  await expect(content).toBeFocused();
+  await expect.poll(() => content.evaluate((element) =>
+    element instanceof HTMLTextAreaElement && [element.selectionStart, element.selectionEnd],
+  )).toEqual([latest.lastIndexOf(']'), latest.lastIndexOf(']') + 1]);
+  await expect(content).toHaveValue(latest);
+  await edit.getByRole('button', { name: '保存' }).click();
+  await expect(edit).toHaveCount(0);
+  await expect(root).toHaveAttribute('data-released-editor', oldEditor);
+  await expect(root).toHaveAttribute('data-profile-command', 'saveDraft');
+
+  await card.getByRole('button', { name: /^编辑/ }).click();
+  await expect(content).toHaveValue(latest);
+  await expect(jump).toBeEnabled();
+  await edit.getByRole('button', { name: '关闭' }).click();
+  await expect(root).not.toHaveAttribute('data-released-editor', oldEditor);
+});
+
+test('saves a draft on a WebView without the editor worker or native scalar normalization', async ({ page }) => {
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(String.prototype, 'toWellFormed');
+    Reflect.deleteProperty(window, 'Worker');
+  });
+  await page.goto('/profiles?fixture=connected');
+  const editProfile = page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ });
+  const dialog = page.getByRole('dialog', { name: '编辑订阅' });
+  await editProfile.click();
+  const content = dialog.getByRole('textbox', { name: '配置内容' });
+  await expect(content).toBeVisible();
+  await content.evaluate((element) => {
+    if (!(element instanceof HTMLTextAreaElement)) throw new Error('Expected an editor');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+    setter?.call(element, '\uFEFFmode: rule\n# \uD800😃');
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await dialog.getByRole('button', { name: '保存' }).click();
+  await expect(dialog).toHaveCount(0);
+  await editProfile.click();
+  await expect(content).toHaveValue('\uFEFFmode: rule\n# \uFFFD😃');
+});
+
+test('matches a bracket after streaming a large seed and edit through the worker', async ({ page }) => {
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage;
+    const terminate = Worker.prototype.terminate;
+    Worker.prototype.postMessage = function (this: Worker, message: unknown) {
+      if (message && typeof message === 'object' && 'kind' in message && message.kind === 'chunk'
+        && 'text' in message && typeof message.text === 'string') {
+        const { dataset } = document.documentElement;
+        if (dataset.pauseEditorTransfer) {
+          dataset.editorTransferPaused = 'true';
+          return;
+        }
+        dataset.editorChunkCount = String(Number(dataset.editorChunkCount ?? 0) + 1);
+        dataset.editorChunkMax = String(Math.max(Number(dataset.editorChunkMax ?? 0), message.text.length));
+      }
+      post.call(this, message);
+    };
+    Worker.prototype.terminate = function (this: Worker) {
+      document.documentElement.dataset.editorWorkerTerminated = 'true';
+      terminate.call(this);
+    };
+  });
+  await page.goto('/profiles?fixture=editorLarge');
+  await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ }).click();
+  const dialog = page.getByRole('dialog', { name: '编辑订阅' });
+  const editor = dialog.getByRole('textbox', { name: '配置内容' });
+  const jump = dialog.getByRole('button', { name: '跳转到匹配括号' });
+  await expect(jump).toBeEnabled();
+  const closeBracket = await editor.evaluate((element) => {
+    if (!(element instanceof HTMLTextAreaElement)) throw new Error('Expected an editor');
+    const text = element.value.replace('😃', '😁').replace('[old]', '[new, [nested]]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+    setter?.call(element, text);
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.setSelectionRange(text.indexOf('['), text.indexOf('['));
+    return text.lastIndexOf(']');
+  });
+  await jump.click();
+  await expect.poll(() => editor.evaluate((element) =>
+    element instanceof HTMLTextAreaElement && [element.selectionStart, element.selectionEnd],
+  )).toEqual([closeBracket, closeBracket + 1]);
+  const root = page.locator('html');
+  await expect(root).toHaveAttribute('data-editor-chunk-max', String(4 * 1024 * 1024));
+  expect(Number(await root.getAttribute('data-editor-chunk-count'))).toBeGreaterThanOrEqual(4);
+  await page.evaluate(() => { document.documentElement.dataset.pauseEditorTransfer = 'true'; });
+  await editor.press('Space');
+  await expect(root).toHaveAttribute('data-editor-transfer-paused', 'true');
+  await dialog.getByRole('button', { name: '关闭' }).click();
+  await expect(root).toHaveAttribute('data-editor-worker-terminated', 'true');
+  await expect(root).toHaveAttribute('data-released-editor', /.+/);
+});
+
 test('discards a late native file grant after leaving the import page', async ({ page }) => {
   await page.goto('/profiles/import?fixture=filePending');
   const root = page.locator('html');

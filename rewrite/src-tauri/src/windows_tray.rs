@@ -7,7 +7,7 @@ use flclash_desktop_host::{
         Icon, NativeCommand, NativeInvocation, NativeTray, NativeTrayOptions, TrayLabels,
     },
 };
-use flclash_tauri::ViewerReadiness;
+use flclash_tauri::{ViewerReadiness, with_editor_pages};
 use tauri::{
     AppHandle, Emitter, EventTarget, Manager, RunEvent, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
@@ -49,12 +49,17 @@ fn attach(background: &BackgroundHost) -> Result<AttachedSession, io::Error> {
 
 fn create_window(app: &AppHandle, session: &AttachedSession) -> tauri::Result<WebviewWindow> {
     let credential = serde_json::to_string(&session.credential)?;
-    WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+    let builder = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
         .visible(false)
         .initialization_script(format!(
             "Object.defineProperty(window,'__FLCLASH_VIEWER__',{{value:{credential}}});"
-        ))
-        .build()
+        ));
+    with_editor_pages(
+        builder,
+        app.state::<ViewerReadiness>().inner().clone(),
+        Some(session.credential),
+    )
+    .build()
 }
 
 fn create_tray(app: &AppHandle, background: BackgroundHost) -> Result<NativeTray, Box<dyn Error>> {

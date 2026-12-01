@@ -11,9 +11,13 @@ use flclash_contracts::{
 use flclash_desktop_host::{AttachmentCredential, BackgroundHost};
 use serde::Deserialize;
 use tauri::{
-    AppHandle, Builder, Manager, Runtime, State,
+    AppHandle, Builder, Manager, Runtime, State, WebviewWindowBuilder,
     ipc::{CommandArg, CommandItem, InvokeError},
+    webview::PageLoadEvent,
 };
+use uuid::Uuid;
+
+use crate::editor::{EditorDocuments, EditorNavigation, EditorWindow};
 
 /// The composed host owns write idempotency for repeated request IDs.
 #[async_trait]
@@ -52,33 +56,57 @@ enum WindowReadiness {
 }
 
 #[derive(Clone)]
-pub struct ViewerReadiness(tokio::sync::watch::Sender<WindowReadiness>);
+pub struct ViewerReadiness {
+    state: tokio::sync::watch::Sender<WindowReadiness>,
+    documents: EditorDocuments,
+}
 
 impl Default for ViewerReadiness {
     fn default() -> Self {
-        Self(tokio::sync::watch::channel(WindowReadiness::Closed).0)
+        Self {
+            state: tokio::sync::watch::channel(WindowReadiness::Closed).0,
+            documents: EditorDocuments::default(),
+        }
     }
 }
 
 impl ViewerReadiness {
     pub fn opening(&self, credential: AttachmentCredential) {
-        self.0.send_replace(WindowReadiness::Opening(credential));
+        self.documents.open(Some(credential));
+        self.state
+            .send_replace(WindowReadiness::Opening(credential));
     }
 
     pub fn opened(&self, credential: AttachmentCredential) {
-        self.0.send_replace(WindowReadiness::Open(credential));
+        self.state.send_replace(WindowReadiness::Open(credential));
+    }
+
+    pub fn opened_local(&self) {
+        self.documents.open(None);
     }
 
     pub fn clear(&self) {
-        self.0.send_replace(WindowReadiness::Closed);
+        self.documents.close();
+        self.state.send_replace(WindowReadiness::Closed);
+    }
+
+    pub fn editor_navigation_started(&self, viewer: Option<AttachmentCredential>) {
+        self.documents.navigation_started(viewer);
+    }
+
+    pub fn editor_navigation(
+        &self,
+        viewer: Option<AttachmentCredential>,
+    ) -> Option<EditorNavigation> {
+        self.documents.navigation(viewer)
     }
 
     async fn ready(&self, credential: AttachmentCredential, wait: bool) -> bool {
         let open = WindowReadiness::Open(credential);
         if !wait {
-            return *self.0.borrow() == open;
+            return *self.state.borrow() == open;
         }
-        let mut state = self.0.subscribe();
+        let mut state = self.state.subscribe();
         state
             .wait_for(|value| *value != WindowReadiness::Opening(credential))
             .await
@@ -86,9 +114,78 @@ impl ViewerReadiness {
     }
 }
 
-struct Viewer(Option<(BackgroundHost, AttachmentCredential, ViewerReadiness)>);
+pub fn with_editor_pages<R: Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'_, R, M>,
+    readiness: ViewerReadiness,
+    viewer: Option<AttachmentCredential>,
+) -> WebviewWindowBuilder<'_, R, M> {
+    builder
+        .initialization_script(
+            "Object.defineProperty(window, '__FLCLASH_EDITOR_PAGE__', {value: crypto.randomUUID()});",
+        )
+        .on_page_load(move |window, load| {
+            if load.event() == PageLoadEvent::Started {
+                readiness.editor_navigation_started(viewer);
+                return;
+            }
+            let dev = window.app_handle().config().build.dev_url.clone();
+            if !editor_origin(load.url(), dev.as_ref()) {
+                return;
+            }
+            let Some(navigation) = readiness.editor_navigation(viewer) else {
+                return;
+            };
+            let webview = window.clone();
+            let _ = window.eval_with_callback(
+                "[location.href, window.__FLCLASH_EDITOR_PAGE__]",
+                move |value| {
+                    let Ok((url, page)) = serde_json::from_str::<(String, Uuid)>(&value) else {
+                        return;
+                    };
+                    if url::Url::parse(&url).is_ok_and(|url| editor_origin(&url, dev.as_ref()))
+                        && navigation.attest(page)
+                    {
+                        let _ = webview.eval(format!(
+                            "if (window.__FLCLASH_EDITOR_PAGE__ === '{page}') {{\
+                             window.__FLCLASH_EDITOR_READY__ = true;\
+                             window.dispatchEvent(new Event('flclash:editor-ready')); }}"
+                        ));
+                    }
+                },
+            );
+        })
+}
+
+fn editor_origin(url: &url::Url, dev: Option<&url::Url>) -> bool {
+    (url.port().is_none()
+        && matches!(
+            (url.scheme(), url.host_str()),
+            ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
+        ))
+        || (!cfg!(feature = "custom-protocol")
+            && dev.is_some_and(|dev| url.origin() == dev.origin()))
+}
+
+struct Viewer(
+    Option<(BackgroundHost, AttachmentCredential, ViewerReadiness)>,
+    Option<Uuid>,
+);
 
 impl Viewer {
+    fn editor<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        credential: Option<AttachmentCredential>,
+    ) -> Result<EditorWindow, AppError> {
+        let page = self
+            .1
+            .ok_or_else(|| AppError::new(ErrorCode::StaleSession))?;
+        app.try_state::<ViewerReadiness>()
+            .ok_or_else(|| AppError::new(ErrorCode::StaleSession))?
+            .documents
+            .window(credential, page)
+    }
+
     async fn authorize(&self, wait: bool) -> Result<Option<AttachmentCredential>, AppError> {
         let Some((host, credential, readiness)) = &self.0 else {
             return Ok(None);
@@ -104,25 +201,32 @@ impl Viewer {
 impl<'de, R: Runtime> CommandArg<'de, R> for Viewer {
     fn from_command(item: CommandItem<'de, R>) -> Result<Self, InvokeError> {
         let view = item.message.webview_ref();
+        let main = view.label() == "main";
+        let page = item
+            .message
+            .headers()
+            .get("x-flclash-editor-page")
+            .filter(|_| main)
+            .and_then(|header| header.to_str().ok())
+            .and_then(|value| value.parse().ok());
         let Some(host) = view.try_state::<BackgroundHost>() else {
-            return Ok(Self(None));
+            return Ok(Self(None, page));
         };
         let credential = item
             .message
             .headers()
             .get("x-flclash-viewer")
-            .filter(|_| view.label() == "main")
+            .filter(|_| main)
             .and_then(|header| header.to_str().ok())
             .and_then(|value| value.parse().ok())
             .ok_or_else(|| AppError::new(ErrorCode::StaleSession))?;
         let readiness = view
             .try_state::<ViewerReadiness>()
             .ok_or_else(|| AppError::new(ErrorCode::StaleSession))?;
-        Ok(Self(Some((
-            host.inner().clone(),
-            credential,
-            readiness.inner().clone(),
-        ))))
+        Ok(Self(
+            Some((host.inner().clone(), credential, readiness.inner().clone())),
+            page,
+        ))
     }
 }
 
@@ -146,12 +250,18 @@ async fn app_snapshot(
 }
 
 #[tauri::command]
-async fn app_read(
+async fn app_read<R: Runtime>(
     viewer: Viewer,
+    app: AppHandle<R>,
     service: State<'_, Arc<dyn AppCommandService>>,
     request: RequestArg<ReadRequest>,
 ) -> Result<ReadReply, AppError> {
-    viewer.authorize(true).await?;
+    let credential = viewer.authorize(true).await?;
+    if let ReadRequest::Editor { query } = request.0 {
+        let reply = viewer.editor(&app, credential)?.read(query).await?;
+        viewer.authorize(true).await?;
+        return Ok(ReadReply::Editor { reply });
+    }
     service.read(request.0).await
 }
 
@@ -162,13 +272,22 @@ async fn app_write<R: Runtime>(
     service: State<'_, Arc<dyn AppCommandService>>,
     request: RequestArg<WriteRequest>,
 ) -> Result<WriteReply, AppError> {
+    let credential = viewer.authorize(false).await?;
+    if let WriteAction::Editor { action } = request.0.action {
+        let reply = viewer
+            .editor(&app, credential)?
+            .write(service.inner().as_ref(), request.0.request_id, action)
+            .await?;
+        viewer.authorize(false).await?;
+        return Ok(WriteReply::Editor { reply });
+    }
     let exit = matches!(
         request.0.action,
         WriteAction::Native {
             action: NativeAction::Exit {}
         }
     );
-    let reply = match viewer.authorize(false).await? {
+    let reply = match credential {
         Some(credential) => service.write_attached(request.0, credential).await?,
         None => service.write(request.0).await?,
     };
@@ -209,11 +328,10 @@ mod tests {
             .unwrap();
         let readiness = ViewerReadiness::default();
         let viewer = || {
-            Viewer(Some((
-                background.clone(),
-                session.credential,
-                readiness.clone(),
-            )))
+            Viewer(
+                Some((background.clone(), session.credential, readiness.clone())),
+                None,
+            )
         };
         let app = mock_builder()
             .manage(Arc::new(service.clone()) as Arc<dyn AppCommandService>)

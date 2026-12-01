@@ -94,7 +94,14 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             #[cfg(not(windows))]
-            tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
+            {
+                let readiness = flclash_tauri::ViewerReadiness::default();
+                readiness.opened_local();
+                app.manage(readiness.clone());
+                let builder =
+                    tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
+                flclash_tauri::with_editor_pages(builder, readiness, None).build()?;
+            }
             Ok(())
         })
         .build(tauri::generate_context!())?;
@@ -128,6 +135,12 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
         match event {
+            #[cfg(not(windows))]
+            RunEvent::WindowEvent {
+                label,
+                event: WindowEvent::Destroyed,
+                ..
+            } if label == "main" => app.state::<flclash_tauri::ViewerReadiness>().clear(),
             RunEvent::WindowEvent {
                 label,
                 event: WindowEvent::CloseRequested { api, .. },

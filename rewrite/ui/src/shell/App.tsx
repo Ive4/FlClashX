@@ -59,7 +59,7 @@ function MainRoutes({ client, invalidEvents }: AppProps) {
           reconnect={reconnect} onTunReconnect={onTunReconnect}
         />} />
         <Route path="/home/connection" element={<ConnectionDetailsPage feed={feed} />} />
-        <Route path="/profiles" element={<ProfilesPage key={session} {...view} config={state?.config} />} />
+        <Route path="/profiles" element={<ProfilesPage key={session} {...view} config={state?.config} subscriber={feed.readGeneration} />} />
         <Route path="/profiles/import" element={<ImportPage
           key={session} client={client} enabled={enabled} canScanQr={!!capabilities?.qrCameraImport}
         />} />

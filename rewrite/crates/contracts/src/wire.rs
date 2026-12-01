@@ -51,6 +51,7 @@ fn decode_versioned<T: DeserializeOwned>(mut payload: Value) -> Result<T, AppErr
 pub enum ReadRequest {
     Runtime { query: RuntimeQuery },
     Profiles { query: ProfileQuery },
+    Editor { query: EditorQuery },
     Settings { query: SettingsQuery },
     Records { query: RecordQuery },
 }
@@ -71,6 +72,19 @@ pub enum ProfileQuery {
     Preview {
         id: ProfileId,
         revision: ProfileRevision,
+    },
+}
+
+uuid_string!(EditorDocumentId);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum EditorQuery {
+    MatchingBracket {
+        document: EditorDocumentId,
+        version: u32,
+        generation: u32,
+        offset: u32,
     },
 }
 
@@ -99,6 +113,7 @@ pub struct WriteRequest {
 pub enum WriteAction {
     Runtime { action: RuntimeAction },
     Profiles { action: ProfileAction },
+    Editor { action: EditorAction },
     Settings { action: SettingsAction },
     Records { action: RecordAction },
     Backup { action: BackupAction },
@@ -135,6 +150,25 @@ pub enum ProfileAction {
     Apply {
         expected: ProfileRevision,
         revision: ProfileRevision,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum EditorAction {
+    Open {
+        id: ProfileId,
+        expected: ProfileRevision,
+    },
+    Replace {
+        document: EditorDocumentId,
+        version: u32,
+        start: u32,
+        end: u32,
+        text: String,
+    },
+    Release {
+        document: EditorDocumentId,
     },
 }
 
@@ -220,6 +254,7 @@ pub enum UpdateChannel {
 pub enum ReadReply {
     Runtime { detail: RuntimeDetail },
     Profiles { reply: ProfileReadReply },
+    Editor { reply: EditorReadReply },
     Settings { settings: SettingsState },
     Records { reply: RecordReadReply },
 }
@@ -234,6 +269,17 @@ pub enum ProfileReadReply {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum EditorReadReply {
+    MatchingBracket {
+        document: EditorDocumentId,
+        version: u32,
+        generation: u32,
+        offset: Option<u32>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum RecordReadReply {
     Page { page: RecordsPage },
     Detail { row: RecordRow },
@@ -244,6 +290,7 @@ pub enum RecordReadReply {
 pub enum WriteReply {
     Runtime { reply: RuntimeWriteReply },
     Profiles { reply: ProfileWriteReply },
+    Editor { reply: EditorWriteReply },
     Settings { reply: SettingsWriteReply },
     Records { reply: RecordWriteReply },
     Backup { reply: BackupReply },
@@ -283,6 +330,22 @@ pub enum ProfileWriteReply {
     },
     Apply {
         receipt: ApplyReceipt,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum EditorWriteReply {
+    Opened {
+        document: EditorDocumentId,
+        version: u32,
+    },
+    Replaced {
+        document: EditorDocumentId,
+        version: u32,
+    },
+    Released {
+        document: EditorDocumentId,
     },
 }
 
