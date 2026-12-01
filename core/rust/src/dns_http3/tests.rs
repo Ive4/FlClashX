@@ -13,6 +13,9 @@ use tokio::{
     task::JoinHandle,
 };
 
+// DNS clients capture the top process-wide preference on construction.
+static DOH_PREFERENCE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Certificate {
     der: Vec<u8>,
     key: Vec<u8>,
@@ -246,6 +249,7 @@ fn spawn_https(
 
 #[tokio::test]
 async fn actual_http3_doh_verifies_dns_and_never_opens_tcp() {
+    let _preference_test = DOH_PREFERENCE_TESTS.lock().await;
     for name in ["localhost", "127.0.0.1"] {
         let cert = Certificate::new();
         let (udp, tcp) = paired_sockets().await;
@@ -269,6 +273,7 @@ async fn actual_http3_doh_verifies_dns_and_never_opens_tcp() {
 
 #[tokio::test]
 async fn unavailable_http3_falls_back_to_verified_tls_and_backs_off() {
+    let _preference_test = DOH_PREFERENCE_TESTS.lock().await;
     let cert = Certificate::new();
     let (udp, tcp) = paired_sockets().await;
     let addr = udp.local_addr().unwrap();
@@ -298,6 +303,7 @@ async fn unavailable_http3_falls_back_to_verified_tls_and_backs_off() {
 
 #[tokio::test]
 async fn invalid_http3_dns_transaction_falls_back_without_accepting_wrong_answer() {
+    let _preference_test = DOH_PREFERENCE_TESTS.lock().await;
     let cert = Certificate::new();
     let (udp, tcp) = paired_sockets().await;
     let addr = udp.local_addr().unwrap();
@@ -476,6 +482,7 @@ async fn http3_uses_selected_proxy_with_remote_hostname_and_internal_metadata() 
 
 #[tokio::test]
 async fn engine_reload_failure_restores_preference_and_old_shutdown_keeps_successor() {
+    let _preference_test = DOH_PREFERENCE_TESTS.lock().await;
     let home = tempfile::tempdir().unwrap();
     let (logs, _) = tokio::sync::broadcast::channel(8);
     let document = json!({"mode":"direct","dns":{"enable":false,"prefer-h3":true}});
@@ -498,6 +505,7 @@ async fn engine_reload_failure_restores_preference_and_old_shutdown_keeps_succes
 
 #[test]
 fn preference_validation_and_scoped_rollback_are_exact() {
+    let _preference_test = DOH_PREFERENCE_TESTS.blocking_lock();
     assert!(!validate(&json!({})).unwrap());
     assert!(validate(&json!({"dns":{"prefer-h3":true}})).unwrap());
     for value in [json!(1), json!("true"), json!([])] {
@@ -523,6 +531,7 @@ fn preference_validation_and_scoped_rollback_are_exact() {
 
 #[tokio::test]
 async fn actual_http3_direct_dns_group_bootstraps_its_dial_hostname_separately_from_sni() {
+    let _preference_test = DOH_PREFERENCE_TESTS.lock().await;
     let certified = rcgen::generate_simple_self_signed(vec![
         "different-sni.test".into(),
         "upstream-bootstrap.test".into(),
@@ -608,6 +617,7 @@ async fn actual_http3_direct_dns_group_bootstraps_its_dial_hostname_separately_f
 #[tokio::test]
 async fn prefer_h3_only_reload_changes_real_transport_for_unchanged_nameservers() {
     use base64::Engine as _;
+    let _preference_test = DOH_PREFERENCE_TESTS.lock().await;
     let cert = Certificate::new();
     let (udp, tcp) = paired_sockets().await;
     let address = udp.local_addr().unwrap();
