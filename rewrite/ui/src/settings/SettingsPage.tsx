@@ -2,7 +2,7 @@ import { Activity, ArchiveRestore, CircleHelp, FileClock, Filter, Moon, Network,
 import { memo, useEffect, useState } from 'react';
 
 import type { AppClient } from '../api/bridge';
-import type { AppSnapshot, ApplyReceipt, Mode, SessionId, Theme } from '../api/generated';
+import type { AppSnapshot, ApplyReceipt, Mode, SessionId, SubscriptionUserAgent, Theme } from '../api/generated';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { IosGroupedSection, IosGroupLink, IosGroupTile } from '../components/ui/ios-grouped';
@@ -26,7 +26,7 @@ export const HostAppearance = memo(function HostAppearance({
   client, session, enabled, refresh,
 }: { client: AppClient; session: SessionId | null; enabled: boolean; refresh: number }) {
   const { settings } = useSettingsView(client, session, enabled, refresh);
-  const theme = settings ? settings.appearance.theme ?? 'system' : undefined;
+  const theme = settings?.appearance.theme;
   useEffect(() => {
     if (theme) setAppearance(theme);
   }, [theme]);
@@ -39,7 +39,7 @@ export const SettingsPage = memo(function SettingsPage({ mode }: { mode: Mode | 
       <PageTitle>设置</PageTitle>
       <div className="ios-stack">
         <IosGroupedSection title="连接与代理">
-          <IosGroupLink to="/settings/connection" icon={Network} label="连接控制" detail="出站模式、TUN" />
+          <IosGroupLink to="/settings/connection" icon={Network} label="连接控制" detail="出站模式、TUN、订阅下载" />
           <IosGroupLink to="/settings/appearance" icon={Moon} label="外观" />
         </IosGroupedSection>
         <IosGroupedSection title="分流与规则">
@@ -62,6 +62,51 @@ export const SettingsPage = memo(function SettingsPage({ mode }: { mode: Mode | 
 
 const back = { to: '/settings', label: '设置' };
 
+function SubscriptionDownloadSettings({
+  client, session, enabled,
+}: { client: AppClient; session: SessionId | null; enabled: boolean }) {
+  const view = useSettingsView(client, session, enabled);
+  const saved = view.settings?.network.subscriptionUserAgent;
+  const [draft, setDraft] = useState<string>();
+  const current = saved?.kind === 'custom' ? saved.value : 'FlClashX';
+  const value = draft ?? current;
+  const valid = value.trim().length > 0 && /^[ -~]{1,256}$/.test(value);
+
+  async function save(agent: SubscriptionUserAgent) {
+    if (await view.save({ network: { subscriptionUserAgent: agent } })) setDraft(undefined);
+  }
+
+  return (
+    <IosGroupedSection title="订阅下载" className="mt-4">
+      {saved ? (
+        <div className="space-y-3 p-4">
+          <label className="block space-y-2">
+            <span className="font-medium">订阅 User-Agent</span>
+            <input
+              className="ios-field w-full"
+              value={value} maxLength={256} disabled={!enabled || view.pending}
+              autoCapitalize="none" spellCheck={false} aria-invalid={!valid}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+          </label>
+          {!valid && <p role="alert" className="ios-detail text-error">请输入 1 到 256 个可打印的 ASCII 字符。</p>}
+          <div className="flex gap-2">
+            <Button disabled={!enabled || view.pending || !valid || value === current}
+              onClick={() => void save({ kind: 'custom', value })}>保存</Button>
+            <Button variant="outline" disabled={!enabled || view.pending || (saved.kind === 'default' && value === current)}
+              onClick={() => saved.kind === 'default' ? setDraft(undefined) : void save({ kind: 'default' })}>恢复默认</Button>
+          </div>
+          {view.error && <p role="alert" className="text-error">{view.error}</p>}
+        </div>
+      ) : (
+        <IosGroupTile label={view.read.kind === 'loading' ? '正在读取订阅下载设置' : '订阅下载设置不可用'}
+          trailing={view.read.kind === 'error' && <Button variant="outline" disabled={!enabled} onClick={view.reload}>重新读取</Button>}
+        />
+      )}
+    </IosGroupedSection>
+  );
+}
+
 export function ConnectionSettings({
   client, session, enabled, mode, ready, tun, supportsTun, reconnect, onTunReconnect,
 }: {
@@ -80,6 +125,7 @@ export function ConnectionSettings({
         />}
         {!session && <p className="ios-tile text-muted">暂无法读取连接设置</p>}
       </IosGroupedSection>
+      <SubscriptionDownloadSettings key={session} client={client} session={session} enabled={enabled} />
     </>
   );
 }
@@ -135,16 +181,16 @@ export function AppearanceSettings({
             key={value}
             type="button"
             className="ios-tile ios-interactive"
-            aria-pressed={!!view.settings && (view.settings.appearance.theme ?? 'system') === value}
-            disabled={!enabled || !view.settings || view.pending}
+            aria-pressed={view.settings?.appearance.theme === value}
+            disabled={!enabled || !view.settings?.appearance.theme || view.pending}
             onClick={async () => {
-              if (!view.settings || (view.settings.appearance.theme ?? 'system') === value) return;
+              if (!view.settings?.appearance.theme || view.settings.appearance.theme === value) return;
               const receipt = await view.save({ appearance: { ...view.settings.appearance, theme: value } });
               if (receipt?.effect === 'reconnectRequired') setReconnect(receipt);
               if (receipt) onThemeSaved();
             }}
           ><span className="ios-tile-label">{label}</span>
-            {view.settings && (view.settings.appearance.theme ?? 'system') === value && <span className="text-accent" aria-hidden="true">✓</span>}
+            {view.settings?.appearance.theme === value && <span className="text-accent" aria-hidden="true">✓</span>}
           </button>
         ))}
         <IosGroupTile label="宿主语言" trailing={view.settings?.appearance.locale ?? '—'} />

@@ -155,6 +155,14 @@ export type ProfileReadReply =
 export type ResourceKind = 'proxyProvider' | 'ruleProvider' | 'geodata' | 'script';
 export type HomeSection = 'network' | 'profile' | 'traffic' | 'records';
 export type Theme = 'system' | 'light' | 'dark';
+export type SubscriptionUserAgent =
+  | {
+      kind: 'default';
+    }
+  | {
+      kind: 'custom';
+      value: string;
+    };
 export type RecordReadReply =
   | {
       kind: 'page';
@@ -787,6 +795,7 @@ export interface DesktopSettings {
 }
 export interface NetworkSettings {
   overrides?: SettingsOverrides | null;
+  subscriptionUserAgent?: SubscriptionUserAgent | null;
   systemProxy?: boolean | null;
   tun?: boolean | null;
   vpnHttpProxy?: boolean | null;

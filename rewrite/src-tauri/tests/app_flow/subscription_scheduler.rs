@@ -5,6 +5,7 @@ use tokio::sync::{mpsc as async_mpsc, oneshot};
 
 struct Request {
     path: String,
+    user_agent: String,
     respond: oneshot::Sender<(u16, &'static [u8])>,
 }
 
@@ -27,14 +28,23 @@ impl Server {
                 while !header.ends_with(b"\r\n\r\n") {
                     header.push(stream.read_u8().await.unwrap());
                 }
-                let path = String::from_utf8(header)
+                let headers = String::from_utf8(header).unwrap();
+                let path = headers.split_whitespace().nth(1).unwrap().into();
+                let user_agent = headers
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
                     .unwrap()
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap()
-                    .into();
+                    .1
+                    .trim()
+                    .to_owned();
                 let (respond, response) = oneshot::channel();
-                send.send(Request { path, respond }).unwrap();
+                send.send(Request {
+                    path,
+                    user_agent,
+                    respond,
+                })
+                .unwrap();
                 let (code, body) = response.await.unwrap();
                 let header = format!(
                     "HTTP/1.1 {code} Response\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -52,8 +62,17 @@ impl Server {
     }
 
     async fn next(&mut self, path: &str) -> oneshot::Sender<(u16, &'static [u8])> {
+        self.next_with_agent(path, "FlClashX").await
+    }
+
+    async fn next_with_agent(
+        &mut self,
+        path: &str,
+        agent: &str,
+    ) -> oneshot::Sender<(u16, &'static [u8])> {
         let request = eventually(|| self.requests.try_recv().ok()).await;
         assert_eq!(request.path, path);
+        assert_eq!(request.user_agent, agent);
         request.respond
     }
 }
@@ -161,11 +180,16 @@ async fn startup_recovers_enabled_missing_and_only_polls_elapsed_automatic_sourc
         .to_string();
     let apply = serde_json::from_value(json!({"requestId":Uuid::new_v4(),"action":{"kind":"profiles","action":{"kind":"apply","expected":saved,"revision":saved}}})).unwrap();
     service.write(apply).await.unwrap();
+    let setting = serde_json::from_value(json!({"requestId":Uuid::new_v4(),"action":{
+        "kind":"settings","action":{"kind":"save","expected":"1","patch":{"network":{
+            "subscriptionUserAgent":{"kind":"custom","value":"Scheduler/1"}}}}}}))
+    .unwrap();
+    service.write(setting).await.unwrap();
     tokio::time::advance(Duration::from_secs(1199)).await;
     assert_eq!(attempts(&db, 2), 0);
     tokio::time::advance(Duration::from_secs(1)).await;
     server
-        .next("/2")
+        .next_with_agent("/2", "Scheduler/1")
         .await
         .send((200, b"mode: rule\n"))
         .unwrap();
@@ -189,7 +213,7 @@ async fn startup_recovers_enabled_missing_and_only_polls_elapsed_automatic_sourc
         } else {
             tokio::time::advance(Duration::from_secs(1200)).await;
         }
-        let response = server.next("/1").await;
+        let response = server.next_with_agent("/1", "Scheduler/1").await;
         if code == 503 {
             tokio::time::advance(Duration::from_secs(3600)).await;
         }
@@ -210,7 +234,11 @@ async fn startup_recovers_enabled_missing_and_only_polls_elapsed_automatic_sourc
     drop(key);
     tokio::time::sleep(Duration::from_millis(1)).await;
     tokio::time::advance(Duration::from_secs(1200)).await;
-    server.next("/1").await.send((200, CLASSIC)).unwrap();
+    server
+        .next_with_agent("/1", "Scheduler/1")
+        .await
+        .send((200, CLASSIC))
+        .unwrap();
     finished(&db, 1).await;
     let (error, original, applied): (String, Vec<u8>, Vec<u8>) = db.query_row(
         "SELECT last_error, c.original, a.original FROM profiles p JOIN current_profile_cache c ON c.profile_id=p.id JOIN profile_applied_sources a ON a.id=p.id WHERE p.id=1",
@@ -246,6 +274,15 @@ fn confirmed_migration_starts_only_the_enabled_missing_download_through_tauri() 
         selections: Default::default(),
     });
     let (_app, window, service) = profile_window(home.path(), dialogs);
+    let saved = read(&window, "settings", json!({"kind":"get"})).unwrap();
+    write(
+        &window,
+        869,
+        "settings",
+        json!({"kind":"save","expected":saved["settings"]["revision"],"patch":{
+        "network":{"subscriptionUserAgent":{"kind":"custom","value":"Migration/2"}}}}),
+    )
+    .unwrap();
     let pick = write(&window, 870, "native", json!({"kind":"selectFile"})).unwrap();
     let preview = write(
         &window,
@@ -257,7 +294,7 @@ fn confirmed_migration_starts_only_the_enabled_missing_download_through_tauri() 
     let action = restore_action(&preview["reply"]["preview"]);
     let restored = write(&window, 872, "backup", action.clone()).unwrap();
     let _identity = migrated_identity(home.path());
-    let response = block_on(server.next("/9007199254740993"));
+    let response = block_on(server.next_with_agent("/9007199254740993", "Migration/2"));
     assert_eq!(write(&window, 872, "backup", action).unwrap(), restored);
     response.send((200, CLASSIC)).unwrap();
     let db = Connection::open(home.path().join("profiles.sqlite3")).unwrap();

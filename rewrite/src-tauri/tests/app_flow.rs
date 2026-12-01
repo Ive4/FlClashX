@@ -42,6 +42,136 @@ use uuid::Uuid;
 const WAIT: Duration = Duration::from_secs(5);
 
 #[test]
+fn subscription_user_agent_replays_saves_and_reaches_each_download_after_reopen() {
+    use std::io::{BufRead, BufReader};
+    let home = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().into(),
+        selections: Default::default(),
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/subscription", listener.local_addr().unwrap());
+    let (send, observed) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let headers: Vec<_> = BufReader::new(&stream)
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|line| !line.is_empty())
+                .collect();
+            let user_agent = headers
+                .iter()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("user-agent")
+                        .then(|| value.trim().to_owned())
+                })
+                .unwrap();
+            send.send(user_agent).unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nmode: rule",
+                )
+                .unwrap();
+        }
+    });
+    let get = |window: &WebviewWindow<MockRuntime>| {
+        read(window, "settings", json!({"kind":"get"})).unwrap()["settings"].clone()
+    };
+    let change = |expected: &Value, agent: Value| json!({"kind":"save","expected":expected,"patch":{"network":{"subscriptionUserAgent":agent}}});
+    let default = json!({"kind":"default"});
+    let custom = json!({"kind":"custom","value":"Acme/2.1 (desktop)"});
+    let (app, window, service) = profile_window(home.path(), dialogs.clone());
+    let initial = get(&window);
+    assert_eq!(initial["network"]["subscriptionUserAgent"], default);
+    let imported = write(
+        &window,
+        901,
+        "profiles",
+        json!({"kind":"import","items":[{"kind":"url","url":url}]}),
+    )
+    .unwrap();
+    assert_eq!(observed.recv_timeout(WAIT).unwrap(), "FlClashX");
+    let id = &imported["reply"]["results"][0]["profile"]["id"];
+    let refresh = json!({"kind":"refresh","ids":[id]});
+    let before = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap()["state"]["config"].clone();
+    let save = change(&initial["revision"], custom.clone());
+    let receipt = write(&window, 902, "settings", save.clone()).unwrap();
+    assert_eq!(receipt["reply"]["receipt"]["effect"], "liveUpdate");
+    assert_eq!(get(&window)["network"]["subscriptionUserAgent"], custom);
+    assert_eq!(
+        write(
+            &window,
+            903,
+            "settings",
+            change(&initial["revision"], default.clone())
+        )
+        .unwrap_err()["code"],
+        "version_conflict"
+    );
+    let revision = get(&window)["revision"].clone();
+    for (index, value) in ["", "bad\r\nX-Injected: true", &"A".repeat(257)]
+        .into_iter()
+        .enumerate()
+    {
+        let invalid = change(&revision, json!({"kind":"custom","value":value}));
+        assert_eq!(
+            write(&window, 920 + index as u16, "settings", invalid).unwrap_err()["field"],
+            "subscriptionUserAgent"
+        );
+    }
+    assert_eq!(get(&window)["revision"], revision);
+    let unchanged = write(
+        &window,
+        925,
+        "settings",
+        json!({"kind":"save","expected":revision,"patch":{"network":{}}}),
+    )
+    .unwrap();
+    assert_eq!(unchanged["reply"]["receipt"]["savedRevision"], revision);
+    let unsupported =
+        json!({"kind":"save","expected":revision,"patch":{"network":{"tun":true},"appearance":{}}});
+    assert_eq!(
+        write(&window, 926, "settings", unsupported).unwrap_err()["code"],
+        "unsupported_config"
+    );
+    let future = json!((revision.as_str().unwrap().parse::<u64>().unwrap() + 1).to_string());
+    let future_save = change(&future, custom.clone());
+    let rejected = write(&window, 927, "settings", future_save.clone()).unwrap_err();
+    assert_eq!(rejected["code"], "version_conflict");
+    write(&window, 904, "profiles", refresh.clone()).unwrap();
+    assert_eq!(observed.recv_timeout(WAIT).unwrap(), "Acme/2.1 (desktop)");
+    assert_eq!(
+        invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap()["state"]["config"],
+        before
+    );
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+    let (_app, window, service) = profile_window(home.path(), dialogs);
+    assert_eq!(
+        write(&window, 902, "settings", save.clone()).unwrap(),
+        receipt
+    );
+    write(&window, 905, "profiles", refresh.clone()).unwrap();
+    assert_eq!(observed.recv_timeout(WAIT).unwrap(), "Acme/2.1 (desktop)");
+    let reset = change(&revision, default.clone());
+    write(&window, 906, "settings", reset).unwrap();
+    assert_eq!(write(&window, 902, "settings", save).unwrap(), receipt);
+    assert_eq!(get(&window)["revision"], future);
+    assert_eq!(
+        write(&window, 927, "settings", future_save).unwrap_err(),
+        rejected
+    );
+    assert_eq!(get(&window)["network"]["subscriptionUserAgent"], default);
+    write(&window, 907, "profiles", refresh).unwrap();
+    assert_eq!(observed.recv_timeout(WAIT).unwrap(), "FlClashX");
+    server.join().unwrap();
+    block_on(service.shutdown()).unwrap();
+}
+
+#[test]
 fn diagnostic_host_opens_without_reading_a_damaged_profile() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("profile.yaml"), [0xff]).unwrap();
@@ -57,7 +187,14 @@ fn diagnostic_host_opens_without_reading_a_damaged_profile() {
             Err(error) => assert_eq!(error.code, ErrorCode::UnsupportedConfig),
             Ok(_) => panic!("diagnostic host started Core"),
         }
+        let query =
+            serde_json::from_value(json!({"kind":"settings","query":{"kind":"get"}})).unwrap();
+        assert_eq!(
+            service.read(query).await.err().unwrap().field.as_deref(),
+            Some("diagnosticMode")
+        );
         for (domain, action) in [
+            ("settings", json!({"kind":"save","expected":"1","patch":{}})),
             ("native", json!({"kind":"selectFile"})),
             ("backup", preview_action(&json!(Uuid::new_v4()))),
         ] {
@@ -524,6 +661,8 @@ fn diagnostic_transition_blocks_new_and_previously_authorized_legacy_operations(
     let pick = json!({"kind":"selectFile"});
     let picked = write(&window, 940, "native", pick.clone()).unwrap();
     let preview_action = preview_action(&picked["reply"]["grant"]);
+    let settings = json!({"kind":"save","expected":"1","patch":{}});
+    write(&window, 946, "settings", settings.clone()).unwrap();
     let preview = write(&window, 941, "backup", preview_action.clone()).unwrap();
     assert!(
         write(
@@ -534,7 +673,11 @@ fn diagnostic_transition_blocks_new_and_previously_authorized_legacy_operations(
         )
         .is_err()
     );
+    let error = read(&window, "settings", json!({"kind":"get"})).unwrap_err();
+    assert_eq!(error["field"], "diagnosticMode");
     for (id, domain, action) in [
+        (946, "settings", settings.clone()),
+        (947, "settings", settings),
         (940, "native", pick.clone()),
         (943, "native", pick),
         (941, "backup", preview_action.clone()),

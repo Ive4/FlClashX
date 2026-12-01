@@ -308,6 +308,8 @@ pub enum HomeSection {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NetworkSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub subscription_user_agent: Option<SubscriptionUserAgent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub system_proxy: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tun: Option<bool>,
@@ -315,6 +317,25 @@ pub struct NetworkSettings {
     pub vpn_http_proxy: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overrides: Option<SettingsOverrides>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SubscriptionUserAgent {
+    #[default]
+    Default,
+    Custom {
+        value: String,
+    },
+}
+
+impl SubscriptionUserAgent {
+    pub fn header_value(&self) -> &str {
+        match self {
+            Self::Default => "FlClashX",
+            Self::Custom { value } => value,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

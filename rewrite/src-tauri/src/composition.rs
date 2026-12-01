@@ -20,7 +20,8 @@ use flclash_contracts::{
     wire::{
         BackupAction, BackupReply, NativeAction, NativeReply, ProfileAction, ProfileQuery,
         ProfileReadReply, ProfileWriteReply, ReadReply, ReadRequest, RecordAction, RecordQuery,
-        RecordReadReply, RuntimeAction, RuntimeWriteReply, WriteAction, WriteReply, WriteRequest,
+        RecordReadReply, RuntimeAction, RuntimeWriteReply, SettingsAction, SettingsWriteReply,
+        WriteAction, WriteReply, WriteRequest,
     },
 };
 use flclash_core_adapter::{
@@ -139,6 +140,9 @@ impl DesktopService {
                 .map_err(|_| io::Error::other("Cannot open profile database"))?,
             ))
         };
+        if let Some(store) = &profiles {
+            profile_io.attach_settings(store);
+        }
         let profile_state = profiles
             .as_ref()
             .map(|store| store.profile_boot_state())
@@ -443,9 +447,19 @@ impl AppCommandService for DesktopService {
                 })
                 .await
             }
+            ReadRequest::Settings { .. } => {
+                let store = self.profiles()?;
+                let service = self.0.clone();
+                blocking(move || {
+                    service.require_regular_host()?;
+                    Ok(ReadReply::Settings {
+                        settings: store.subscription_settings()?,
+                    })
+                })
+                .await
+            }
             ReadRequest::Runtime { .. } => self.0.runtime().await,
             ReadRequest::Records { query } => self.0.records(query).await,
-            _ => Err(AppError::new(ErrorCode::UnsupportedConfig)),
         }
     }
 
@@ -486,6 +500,30 @@ impl DesktopService {
         );
         if needs_regular_host {
             self.0.require_regular_host()?;
+        }
+        if let WriteAction::Settings {
+            action: SettingsAction::Save { patch, expected },
+        } = request.action
+        {
+            let store = self.profiles()?;
+            let id = request.request_id;
+            let admission = self.admit_profile_write(&id)?;
+            let service = self.0.clone();
+            return blocking(move || {
+                let _admission = admission;
+                check_viewer(&service.host, viewer)?;
+                service.require_regular_host()?;
+                let receipt = store.save_subscription_settings(
+                    id,
+                    &expected,
+                    &patch,
+                    service.host.snapshot().state.config,
+                )?;
+                Ok(WriteReply::Settings {
+                    reply: SettingsWriteReply::Save { receipt },
+                })
+            })
+            .await;
         }
         if let WriteAction::Profiles { action } = request.action {
             return self.profile_write(request.request_id, action, viewer).await;

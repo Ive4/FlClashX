@@ -64,6 +64,12 @@ CREATE TABLE IF NOT EXISTS profile_cache (
 CREATE VIEW IF NOT EXISTS current_profile_cache AS
     SELECT * FROM profile_cache AS cache
     WHERE revision = (SELECT max(revision) FROM profile_cache WHERE profile_id = cache.profile_id);
+CREATE TABLE IF NOT EXISTS subscription_settings (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    revision INTEGER NOT NULL,
+    user_agent TEXT
+);
+INSERT OR IGNORE INTO subscription_settings (singleton, revision) VALUES (1, 1);
 CREATE TABLE IF NOT EXISTS profile_requests (
     id TEXT PRIMARY KEY,
     fingerprint BLOB NOT NULL,

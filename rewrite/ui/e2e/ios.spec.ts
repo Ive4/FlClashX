@@ -269,6 +269,26 @@ test('keeps the actual mode and settings after rejected writes', async ({ page }
   await expect(card.getByText('当前使用', { exact: true })).toBeVisible();
 });
 
+test('edits and resets the subscription User-Agent in connection controls', async ({ page }) => {
+  await page.goto('/settings/connection?fixture=connected');
+  const field = page.getByRole('textbox', { name: '订阅 User-Agent' });
+  const save = page.getByRole('button', { name: '保存', exact: true });
+  const reset = page.getByRole('button', { name: '恢复默认', exact: true });
+  await expect(field).toHaveValue('FlClashX');
+  await expect(reset).toBeDisabled();
+  await field.fill('   ');
+  await expect(save).toBeDisabled();
+  await reset.click();
+  await expect(field).toHaveValue('FlClashX');
+  await field.fill('Desktop/3.0');
+  await save.click();
+  await expect(save).toBeDisabled();
+  await expect(reset).toBeEnabled();
+  await reset.click();
+  await expect(field).toHaveValue('FlClashX');
+  await expect(reset).toBeDisabled();
+});
+
 test('reflects a saved appearance setting and can return to system mode', async ({ page }) => {
   const nav = page.getByRole('navigation', { name: '主导航' });
   await page.emulateMedia({ colorScheme: 'light' });

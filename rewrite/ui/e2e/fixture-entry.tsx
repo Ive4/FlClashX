@@ -147,7 +147,7 @@ let settings: SettingsState = {
   appearance: { theme: 'system' },
   applicationRules: { defaultRoute: { kind: 'profile' }, rules: [] },
   desktop: { runInBackground: true },
-  network: { systemProxy: initial.state.takeover.systemProxy === 'on', tun: initial.state.takeover.tun === 'on' },
+  network: { subscriptionUserAgent: { kind: 'default' }, systemProxy: initial.state.takeover.systemProxy === 'on', tun: initial.state.takeover.tun === 'on' },
   resources: { autoUpdate: false },
   revision: initialRevision(),
 };

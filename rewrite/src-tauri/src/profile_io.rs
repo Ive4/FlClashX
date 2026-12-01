@@ -3,7 +3,7 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant},
 };
 
@@ -55,6 +55,7 @@ impl ProfileDialogs for SystemProfileDialogs {
 
 #[derive(Default)]
 pub(crate) struct NativeProfileIo {
+    settings: OnceLock<Weak<flclash_config_data::ProfileStore>>,
     grants: Mutex<VecDeque<Grant>>,
 }
 
@@ -106,6 +107,12 @@ impl LegacyFile {
 }
 
 impl NativeProfileIo {
+    pub fn attach_settings(&self, store: &Arc<flclash_config_data::ProfileStore>) {
+        self.settings
+            .set(Arc::downgrade(store))
+            .expect("profile store attached once");
+    }
+
     pub fn grant(&self, path: PathBuf) -> Result<FileGrant, SourceAccessError> {
         let file = File::open(&path).map_err(|_| SourceAccessError::PermissionDenied)?;
         if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
@@ -181,7 +188,15 @@ fn entry(reference: &CredentialRef) -> Result<keyring::Entry, SourceAccessError>
 
 impl ProfileIo for NativeProfileIo {
     fn download_settings(&self, _: &Url) -> Result<DownloadSettings, SourceAccessError> {
-        Ok(DownloadSettings::direct("FlClashX".into()))
+        let agent = match self.settings.get() {
+            Some(store) => store
+                .upgrade()
+                .ok_or(SourceAccessError::Unavailable)?
+                .subscription_user_agent()
+                .map_err(|_| SourceAccessError::Unavailable)?,
+            None => Default::default(),
+        };
+        Ok(DownloadSettings::direct(agent.header_value().into()))
     }
 
     fn download(&self, request: DownloadRequest<'_>) -> Result<Download, SourceAccessError> {
