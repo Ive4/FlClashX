@@ -2,16 +2,17 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 
 import { newRequestId, type AppClient } from '../api/bridge';
-import type { AppError, RequestId, RestorePreview, RestoreReceipt } from '../api/generated';
+import type { AppError, RequestId, RestorePreview, RestoreReceipt, RestoreScope } from '../api/generated';
 import { isAppError } from '../api/generated.validators';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
+import { Switch } from '../components/ui/switch';
 import { PageTitle } from '../shell/AppShell';
 import { errorMessage } from '../shell/errors';
 
 type Stage = { kind: 'choose' | 'checking' | 'readFailed' }
   | { kind: 'preview'; preview: RestorePreview; confirmation: RequestId }
-  | { kind: 'done'; receipt: RestoreReceipt }
+  | { kind: 'done'; receipt: RestoreReceipt; scope: RestoreScope }
   | { kind: 'diagnostic' };
 
 function restoreError(reason: unknown) {
@@ -23,6 +24,7 @@ function restoreError(reason: unknown) {
       case 'legacyArchive': return '备份格式无效或内容损坏。请选择旧版 FlClash 导出的 tar.xz 或 ZIP 备份。';
       case 'legacyArchiveSize': return '备份超过可恢复的大小上限。';
       case 'legacyBackupVersion': return '此备份的数据版本暂不支持恢复。';
+      case 'legacySettingsArchive': return '请用 ZIP 或 tar.xz 备份恢复 User-Agent。';
       case 'legacySnapshot': return '请完全退出旧版 FlClash，再重新选择数据库';
       case 'previewId': return '预览已失效，请重新选择源文件';
       case 'legacyProfiles': return `配置 ${reason.profile_id ?? ''} 的 ID 或名称已存在，本次恢复已取消`;
@@ -38,6 +40,10 @@ function issueMessage(issue: AppError) {
   if (issue.field === 'legacySecureFiles') return '备份中的证书及其他受保护文件仍保存在原文件中。';
   if (issue.field === 'legacyOtherFiles') return '备份中的其他资源仍保存在原文件中。';
   if (issue.field === 'legacyLocalProfiles') return '备份中的本地文件和自定义配置仍保存在原文件中。';
+  if (issue.field === 'legacyUserAgentInvalid') return '备份中的 User-Agent 格式不支持，保留当前值。';
+  if (issue.field === 'legacyUserAgentMissing') return '备份未设置自定义 User-Agent，保留当前值。';
+  if (issue.field === 'legacyUserAgentPresets') return '自建的 User-Agent 预设仍保存在原备份中。';
+  if (issue.field === 'legacyUserAgentExisting') return '已保留当前自定义的 User-Agent。';
   return restoreError(issue);
 }
 
@@ -46,6 +52,7 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const [check, setCheck] = useState(0);
+  const [scope, setScope] = useState<RestoreScope>({ profiles: true, settings: false, applicationRules: false });
   const busy = useRef(false);
   const mounted = useRef(false);
   useLayoutEffect(() => {
@@ -92,7 +99,7 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
     if (!mounted.current || file.kind !== 'native' || file.reply.kind !== 'file' || !file.reply.grant) return;
     const result = await client.write({ requestId: newRequestId(), action: { kind: 'backup', action: {
       kind: 'preview', source: { kind: 'localFile', grant: file.reply.grant },
-      scope: { profiles: true, settings: false, applicationRules: false }, policy: 'keepExisting',
+      scope, policy: 'keepExisting',
     } } });
     if (mounted.current && result.kind === 'backup' && result.reply.kind === 'preview') {
       setStage({ kind: 'preview', preview: result.reply.preview, confirmation: newRequestId() });
@@ -106,10 +113,17 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
       kind: 'restore', request: { previewId, scope, policy, applicationRuleSyncMode: 'localOnly' },
     } } });
     if (mounted.current && result.kind === 'backup' && result.reply.kind === 'restore') {
-      setStage({ kind: 'done', receipt: result.reply.receipt });
+      setStage({ kind: 'done', receipt: result.reply.receipt, scope });
     }
   }
 
+  function chooseScope(field: 'profiles' | 'settings', value: boolean) {
+    setScope((previous) => ({ ...previous, [field]: value }));
+    setStage({ kind: 'choose' });
+    setError('');
+  }
+
+  const canChoose = enabled && !pending && (stage.kind === 'choose' || stage.kind === 'preview' || stage.kind === 'done');
   const issues = stage.kind === 'preview' ? stage.preview.issues : stage.kind === 'done' ? stage.receipt.issues : [];
   return <>
     <PageTitle back={{ to: '/settings', label: '设置' }}>恢复旧版订阅</PageTitle>
@@ -117,15 +131,40 @@ export function LegacyRestorePage({ client, enabled }: { client: AppClient; enab
       <p>选择旧版 FlClash 导出的 tar.xz 或 ZIP 备份。也可完全退出旧版 FlClash 后选择数据目录中的 database.sqlite。</p>
       {navigator.userAgent.includes('Windows') && <p className="ios-detail">Windows 默认位置为 <code>{'%APPDATA%\\com.follow\\clash\\database.sqlite'}</code>。</p>}
       <p className="ios-detail">备份支持普通和 age 加密订阅。直接选择数据库时，仅恢复 age 加密订阅。遇到相同的配置 ID 或名称时，整批恢复将取消。</p>
-      <Button variant="outline" disabled={!enabled || pending || (stage.kind === 'checking' || stage.kind === 'readFailed' || stage.kind === 'diagnostic')} onClick={() => void run(select)}>选择旧版数据库或备份</Button>
+      <div className="flex items-center justify-between gap-3">
+        <label htmlFor="restore-profiles">订阅和缓存</label>
+        <Switch
+          id="restore-profiles"
+          checked={scope.profiles}
+          disabled={!canChoose}
+          onCheckedChange={(value) => chooseScope('profiles', value)}
+        />
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <label htmlFor="restore-user-agent">订阅下载 User-Agent</label>
+        <Switch
+          id="restore-user-agent"
+          checked={scope.settings}
+          disabled={!canChoose}
+          onCheckedChange={(value) => chooseScope('settings', value)}
+        />
+      </div>
+      {scope.settings && <p className="ios-detail">当前使用默认值时可恢复备份中的 User-Agent。其他下载设置会保留。</p>}
+      <Button variant="outline" disabled={!canChoose || (!scope.profiles && !scope.settings)} onClick={() => void run(select)}>选择旧版数据库或备份</Button>
       {stage.kind === 'readFailed' && <Button variant="plain" onClick={() => setCheck((value) => value + 1)}>重新读取</Button>}
       {stage.kind === 'preview' && <>
-        <p role="status">可恢复 {stage.preview.compatibleProfileIds.length} 个订阅</p>
-        <Button disabled={!enabled || pending || !stage.preview.compatibleProfileIds.length} onClick={() => void run(confirm)}>确认恢复</Button>
+        {stage.preview.scope.profiles && <p role="status">可恢复 {stage.preview.compatibleProfileIds.length} 个订阅</p>}
+        <Button
+          disabled={!enabled || pending || (!stage.preview.scope.settings && !stage.preview.compatibleProfileIds.length)}
+          onClick={() => void run(confirm)}
+        >确认恢复</Button>
       </>}
       {stage.kind === 'done' && <>
-        <p role="status">已恢复 {stage.receipt.restoredProfileIds.length} 个订阅</p>
-        <Button asChild variant="outline"><Link to="/profiles">查看配置</Link></Button>
+        {stage.scope.profiles && <>
+          <p role="status">已恢复 {stage.receipt.restoredProfileIds.length} 个订阅</p>
+          <Button asChild variant="outline"><Link to="/profiles">查看配置</Link></Button>
+        </>}
+        {stage.scope.settings && <Button asChild variant="outline"><Link to="/settings/connection">查看当前 User-Agent</Link></Button>}
       </>}
       {issues.map((issue) => <p key={`${issue.field}:${issue.profile_id}`} role="status">{issueMessage(issue)}</p>)}
       {error && <p role="alert" className="text-error">{error}</p>}

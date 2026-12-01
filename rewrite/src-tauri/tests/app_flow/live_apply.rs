@@ -321,6 +321,15 @@ fn protected_draft_applies_ciphertext_and_reopens_without_plaintext_storage() {
     )
     .unwrap();
     let draft = config()["savedRevision"].clone();
+    let rotated = age::x25519::Identity::generate();
+    let rotated_identity = TestSecret::new(rotated.to_string().expose_secret());
+    let db = rusqlite::Connection::open(home.path().join("profiles.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE profile_cache SET credential = ?1",
+        [serde_json::to_string(&rotated_identity.reference).unwrap()],
+    )
+    .unwrap();
+    drop(db);
     write(&window, 1346, "profiles", apply(&approved, &draft)).unwrap();
     assert_eq!(config()["runningRevision"], draft);
     drop(tunnel(next, target));
@@ -364,5 +373,112 @@ fn protected_draft_applies_ciphertext_and_reopens_without_plaintext_storage() {
     write(&window, 1348, "runtime", on).unwrap();
     drop(tunnel(next, target));
     block_on(service.shutdown()).unwrap();
+    echo.abort();
+}
+
+#[test]
+#[ignore = "requires the verified packaged Core sidecar"]
+fn authored_http_provider_is_validated_and_applied_to_a_live_session() {
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().into(),
+        selections: Default::default(),
+    });
+    let ports: Vec<_> = (0..2)
+        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let old = ports[0].local_addr().unwrap();
+    let next = ports[1].local_addr().unwrap();
+    drop(ports);
+    let feed = block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let url = format!("http://{}/rules", feed.local_addr().unwrap());
+    let (received, requests) = mpsc::channel();
+    let peer = spawn(async move {
+        while let Ok((mut stream, _)) = feed.accept().await {
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+                assert!(request.len() < 8192);
+            }
+            assert!(request.starts_with(b"GET /rules "));
+            let rules = b"qa.invalid\n";
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                rules.len()
+            );
+            stream.write_all(header.as_bytes()).await.unwrap();
+            stream.write_all(rules).await.unwrap();
+            received.send(()).unwrap();
+        }
+    });
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    let initial = format!("mixed-port: {}\nrules: ['MATCH,DIRECT']", old.port());
+    let imported = write(
+        &window,
+        1360,
+        "profiles",
+        json!({
+            "kind":"import","items":[{"kind":"text","content":initial}]
+        }),
+    )
+    .unwrap();
+    let profile = &imported["reply"]["results"][0]["profile"];
+    let id = &profile["id"];
+    write(
+        &window,
+        1361,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[id]}),
+    )
+    .unwrap();
+    let config =
+        || invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap()["state"]["config"].clone();
+    let apply = |expected: &Value, revision: &Value| json!({"kind":"apply","expected":expected,"revision":revision});
+    let before = config()["savedRevision"].clone();
+    write(&window, 1362, "profiles", apply(&before, &before)).unwrap();
+    write(
+        &window,
+        1363,
+        "runtime",
+        json!({"kind":"setConnection","running":true}),
+    )
+    .unwrap();
+    let document = |provider: &str| {
+        format!(
+            "mixed-port: {}\nrule-providers:\n  draft-feed: {provider}\nrules: ['RULE-SET,draft-feed,DIRECT','MATCH,DIRECT']",
+            next.port()
+        )
+    };
+    let save = |request, expected: &Value, content: String| {
+        write(&window, request, "profiles", json!({
+        "kind":"saveDraft","id":id,"expected":expected,
+        "draft":{"label":"Provider fixture","format":"yaml","content":content,"resources":[]}
+    })).unwrap()
+    };
+    let allowed =
+        format!("{{type: http, behavior: domain, format: text, url: '{url}', interval: 3600}}");
+    let accepted = save(1364, &profile["draftRevision"], document(&allowed));
+    let approved = config()["savedRevision"].clone();
+    write(&window, 1365, "profiles", apply(&before, &approved)).unwrap();
+    requests.recv_timeout(WAIT).unwrap();
+
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = super::peer(probe);
+    drop(tunnel(next, target));
+    assert!(TcpStream::connect(old).is_err());
+    let file = "{type: file, behavior: domain, format: text, path: 'ungranted.txt'}";
+    save(
+        1366,
+        &accepted["reply"]["profile"]["draftRevision"],
+        document(file),
+    );
+    let rejected = config()["savedRevision"].clone();
+    let error = write(&window, 1367, "profiles", apply(&approved, &rejected)).unwrap_err();
+    assert_eq!(error["field"], "resources");
+    assert_eq!(config()["runningRevision"], approved);
+    drop(tunnel(next, target));
+    block_on(service.shutdown()).unwrap();
+    peer.abort();
     echo.abort();
 }

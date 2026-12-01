@@ -685,16 +685,21 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       const previewId = '43e2c7ba-de31-4a35-935e-0272b91be083';
       if (!isRestorePreviewId(previewId)) throw new Error('Invalid restore fixture');
       const ids = [hongKong.group.sourceId, tokyo.group.sourceId];
-      const issues = [{ ...contractError('permission_denied'), field: 'ageCredential', profile_id: tokyo.group.sourceId }];
+      const profileIssue = { ...contractError('permission_denied'), field: 'ageCredential', profile_id: tokyo.group.sourceId };
+      const presetIssue = { ...contractError('unsupported_config'), field: 'legacyUserAgentPresets' };
       if (action.action.kind === 'preview' && action.action.source.kind === 'localFile') {
         const { scope, policy } = action.action;
         return { kind: 'backup', reply: { kind: 'preview', preview: {
-          previewId, scope, policy, compatibleProfileIds: ids, availableRuleSyncModes: ['localOnly'], retainedDestinationRules: 0, issues,
+          previewId, scope, policy, compatibleProfileIds: scope.profiles ? ids : [],
+          availableRuleSyncModes: ['localOnly'], retainedDestinationRules: 0,
+          issues: [...(scope.profiles ? [profileIssue] : []), ...(scope.settings ? [presetIssue] : [])],
         } } };
       }
       if (action.action.kind === 'restore' && action.action.request.previewId === previewId) {
+        const { scope } = action.action.request;
         return { kind: 'backup', reply: { kind: 'restore', receipt: {
-          previewId, savedRevision: initialRevision(), restoredProfileIds: ids, issues,
+          previewId, savedRevision: initialRevision(), restoredProfileIds: scope.profiles ? ids : [],
+          issues: [...(scope.profiles ? [profileIssue] : []), ...(scope.settings ? [presetIssue] : [])],
         } } };
       }
       throw contractError('unsupported_config');

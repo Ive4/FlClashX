@@ -102,22 +102,7 @@ impl Sidecar {
         let result = async {
             let rpc = connect_ephemeral(endpoint, pid, validation_home.path()).await?;
             let candidate = prepare_loopback(rpc.clone(), inputs).await?;
-            for id in authored {
-                if let Some(issue) = candidate
-                    .issues
-                    .iter()
-                    .find(|issue| issue.profile_id.as_ref() == Some(id))
-                {
-                    return Err(issue.clone());
-                }
-                if !candidate.active_source_ids.contains(id) {
-                    return Err(AppError {
-                        field: Some("sources".into()),
-                        profile_id: Some(id.clone()),
-                        ..AppError::new(ErrorCode::ValidationFailed)
-                    });
-                }
-            }
+            require_authored_sources(&candidate, authored)?;
             let document: Value = serde_json::from_str(&candidate.compiled_content)
                 .map_err(|_| RpcError::Protocol)?;
             if rpc
@@ -139,6 +124,29 @@ impl Sidecar {
             .map_err(|_| AppError::from(RpcError::Transport));
         result.and(exited)
     }
+}
+
+pub(crate) fn require_authored_sources(
+    candidate: &PreparedConfig,
+    authored: &[ProfileId],
+) -> Result<(), AppError> {
+    for id in authored {
+        if let Some(issue) = candidate
+            .issues
+            .iter()
+            .find(|issue| issue.profile_id.as_ref() == Some(id))
+        {
+            return Err(issue.clone());
+        }
+        if !candidate.active_source_ids.contains(id) {
+            return Err(AppError {
+                field: Some("sources".into()),
+                profile_id: Some(id.clone()),
+                ..AppError::new(ErrorCode::ValidationFailed)
+            });
+        }
+    }
+    Ok(())
 }
 
 async fn connect_ephemeral(

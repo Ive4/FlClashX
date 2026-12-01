@@ -277,6 +277,7 @@ impl ProfileStore {
         db(tx.execute_batch(PROFILE_CONFIG_SCHEMA))?;
         add_text_column(&tx, "profile_config_versions", "latest_apply")?;
         drafts::install_schema(&tx)?;
+        add_text_column(&tx, "profile_drafts", "credential")?;
         if !column_exists(&tx, "profile_applied_sources", "draft_revision")? {
             db(tx.execute_batch(
                 "ALTER TABLE profile_applied_sources ADD COLUMN draft_revision INTEGER;
@@ -284,6 +285,7 @@ impl ProfileStore {
                  ALTER TABLE profile_applied_sources ADD COLUMN draft_content TEXT;",
             ))?;
         }
+        add_text_column(&tx, "profile_applied_sources", "draft_credential")?;
         db(tx.commit())?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -397,6 +399,18 @@ impl ProfileStore {
         overrides: SettingsOverrides,
         application_rules: ApplicationRules,
     ) -> Result<(ProfileInputs, Vec<ProfileId>), AppError> {
+        let (inputs, authored, _) =
+            self.apply_candidate(revision, overrides, application_rules, false)?;
+        Ok((inputs, authored))
+    }
+
+    pub fn apply_candidate(
+        &self,
+        revision: &ProfileRevision,
+        overrides: SettingsOverrides,
+        application_rules: ApplicationRules,
+        running: bool,
+    ) -> Result<(ProfileInputs, Vec<ProfileId>, bool), AppError> {
         let profiles = self.read(|connection| {
             let tx = db(connection.unchecked_transaction())?;
             let (saved, _) = config_revisions(&tx)?;
@@ -406,6 +420,7 @@ impl ProfileStore {
             let sql = format!(
                 "SELECT {CACHE_FIELDS}, p.id, p.enabled_order, e.revision AS draft_revision,
                     e.format AS draft_format, e.content AS draft_content, e.resources AS draft_resources,
+                    e.credential AS draft_credential,
                     p.age_credential IS NOT NULL AS has_age_key, p.effective_draft_revision
                  {PROFILE_JOIN} {EFFECTIVE_DRAFT_JOIN}
                  WHERE p.enabled_order IS NOT NULL ORDER BY p.position, p.id"
@@ -420,6 +435,7 @@ impl ProfileStore {
             })
         })?;
         let mut authored = Vec::new();
+        let mut needs_provider_payloads = false;
         let mut candidates = Vec::with_capacity(profiles.len());
         for (mut profile, has_age_key, resources, effective) in profiles {
             if effective == Some(DRAFT_CONFIRMATION_PENDING) {
@@ -429,9 +445,13 @@ impl ProfileStore {
                 let validated = self.validate_authored_draft(
                     draft,
                     profile.cache.as_ref(),
+                    profile.draft_credential.as_ref(),
                     has_age_key,
                     resources,
+                    running,
                 )?;
+                needs_provider_payloads |=
+                    validated.counts.proxy_providers > 0 || validated.counts.rule_providers > 0;
                 draft.content = validated.content;
                 authored.push(profile.id.clone());
             }
@@ -439,15 +459,17 @@ impl ProfileStore {
         }
         let inputs =
             self.resolve_inputs(revision.clone(), overrides, application_rules, candidates)?;
-        Ok((inputs, authored))
+        Ok((inputs, authored, needs_provider_payloads))
     }
 
     fn validate_authored_draft(
         &self,
         draft: &ConfigSource,
         cache: Option<&CachedProfile>,
+        draft_credential: Option<&CredentialRef>,
         has_age_key: bool,
         resources: Option<Vec<ResourceRef>>,
+        running: bool,
     ) -> Result<ValidatedSource, AppError> {
         let unsupported = |field: &str| AppError {
             field: Some(field.into()),
@@ -466,11 +488,48 @@ impl ProfileStore {
         if draft.format != ConfigFormat::Yaml || cache.format != ConfigFormat::Yaml {
             return Err(unsupported("format"));
         }
-        let source = self.validate_draft_payload(draft, cache.credential.as_ref())?;
-        if source.counts.proxy_providers > 0
-            || source.counts.rule_providers > 0
-            || resources.is_some_and(|items| !items.is_empty())
-        {
+        let source =
+            self.validate_draft_payload(draft, draft_credential.or(cache.credential.as_ref()))?;
+        if resources.is_some_and(|items| !items.is_empty()) {
+            return Err(unsupported("resources"));
+        }
+        if running {
+            let document = self
+                .codec
+                .parse_yaml(&source.content)
+                .map_err(|_| profile_error(invalid("content"), &draft.id))?;
+            if document["interface-name"]
+                .as_str()
+                .is_some_and(|name| !name.is_empty())
+            {
+                return Err(unsupported("interface-name"));
+            }
+            if document["proxies"]
+                .as_array()
+                .is_some_and(|proxies| proxies.iter().any(|proxy| !proxy["plugin"].is_null()))
+            {
+                return Err(unsupported("proxies.plugin"));
+            }
+            if document["proxy-providers"]
+                .as_object()
+                .is_some_and(|providers| !providers.is_empty())
+                || document["rule-providers"]
+                    .as_object()
+                    .is_some_and(|providers| {
+                        providers.values().any(|provider| {
+                            !matches!(provider["type"].as_str(), Some("http" | "inline"))
+                        })
+                    })
+            {
+                return Err(unsupported("resources"));
+            }
+            if ["mmdb-path", "asn-path", "geosite-path"]
+                .iter()
+                .any(|path| !document["geodata"][*path].is_null())
+            {
+                return Err(unsupported("resources"));
+            }
+        } else if source.counts.proxy_providers > 0 || source.counts.rule_providers > 0 {
             return Err(unsupported("resources"));
         }
         Ok(source)
@@ -537,7 +596,7 @@ impl ProfileStore {
     ) -> Result<Option<ProfileInputs>, AppError> {
         let (revision, profiles) = self.read(|connection| {
             let sql = format!(
-                "SELECT {CACHE_FIELDS}, c.id, c.enabled_order, draft_revision, draft_format, draft_content
+                "SELECT {CACHE_FIELDS}, c.id, c.enabled_order, draft_revision, draft_format, draft_content, draft_credential
                  FROM profile_applied_sources AS c ORDER BY c.position, c.id"
             );
             let tx = db(connection.unchecked_transaction())?;
@@ -581,8 +640,8 @@ impl ProfileStore {
                     &format!(
                         "INSERT INTO profile_applied_sources (id, enabled_order, position,
                              revision, format, original, content, hash, counts, resources, credential,
-                             proxy_password, draft_revision, draft_format, draft_content)
-                         SELECT p.id, p.enabled_order, p.position, {CACHE_FIELDS}, e.revision, e.format, e.content
+                             proxy_password, draft_revision, draft_format, draft_content, draft_credential)
+                         SELECT p.id, p.enabled_order, p.position, {CACHE_FIELDS}, e.revision, e.format, e.content, e.credential
                          {PROFILE_JOIN} {EFFECTIVE_DRAFT_JOIN} WHERE p.enabled_order IS NOT NULL"
                     ),
                     [],
@@ -618,11 +677,14 @@ impl ProfileStore {
             order,
             cache,
             draft,
+            draft_credential,
         } in profiles
         {
             if let Some(mut draft) = draft {
                 if is_age(draft.content.as_bytes()) {
-                    let credential = cache.as_ref().and_then(|cache| cache.credential.as_ref());
+                    let credential = draft_credential
+                        .as_ref()
+                        .or_else(|| cache.as_ref().and_then(|cache| cache.credential.as_ref()));
                     draft.content = self.validate_draft_payload(&draft, credential)?.content;
                 }
                 sources.push(draft);
@@ -1156,6 +1218,7 @@ struct InputRow {
     order: i64,
     cache: Option<CachedProfile>,
     draft: Option<ConfigSource>,
+    draft_credential: Option<CredentialRef>,
 }
 
 fn input_row(row: &Row<'_>) -> rusqlite::Result<InputRow> {
@@ -1170,12 +1233,14 @@ fn input_row(row: &Row<'_>) -> rusqlite::Result<InputRow> {
         order,
         cache,
         draft: None,
+        draft_credential: None,
     })
 }
 
 fn input_with_draft(row: &Row<'_>) -> rusqlite::Result<InputRow> {
     let mut profile = input_row(row)?;
     if let Some(revision) = row.get::<_, Option<i64>>("draft_revision")? {
+        profile.draft_credential = json_column(row, "draft_credential")?;
         profile.draft = Some(ConfigSource {
             id: profile.id.clone(),
             revision: ProfileRevision(revision.to_string()),

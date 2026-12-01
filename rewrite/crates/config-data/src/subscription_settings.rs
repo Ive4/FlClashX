@@ -37,6 +37,34 @@ fn current(connection: &Connection) -> Result<SavedSettings, AppError> {
     ))
 }
 
+pub(crate) fn valid_user_agent(value: &str) -> bool {
+    value.len() <= 256
+        && !value.trim().is_empty()
+        && value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+}
+
+pub(crate) fn restore_legacy_user_agent(
+    connection: &Connection,
+    expected: &ProfileRevision,
+    source: Option<&str>,
+) -> Result<bool, AppError> {
+    let settings = current(connection)?;
+    if settings.revision.to_string() != expected.0 {
+        return Err(conflict("previewId"));
+    }
+    let Some(source) = source else {
+        return Ok(false);
+    };
+    if let SubscriptionUserAgent::Custom { value } = settings.agent {
+        return Ok(value != source);
+    }
+    db(connection.execute(
+        "UPDATE subscription_settings SET revision = revision + 1, user_agent = ?1 WHERE singleton = 1",
+        [source],
+    ))?;
+    Ok(false)
+}
+
 fn update(
     mut current: SavedSettings,
     patch: &SettingsPatch,
@@ -65,9 +93,7 @@ fn update(
         };
         if let Some(agent) = subscription_user_agent {
             if let SubscriptionUserAgent::Custom { value } = agent
-                && (value.len() > 256
-                    || value.trim().is_empty()
-                    || !value.bytes().all(|byte| (0x20..=0x7e).contains(&byte)))
+                && !valid_user_agent(value)
             {
                 return Err(invalid("subscriptionUserAgent"));
             }

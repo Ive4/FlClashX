@@ -992,8 +992,8 @@ fn legacy_restore_rejects_replaced_grants_archives_and_unsupported_options() {
     unknown["policy"] = json!("keepExisting");
     unknown["scope"]["settings"] = json!(true);
     assert_eq!(
-        write(&window, 914, "backup", unknown.clone()).unwrap_err()["code"],
-        "unsupported_config"
+        write(&window, 914, "backup", unknown.clone()).unwrap_err()["field"],
+        "fileGrant"
     );
     unknown["scope"]["settings"] = json!(false);
     unknown["source"] = json!({"kind":"cloudAccount","accountId":Uuid::new_v4()});

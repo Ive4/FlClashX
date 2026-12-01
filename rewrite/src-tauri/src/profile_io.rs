@@ -222,6 +222,7 @@ impl NativeProfileIo {
         &self,
         token: &FileGrant,
         codec: ProfileCodec,
+        include_profiles: bool,
     ) -> Result<LegacyAgeMigration, AppError> {
         let (file, binding) = {
             let mut grants = self.grants.lock().unwrap();
@@ -237,16 +238,29 @@ impl NativeProfileIo {
         };
         let Some(binding) = binding else {
             let before = file.metadata().map_err(|_| grant_error())?;
-            let archive = LegacyArchive::read(FileReader {
-                file: file.clone(),
-                offset: 0,
-            })?;
+            let archive = LegacyArchive::read_selected(
+                FileReader {
+                    file: file.clone(),
+                    offset: 0,
+                },
+                include_profiles,
+            )?;
             let after = file.metadata().map_err(|_| grant_error())?;
             if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
                 return Err(grant_error());
             }
-            return LegacyAgeMigration::stage_archive(&archive, codec);
+            return if include_profiles {
+                LegacyAgeMigration::stage_archive(&archive, codec)
+            } else {
+                LegacyAgeMigration::stage_archive_settings(&archive)
+            };
         };
+        if !include_profiles {
+            return Err(AppError {
+                field: Some("legacySettingsArchive".into()),
+                ..AppError::new(ErrorCode::UnsupportedConfig)
+            });
+        }
         binding.verify()?;
         let snapshot = LegacyAgeMigration::stage_selected(
             &binding.root,

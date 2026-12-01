@@ -25,7 +25,8 @@ struct Pending {
     id: RestorePreviewId,
     expires: Instant,
     migration: Arc<LegacyAgeMigration>,
-    revision: ProfileRevision,
+    profile_revision: Option<ProfileRevision>,
+    settings_revision: Option<ProfileRevision>,
     scope: RestoreScope,
     policy: ConflictPolicy,
     timer: tokio::task::JoinHandle<()>,
@@ -38,8 +39,7 @@ impl Drop for Pending {
 }
 
 fn supported(scope: &RestoreScope, policy: ConflictPolicy) -> Result<(), AppError> {
-    if scope.profiles
-        && !scope.settings
+    if (scope.profiles || scope.settings)
         && !scope.application_rules
         && policy == ConflictPolicy::KeepExisting
     {
@@ -61,7 +61,7 @@ impl LegacyRestores {
     pub fn preview(
         self: &Arc<Self>,
         io: &NativeProfileIo,
-        revision: ProfileRevision,
+        store: &ProfileStore,
         source: BackupLocation,
         scope: RestoreScope,
         policy: ConflictPolicy,
@@ -71,12 +71,30 @@ impl LegacyRestores {
             return Err(AppError::new(ErrorCode::UnsupportedConfig));
         };
         self.0.lock().unwrap().take();
-        let migration = io.stage_legacy(&grant, profile_codec())?;
-        let staged = migration.preview();
+        let migration = io.stage_legacy(&grant, profile_codec(), scope.profiles)?;
+        let settings_revision = if scope.settings {
+            migration.validate_archive_settings()?;
+            Some(store.settings()?.revision)
+        } else {
+            None
+        };
+        let profile_revision = scope
+            .profiles
+            .then(|| {
+                store
+                    .profile_config_revisions()
+                    .map(|revisions| revisions.0)
+            })
+            .transpose()?;
         let preview_id = RestorePreviewId(Uuid::new_v4());
         let mut compatible_profile_ids = Vec::new();
-        let mut issues = migration.archive_issues();
-        for profile in staged.profiles {
+        let mut issues = migration.archive_issues(scope.settings);
+        for profile in migration
+            .preview()
+            .profiles
+            .into_iter()
+            .filter(|_| scope.profiles)
+        {
             if profile.needs_age_identity {
                 issues.push(AppError {
                     field: Some("ageCredential".into()),
@@ -102,7 +120,8 @@ impl LegacyRestores {
             id: preview_id.clone(),
             expires,
             migration: Arc::new(migration),
-            revision,
+            profile_revision,
+            settings_revision,
             scope: scope.clone(),
             policy,
             timer,
@@ -142,15 +161,25 @@ impl LegacyRestores {
         if request.application_rule_sync_mode != ApplicationRuleSyncMode::LocalOnly {
             return Err(AppError::new(ErrorCode::UnsupportedConfig));
         }
-        let (migration, revision) = {
+        let (migration, profile_revision, settings_revision) = {
             let slot = self.0.lock().unwrap();
             let pending = self.current(&slot, &request.preview_id)?;
             if pending.scope != request.scope || pending.policy != request.policy {
                 return Err(stale_preview());
             }
-            (pending.migration.clone(), pending.revision.clone())
+            (
+                pending.migration.clone(),
+                pending.profile_revision.clone(),
+                pending.settings_revision.clone(),
+            )
         };
-        let receipt = store.restore_legacy_age_profiles(id, request, &migration, &revision)?;
+        let receipt = store.restore_legacy_age_profiles(
+            id,
+            request,
+            &migration,
+            profile_revision.as_ref(),
+            settings_revision.as_ref(),
+        )?;
         self.0.lock().unwrap().take();
         Ok(receipt)
     }

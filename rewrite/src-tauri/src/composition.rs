@@ -40,7 +40,7 @@ use crate::{
     AppCommandService,
     legacy_restore::LegacyRestores,
     profile_io::{NativeProfileIo, ProfileDialogs, SystemProfileDialogs},
-    sidecar::{LeaseRpc, Sidecar, prepare_loopback},
+    sidecar::{LeaseRpc, Sidecar, prepare_loopback, require_authored_sources},
     subscription_scheduler::SubscriptionScheduler,
 };
 
@@ -523,8 +523,12 @@ fn apply_profile(
         return Ok(receipt);
     }
     let pending = host.reserve_profile_apply(expected, revision)?;
-    let (inputs, authored) =
-        store.stopped_apply_candidate(revision, Default::default(), profile_rules())?;
+    let (inputs, authored, needs_provider_payloads) = store.apply_candidate(
+        revision,
+        Default::default(),
+        profile_rules(),
+        pending.live().is_some(),
+    )?;
     let primary = inputs
         .enabled_ids
         .first()
@@ -542,7 +546,16 @@ fn apply_profile(
     }
     if pending.live().is_some() {
         return tokio::runtime::Handle::current().block_on(apply_running_profile(
-            host, store, core, pending, primary, id, expected, inputs, &authored,
+            host,
+            store,
+            core,
+            pending,
+            primary,
+            id,
+            expected,
+            inputs,
+            &authored,
+            needs_provider_payloads,
         ));
     }
     if !authored.is_empty() {
@@ -564,8 +577,9 @@ async fn apply_running_profile(
     expected: &ProfileRevision,
     inputs: ProfileInputs,
     authored: &[ProfileId],
+    needs_provider_payloads: bool,
 ) -> Result<ApplyReceipt, AppError> {
-    if !authored.is_empty() {
+    if !authored.is_empty() && !needs_provider_payloads {
         core.validate_stopped_profile(inputs.clone(), authored)
             .await?;
     }
@@ -574,9 +588,18 @@ async fn apply_running_profile(
     host.confirm_core(live, None)?;
     let rpc = core.rpc(Some(live.lease.pid)).await?;
     let client = RustCoreClient::new(rpc.clone());
-    let candidate = prepare_loopback(rpc.clone(), inputs).await?;
-    host.confirm_core(live, None)?;
     let fault = || host.observe(HostStateEvent::CoreDisconnected(live.lease.clone()));
+    let candidate = match prepare_loopback(rpc.clone(), inputs).await {
+        Ok(candidate) => candidate,
+        Err(error) => {
+            if rpc.disconnected() {
+                fault();
+            }
+            return Err(error);
+        }
+    };
+    require_authored_sources(&candidate, authored)?;
+    host.confirm_core(live, None)?;
     let receipt = match client
         .activate_provisionally(expected.clone(), candidate)
         .await
@@ -978,7 +1001,7 @@ impl DesktopService {
                                     service.require_regular_host()?;
                                     let preview = service.restores.preview(
                                         &service.profile_io,
-                                        store.profile_config_revisions()?.0,
+                                        &store,
                                         source,
                                         scope,
                                         policy,

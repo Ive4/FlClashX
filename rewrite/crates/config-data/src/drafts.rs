@@ -6,7 +6,7 @@ use crate::{
         unique_label,
     },
     requests::RequestBatch,
-    sources::{AGE_ARMOR_HEADER, AGE_BINARY_HEADER, check_size, clean_label, invalid},
+    sources::{AGE_ARMOR_HEADER, AGE_BINARY_HEADER, check_size, clean_label, invalid, is_age},
 };
 use flclash_contracts::{
     config::{ProfileDetail, ProfileDraft, ProfileSummary, ResourceRef},
@@ -212,10 +212,11 @@ impl ProfileStore {
 
             let sql = format!(
                 "SELECT {DRAFT_FIELDS}, coalesce(d.resources, c.resources) AS resources,
-                    {EDITOR_CONTENT} AS content, p.effective_draft_revision
+                    {EDITOR_CONTENT} AS content, p.effective_draft_revision,
+                    d.credential AS draft_credential, c.credential AS cache_credential
                  {PROFILE_JOIN} {DRAFT_JOIN} WHERE p.id = ?1"
             );
-            let (summary, previous, effective) = db(tx
+            let (summary, previous, effective, draft_credential, cache_credential) = db(tx
                 .query_row(
                     &sql,
                     params![number, AGE_ARMOR_HEADER, AGE_BINARY_HEADER],
@@ -224,6 +225,8 @@ impl ProfileStore {
                             summary_row(row)?,
                             draft_row(row)?,
                             row.get::<_, Option<i64>>("effective_draft_revision")?,
+                            row.get::<_, Option<String>>("draft_credential")?,
+                            row.get::<_, Option<String>>("cache_credential")?,
                         ))
                     },
                 )
@@ -251,9 +254,19 @@ impl ProfileStore {
                     .iter()
                     .filter(|item| known.insert((&item.provider, mem::discriminant(&item.kind)))),
             );
+            let content_changed = !editor_lines(&previous.content).eq(editor_lines(&draft.content));
+            let credential = if is_age(draft.content.as_bytes()) {
+                if content_changed {
+                    cache_credential
+                } else {
+                    draft_credential.or(cache_credential)
+                }
+            } else {
+                None
+            };
             let config_changed = effective == Some(DRAFT_CONFIRMATION_PENDING)
                 || previous.format != draft.format
-                || !editor_lines(&previous.content).eq(editor_lines(&draft.content))
+                || content_changed
                 || retained.len() != previous.resources.len();
             let resources = json_encode(&retained)?;
             db(tx.execute(
@@ -272,9 +285,9 @@ impl ProfileStore {
                 ))?;
             }
             db(tx.execute(
-                "INSERT INTO profile_drafts (profile_id, revision, label, format, content, resources)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![number, revision, label, encode_format(draft.format), draft.content, resources],
+                "INSERT INTO profile_drafts (profile_id, revision, label, format, content, resources, credential)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![number, revision, label, encode_format(draft.format), draft.content, resources, credential],
             ))?;
             let summary = ProfileSummary {
                 id: summary.id,
@@ -310,8 +323,8 @@ pub(crate) fn rename(
     let current = decimal_number(&current_revision.0).ok_or_else(storage_error)?;
     let next = next_revision(current)?;
     let saved = db(tx.execute(
-        "INSERT INTO profile_drafts (profile_id, revision, label, format, content, resources)
-         SELECT profile_id, ?1, ?2, format, content, resources FROM profile_drafts
+        "INSERT INTO profile_drafts (profile_id, revision, label, format, content, resources, credential)
+         SELECT profile_id, ?1, ?2, format, content, resources, credential FROM profile_drafts
          WHERE profile_id = ?3 AND revision = ?4",
         params![next, label, number, current],
     ))?;

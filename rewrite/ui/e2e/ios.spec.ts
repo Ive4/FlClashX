@@ -664,6 +664,24 @@ test('previews legacy age subscriptions and confirms restoration explicitly', as
   await expect(page.getByRole('button', { name: '确认恢复' })).toHaveCount(0);
 });
 
+test('opts into restoring the legacy subscription User-Agent alone', async ({ page }) => {
+  await page.goto('/settings/legacy-restore?fixture=connected');
+  const profiles = page.getByRole('switch', { name: '订阅和缓存' });
+  const userAgent = page.getByRole('switch', { name: '订阅下载 User-Agent' });
+  await expect(profiles).toBeChecked();
+  await expect(userAgent).not.toBeChecked();
+  await profiles.click();
+  await expect(page.getByRole('button', { name: '选择旧版数据库或备份' })).toBeDisabled();
+  await userAgent.click();
+  await page.getByRole('button', { name: '选择旧版数据库或备份' }).click();
+  await expect(page.getByText('可恢复 2 个订阅')).toHaveCount(0);
+  const omission = page.getByText('自建的 User-Agent 预设仍保存在原备份中。');
+  await expect(omission).toBeVisible();
+  await page.getByRole('button', { name: '确认恢复' }).click();
+  await expect(page.getByRole('link', { name: '查看当前 User-Agent' })).toBeVisible();
+  await expect(omission).toBeVisible();
+});
+
 test('disables legacy restore when the profile store is unavailable in diagnostic mode', async ({ page }) => {
   await page.goto('/settings/legacy-restore?fixture=diagnosticSafe');
   await expect(page.getByRole('alert')).toHaveText('诊断模式下无法恢复订阅。请以常规模式重新打开应用。');

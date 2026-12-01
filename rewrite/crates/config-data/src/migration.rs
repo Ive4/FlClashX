@@ -7,6 +7,7 @@ use crate::{
     },
     requests::RequestBatch,
     sources::{MAX_PROFILE_BYTES, ValidatedSource, bounded_read, invalid, is_age},
+    subscription_settings::{restore_legacy_user_agent, valid_user_agent},
 };
 use flclash_contracts::{
     backup::{RestoreReceipt, RestoreRequest},
@@ -36,8 +37,60 @@ pub struct LegacyAgeMigration {
     schema: i64,
     profiles: Vec<LegacyProfile>,
     enabled_ids: Vec<ProfileId>,
-    archive_omissions: Option<crate::LegacyArchiveOmissions>,
+    archive: Option<ArchivePreferences>,
     omitted_local_profiles: bool,
+}
+
+struct ArchivePreferences {
+    omissions: crate::LegacyArchiveOmissions,
+    user_agent: Option<String>,
+    invalid_user_agent: bool,
+    omitted_presets: bool,
+}
+
+impl ArchivePreferences {
+    fn from_config(config: &BackupConfig, omissions: crate::LegacyArchiveOmissions) -> Self {
+        const BUILTINS: &[&str] = &["clash-verge/v2.4.2", "ClashforWindows/0.19.23"];
+        let header = config.patch_clash_config.get("global-ua");
+        let selected = header.and_then(serde_json::Value::as_str).map(str::trim);
+        let user_agent = selected
+            .filter(|value| valid_user_agent(value))
+            .map(str::to_owned);
+        let invalid_user_agent = header.is_some_and(|value| !value.is_null())
+            && selected != Some("")
+            && user_agent.is_none();
+        let custom = |value: &serde_json::Value| {
+            value
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|value| !value.is_empty() && !BUILTINS.contains(&value))
+        };
+        let omitted_presets = match config.app_setting_props.get("userAgents") {
+            Some(presets) => presets
+                .as_array()
+                .is_some_and(|items| items.iter().any(custom)),
+            None => config
+                .app_setting_props
+                .get("customUserAgent")
+                .is_some_and(custom),
+        };
+        Self {
+            omissions,
+            user_agent,
+            invalid_user_agent,
+            omitted_presets,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupConfig {
+    version: u64,
+    #[serde(default)]
+    patch_clash_config: serde_json::Value,
+    #[serde(default)]
+    app_setting_props: serde_json::Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,21 +161,37 @@ impl LegacyAgeMigration {
     ) -> Result<Self, AppError> {
         let directory =
             fs::canonicalize(archive.directory()).map_err(|_| invalid("legacyDirectory"))?;
+        let preferences = Self::archive_preferences(archive, &directory)?;
+        let file = legacy_file(&directory, DATABASE)?.ok_or_else(|| invalid("legacyDatabase"))?;
+        let mut staged = Self::stage_profiles(&directory, file, codec, true)?;
+        staged.archive = Some(preferences);
+        Ok(staged)
+    }
+
+    pub fn stage_archive_settings(archive: &crate::LegacyArchive) -> Result<Self, AppError> {
+        let directory =
+            fs::canonicalize(archive.directory()).map_err(|_| invalid("legacyDirectory"))?;
+        Ok(Self {
+            schema: 0,
+            profiles: Vec::new(),
+            enabled_ids: Vec::new(),
+            archive: Some(Self::archive_preferences(archive, &directory)?),
+            omitted_local_profiles: false,
+        })
+    }
+
+    fn archive_preferences(
+        archive: &crate::LegacyArchive,
+        directory: &Path,
+    ) -> Result<ArchivePreferences, AppError> {
         let settings =
-            legacy_file(&directory, "config.json")?.ok_or_else(|| invalid("legacyArchive"))?;
-        #[derive(Deserialize)]
-        struct BackupVersion {
-            version: u64,
-        }
-        let config: BackupVersion = serde_json::from_reader(std::io::BufReader::new(settings))
+            legacy_file(directory, "config.json")?.ok_or_else(|| invalid("legacyArchive"))?;
+        let config: BackupConfig = serde_json::from_reader(std::io::BufReader::new(settings))
             .map_err(|_| invalid("legacyArchive"))?;
         if config.version != 1 {
             return Err(invalid("legacyBackupVersion"));
         }
-        let file = legacy_file(&directory, DATABASE)?.ok_or_else(|| invalid("legacyDatabase"))?;
-        let mut staged = Self::stage_profiles(&directory, file, codec, true)?;
-        staged.archive_omissions = Some(archive.omitted());
-        Ok(staged)
+        Ok(ArchivePreferences::from_config(&config, archive.omitted()))
     }
 
     fn stage_profiles(
@@ -260,28 +329,45 @@ impl LegacyAgeMigration {
             schema,
             profiles: selected,
             enabled_ids,
-            archive_omissions: None,
+            archive: None,
             omitted_local_profiles,
         })
     }
 
-    pub fn archive_issues(&self) -> Vec<AppError> {
-        let Some(omitted) = self.archive_omissions else {
+    pub fn validate_archive_settings(&self) -> Result<(), AppError> {
+        self.archive
+            .as_ref()
+            .map(|_| ())
+            .ok_or_else(|| unsupported_legacy("legacySettingsArchive"))
+    }
+
+    pub fn archive_issues(&self, restore_settings: bool) -> Vec<AppError> {
+        let Some(archive) = &self.archive else {
             return Vec::new();
         };
+        let omitted = archive.omissions;
         [
             ("legacyScripts", omitted.scripts),
             ("legacyProviders", omitted.providers),
             ("legacySecureFiles", omitted.secure),
             ("legacyOtherFiles", omitted.other),
             ("legacyLocalProfiles", self.omitted_local_profiles),
+            (
+                "legacyUserAgentInvalid",
+                restore_settings && archive.invalid_user_agent,
+            ),
+            (
+                "legacyUserAgentMissing",
+                restore_settings && !archive.invalid_user_agent && archive.user_agent.is_none(),
+            ),
+            (
+                "legacyUserAgentPresets",
+                restore_settings && archive.omitted_presets,
+            ),
         ]
         .into_iter()
         .filter(|(_, present)| *present)
-        .map(|(field, _)| AppError {
-            field: Some(field.into()),
-            ..AppError::new(ErrorCode::UnsupportedConfig)
-        })
+        .map(|(field, _)| unsupported_legacy(field))
         .collect()
     }
 
@@ -338,7 +424,9 @@ impl ProfileStore {
             rows,
             &legacy.enabled_ids,
         );
-        self.commit_legacy(request_id, &payload, legacy, None, |_, receipt| Ok(receipt))
+        self.commit_legacy(request_id, &payload, legacy, None, true, |_, receipt| {
+            Ok(receipt)
+        })
     }
 
     pub fn legacy_restore_receipt(
@@ -354,15 +442,39 @@ impl ProfileStore {
         id: RequestId,
         request: &RestoreRequest,
         legacy: &LegacyAgeMigration,
-        expected: &ProfileRevision,
+        expected_profiles: Option<&ProfileRevision>,
+        expected_settings: Option<&ProfileRevision>,
     ) -> Result<RestoreReceipt, AppError> {
+        let expected_profiles = if request.scope.profiles {
+            Some(expected_profiles.ok_or_else(|| conflict("previewId"))?)
+        } else {
+            None
+        };
+        let settings = if request.scope.settings {
+            let archive = legacy
+                .archive
+                .as_ref()
+                .ok_or_else(|| unsupported_legacy("legacySettingsArchive"))?;
+            Some((
+                expected_settings.ok_or_else(|| conflict("previewId"))?,
+                archive,
+            ))
+        } else {
+            None
+        };
         self.commit_legacy(
             id,
             &("restoreLegacyAge/v1", request),
             legacy,
-            Some(expected),
+            expected_profiles,
+            request.scope.profiles,
             |tx, receipt| {
-                let mut issues = legacy.archive_issues();
+                let mut issues = legacy.archive_issues(request.scope.settings);
+                if let Some((expected, archive)) = settings
+                    && restore_legacy_user_agent(tx, expected, archive.user_agent.as_deref())?
+                {
+                    issues.push(unsupported_legacy("legacyUserAgentExisting"));
+                }
                 issues.extend(receipt.reauthorization.iter().map(age_issue));
                 Ok(RestoreReceipt {
                     preview_id: request.preview_id.clone(),
@@ -380,6 +492,7 @@ impl ProfileStore {
         payload: &impl Serialize,
         legacy: &LegacyAgeMigration,
         expected: Option<&ProfileRevision>,
+        restore_profiles: bool,
         finish: impl FnOnce(&Transaction<'_>, LegacyAgeReceipt) -> Result<T, AppError>,
     ) -> Result<T, AppError> {
         let (receipt, pending) = RequestBatch::bind_with(
@@ -401,7 +514,7 @@ impl ProfileStore {
                     reauthorization: Vec::new(),
                 };
                 let mut pending = Vec::new();
-                for profile in &legacy.profiles {
+                for profile in legacy.profiles.iter().filter(|_| restore_profiles) {
                     let id = profile.profile_id();
                     let for_profile = |error| profile_error(error, &id);
                     let mut remote = RemoteSubscription::new(profile.url.to_string());
@@ -470,7 +583,12 @@ impl ProfileStore {
                 ))?;
                 let mut enable =
                     db(tx.prepare("UPDATE profiles SET enabled_order = ?1 WHERE id = ?2"))?;
-                for (i, id) in legacy.enabled_ids.iter().enumerate() {
+                for (i, id) in legacy
+                    .enabled_ids
+                    .iter()
+                    .filter(|_| restore_profiles)
+                    .enumerate()
+                {
                     db(enable.execute(params![next_order + i as i64, id.0]))?;
                 }
                 let receipt = finish(tx, receipt)?;
@@ -482,6 +600,13 @@ impl ProfileStore {
             entry.retain();
         }
         Ok(receipt)
+    }
+}
+
+fn unsupported_legacy(field: &str) -> AppError {
+    AppError {
+        field: Some(field.into()),
+        ..AppError::new(ErrorCode::UnsupportedConfig)
     }
 }
 

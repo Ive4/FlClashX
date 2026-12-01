@@ -48,7 +48,11 @@ pub struct LegacyArchive {
 }
 
 impl LegacyArchive {
-    pub fn read(mut source: impl Read) -> Result<Self, AppError> {
+    pub fn read(source: impl Read) -> Result<Self, AppError> {
+        Self::read_selected(source, true)
+    }
+
+    pub fn read_selected(mut source: impl Read, include_profiles: bool) -> Result<Self, AppError> {
         let mut magic = [0; 6];
         source.read_exact(&mut magic).map_err(|_| archive_error())?;
         let format = match magic.as_slice() {
@@ -69,9 +73,12 @@ impl LegacyArchive {
             builder.permissions(fs::Permissions::from_mode(0o700));
         }
         let root = builder.tempdir().map_err(|_| storage_error())?;
-        fs::create_dir(root.path().join(PROFILES)).map_err(|_| storage_error())?;
+        if include_profiles {
+            fs::create_dir(root.path().join(PROFILES)).map_err(|_| storage_error())?;
+        }
         let mut staged = ArchiveStage {
             root: root.path(),
+            include_profiles,
             names: HashSet::new(),
             expanded: 0,
             config: false,
@@ -82,7 +89,7 @@ impl LegacyArchive {
             LegacyArchiveFormat::TarXz => staged.read_tar(expand_xz(archive)?)?,
             LegacyArchiveFormat::Zip => staged.read_zip(archive)?,
         }
-        if !staged.config || !staged.database {
+        if !staged.config || (include_profiles && !staged.database) {
             return Err(archive_error());
         }
         let omitted = staged.omitted;
@@ -108,6 +115,7 @@ impl LegacyArchive {
 
 struct ArchiveStage<'a> {
     root: &'a Path,
+    include_profiles: bool,
     names: HashSet<String>,
     expanded: u64,
     config: bool,
@@ -219,8 +227,12 @@ impl ArchiveStage<'_> {
             if name == CONFIG && size > MAX_CONFIG {
                 return Err(size_error());
             }
-            let mut output = File::create_new(target).map_err(|_| storage_error())?;
-            read_entry(reader, &mut output, size)?;
+            if self.include_profiles || name == CONFIG {
+                let mut output = File::create_new(target).map_err(|_| storage_error())?;
+                read_entry(reader, &mut output, size)?;
+            } else {
+                read_entry(reader, &mut io::sink(), size)?;
+            }
             self.config |= name == CONFIG;
             self.database |= name == DATABASE;
         } else {
