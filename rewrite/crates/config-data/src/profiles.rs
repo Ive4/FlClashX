@@ -3,7 +3,10 @@ use crate::{
     credentials::{
         PendingCredential, RemoteAuthentication, local_proxy_content, remote_key, take_url_userinfo,
     },
-    drafts::{self, DRAFT_FIELDS, DRAFT_JOIN, EFFECTIVE_DRAFT_JOIN, summary_row},
+    drafts::{
+        self, DRAFT_CONFIRMATION_PENDING, DRAFT_FIELDS, DRAFT_JOIN, EFFECTIVE_DRAFT_JOIN,
+        draft_confirmation_error, summary_row,
+    },
     refresh_workers::RefreshWorkers,
     requests::RequestBatch,
     sources::{ValidatedSource, clean_label, invalid, is_age, remote_url},
@@ -401,7 +404,7 @@ impl ProfileStore {
             let sql = format!(
                 "SELECT {CACHE_FIELDS}, p.id, p.enabled_order, e.revision AS draft_revision,
                     e.format AS draft_format, e.content AS draft_content, e.resources AS draft_resources,
-                    p.age_credential IS NOT NULL AS has_age_key
+                    p.age_credential IS NOT NULL AS has_age_key, p.effective_draft_revision
                  {PROFILE_JOIN} {EFFECTIVE_DRAFT_JOIN}
                  WHERE p.enabled_order IS NOT NULL ORDER BY p.position, p.id"
             );
@@ -410,12 +413,16 @@ impl ProfileStore {
                     input_with_draft(row)?,
                     row.get::<_, bool>("has_age_key")?,
                     json_column::<Vec<ResourceRef>>(row, "draft_resources")?,
+                    row.get::<_, Option<i64>>("effective_draft_revision")?,
                 ))
             })
         })?;
         let mut authored = Vec::new();
         let mut candidates = Vec::with_capacity(profiles.len());
-        for (profile, has_age_key, resources) in profiles {
+        for (profile, has_age_key, resources, effective) in profiles {
+            if effective == Some(DRAFT_CONFIRMATION_PENDING) {
+                return Err(draft_confirmation_error(&profile.id));
+            }
             if let Some(draft) = &profile.draft {
                 self.validate_authored_draft(&profile, draft, has_age_key, resources)?;
                 authored.push(profile.id.clone());

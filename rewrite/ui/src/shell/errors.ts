@@ -20,7 +20,11 @@ export const permissionLabels: Record<PermissionCapability, string> = {
 };
 
 export function errorMessage(error: unknown) {
-  return isAppError(error) ? errorLabels[error.code] : '操作失败，请重试';
+  if (!isAppError(error)) return '操作失败，请重试';
+  if (error.code === 'validation_failed' && error.field === 'draftConfirmation') {
+    return '请打开订阅编辑页，确认并重新保存草稿后再应用';
+  }
+  return errorLabels[error.code];
 }
 
 export function profileSourceError(error: unknown) {

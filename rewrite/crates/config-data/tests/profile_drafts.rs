@@ -825,6 +825,92 @@ fn stopped_apply_cannot_approve_a_checked_revision_after_a_refresh() {
 }
 
 #[test]
+fn an_upgraded_draft_with_a_pruned_editor_seed_requires_confirmation() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let id = fixture.seed_remote(&store);
+    store.set_enabled(std::slice::from_ref(&id)).unwrap();
+    let approved = store.profile_config_revisions().unwrap().0;
+    let receipt = ApplyReceipt {
+        saved_revision: approved.clone(),
+        running_revision: None,
+        active_source_ids: vec![],
+        issues: vec![],
+        effect: ApplyEffect::DraftOnly,
+    };
+    store
+        .apply_enabled_request(request(9), &approved, &receipt)
+        .unwrap();
+    let edited = "mixed-port: 41234\nrules: ['MATCH,DIRECT']\n";
+    let draft_revision = store
+        .save_draft(id.clone(), revision("1"), draft("Edited", edited))
+        .unwrap();
+    for content in [REFRESHED, "rules: ['MATCH,REJECT']\nmode: rule\n"] {
+        fixture.respond(move || content);
+        store.refresh(vec![id.clone()]).unwrap();
+    }
+    assert!(store.cache_at(&id, &revision("1")).unwrap().is_none());
+    drop(store);
+    let previous_schema = Connection::open(&fixture.database).unwrap();
+    previous_schema
+        .execute_batch("ALTER TABLE profiles DROP COLUMN effective_draft_revision")
+        .unwrap();
+    drop(previous_schema);
+
+    let upgraded = fixture.open();
+    let (saved, applied) = upgraded.profile_config_revisions().unwrap();
+    assert_eq!(applied, Some(approved.clone()));
+    assert_eq!(
+        upgraded
+            .profile_apply_receipt(&request(9), &approved, &approved)
+            .unwrap(),
+        Some(receipt)
+    );
+    let old_inputs = upgraded
+        .applied_inputs(SettingsOverrides::default(), application_rules())
+        .unwrap()
+        .unwrap();
+    assert_eq!(old_inputs.sources[0].content, ORIGINAL);
+    let error = upgraded
+        .stopped_apply_candidate(&saved, SettingsOverrides::default(), application_rules())
+        .err()
+        .unwrap();
+    assert_error(
+        error,
+        ErrorCode::ValidationFailed,
+        "draftConfirmation",
+        &id,
+        false,
+    );
+    let detail = upgraded.detail(&id).unwrap();
+    assert_eq!(detail.summary.draft_revision, draft_revision);
+    assert_eq!(detail.draft.content, edited);
+    assert_error(
+        detail.issues[0].clone(),
+        ErrorCode::ValidationFailed,
+        "draftConfirmation",
+        &id,
+        false,
+    );
+
+    upgraded
+        .save_draft(id.clone(), draft_revision, detail.draft)
+        .unwrap();
+    let (confirmed, applied) = upgraded.profile_config_revisions().unwrap();
+    assert_ne!(confirmed, saved);
+    assert_eq!(applied, Some(approved));
+    let (candidate, authored) = upgraded
+        .stopped_apply_candidate(
+            &confirmed,
+            SettingsOverrides::default(),
+            application_rules(),
+        )
+        .unwrap();
+    assert_eq!(candidate.sources[0].content, edited);
+    assert_eq!(authored, [id]);
+}
+
+#[test]
 fn protected_proxy_template_can_be_saved_without_resolving_its_password() {
     let fixture = Fixture::new();
     let store = fixture.open();

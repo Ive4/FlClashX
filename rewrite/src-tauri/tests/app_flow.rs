@@ -1127,19 +1127,30 @@ fn stopped_apply_starts_and_reopens_on_the_exact_approved_draft() {
     assert!(TcpStream::connect(old_addr).is_err());
 
     let invalid_group = "proxy-groups: [{name: broken, type: select, proxies: [missing]}]";
-    write(
+    let invalid = write(
         &window,
         897,
         "profiles",
         save(&first["reply"]["profile"]["draftRevision"], invalid_group),
     )
     .unwrap();
-    let pending_revision = saved_revision();
-    assert_ne!(pending_revision, approved_revision);
+    let invalid_revision = saved_revision();
+    assert_ne!(invalid_revision, approved_revision);
     assert_eq!(
-        write(&window, 898, "profiles", apply(&pending_revision)).unwrap_err()["code"],
+        write(&window, 898, "profiles", apply(&invalid_revision)).unwrap_err()["code"],
         "validation_failed"
     );
+    write(
+        &window,
+        900,
+        "profiles",
+        save(&invalid["reply"]["profile"]["draftRevision"], "mode: bogus"),
+    )
+    .unwrap();
+    let pending_revision = saved_revision();
+    let rejected = write(&window, 901, "profiles", apply(&pending_revision)).unwrap_err();
+    assert_eq!(rejected["code"], "validation_failed");
+    assert_eq!(rejected["field"], "mode");
     assert_eq!(
         write(&window, 894, "profiles", apply(&approved_revision)).unwrap(),
         approved

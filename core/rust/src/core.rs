@@ -8,21 +8,21 @@ use anyhow::Context;
 use futures::FutureExt;
 use meow_api::log_stream::{LogBroadcastLayer, LogMessage};
 use meow_common::{
-    adapter::{unique_group_member, VerifiedSelectionError},
     AdapterType, Proxy,
+    adapter::{VerifiedSelectionError, unique_group_member},
 };
 use parking_lot::{Mutex as SyncMutex, RwLock};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{Mutex, broadcast};
 use tracing_subscriber::prelude::*;
 
 pub(crate) const REWRITE_REVISION: &str = "x-flclash-rewrite-revision";
@@ -462,7 +462,7 @@ impl Core {
                     result: Value::Null,
                     error: Some(MethodError::new("invalid_arguments", error)),
                     file: None,
-                })
+                });
             }
         };
         let result = match std::panic::AssertUnwindSafe(self.dispatch(&call, sequence))
@@ -714,7 +714,7 @@ impl Core {
                 return Err(MethodError::new(
                     "invalid_arguments",
                     "Missing expected revision",
-                ))
+                ));
             }
         };
         let revision = rewrite_revision(&request["revision"])?;
@@ -976,14 +976,18 @@ impl Core {
                 extras::validate(&document)?;
                 Ok(json!(""))
             }
-            "validateProxies" => Ok(json!(protocol::list(a)?
-                .iter()
-                .map(extras::validate_proxy_message)
-                .collect::<Vec<_>>())),
-            "validateFilters" => Ok(json!(protocol::list(a)?
-                .iter()
-                .map(extras::validate_filter_message)
-                .collect::<Vec<_>>())),
+            "validateProxies" => Ok(json!(
+                protocol::list(a)?
+                    .iter()
+                    .map(extras::validate_proxy_message)
+                    .collect::<Vec<_>>()
+            )),
+            "validateFilters" => Ok(json!(
+                protocol::list(a)?
+                    .iter()
+                    .map(extras::validate_filter_message)
+                    .collect::<Vec<_>>()
+            )),
             "buildProfile" => {
                 if let Some(rewrite) = a.get("rewrite") {
                     return crate::fusion::build_rewrite(rewrite);
@@ -999,6 +1003,24 @@ impl Core {
                 let path = profile::spill_path(&home, "yaml")?;
                 profile::write(&path, &document)?;
                 Ok(json!(path))
+            }
+            "validateRewriteActivation" => {
+                if !self.ephemeral_rewrite {
+                    return Err(MethodError::new(
+                        "unsupported_config",
+                        "Activation validation requires memory-only Core",
+                    ));
+                }
+                let document = &a["document"];
+                if has_rewrite_metadata(document) {
+                    return Err(MethodError::new(
+                        "invalid_arguments",
+                        "Candidate contains a runtime revision",
+                    ));
+                }
+                extras::validate(document)?;
+                extras::validate_rewrite_activation(document)?;
+                Ok(json!(true))
             }
             "setupConfig" => {
                 if let Some(rewrite) = a.get("rewrite") {
@@ -1308,12 +1330,13 @@ impl Core {
                 }
                 Ok(result)
             }
-            "getConnectionCount" => Ok(json!(self
-                .active()?
-                .state
-                .tunnel
-                .statistics()
-                .active_connection_count())),
+            "getConnectionCount" => Ok(json!(
+                self.active()?
+                    .state
+                    .tunnel
+                    .statistics()
+                    .active_connection_count()
+            )),
             "closeConnections" => {
                 let engine = self.active()?;
                 engine.state.tunnel.statistics().close_all_connections();

@@ -77,9 +77,12 @@ impl Sidecar {
 
     pub(crate) async fn validate_stopped_profile(
         &self,
-        mut inputs: ProfileInputs,
+        inputs: ProfileInputs,
         authored: &[ProfileId],
     ) -> Result<(), AppError> {
+        if !self.executable.is_absolute() {
+            return Err(RpcError::Transport.into());
+        }
         let validation_home = tempfile::tempdir().map_err(|_| RpcError::Transport)?;
         let (endpoint, address) = Endpoint::bind().map_err(|_| RpcError::Transport)?;
         let mut command = Command::new(&self.executable);
@@ -96,9 +99,7 @@ impl Sidecar {
         let pid = child.id().ok_or(RpcError::Transport)?;
         let result = async {
             let rpc = connect_ephemeral(endpoint, pid, validation_home.path()).await?;
-            // buildProfile is stateless and never activates listeners or providers.
-            inputs.overrides.allow_lan = Some(false);
-            let candidate = RustCoreClient::new(rpc).prepare(inputs).await?;
+            let candidate = prepare_loopback(rpc.clone(), inputs).await?;
             for id in authored {
                 if let Some(issue) = candidate
                     .issues
@@ -115,6 +116,15 @@ impl Sidecar {
                     });
                 }
             }
+            let document: Value = serde_json::from_str(&candidate.compiled_content)
+                .map_err(|_| RpcError::Protocol)?;
+            if rpc
+                .call("validateRewriteActivation", json!({"document":document}))
+                .await?
+                != true
+            {
+                return Err(RpcError::Protocol.into());
+            }
             Ok(())
         }
         .await;
@@ -130,12 +140,15 @@ async fn connect_ephemeral(
     endpoint: Endpoint,
     pid: u32,
     home: &Path,
-) -> Result<FramedCoreRpc<Stream>, RpcError> {
+) -> Result<LeaseRpc, RpcError> {
     let stream = timeout(RPC_TIMEOUT, endpoint.accept(pid))
         .await
         .map_err(|_| RpcError::Transport)?
         .map_err(|_| RpcError::Transport)?;
-    let rpc = FramedCoreRpc::new(stream, home, RPC_TIMEOUT);
+    let rpc = LeaseRpc(Arc::new(Transport {
+        rpc: FramedCoreRpc::new(stream, home, RPC_TIMEOUT),
+        disconnected: AtomicBool::new(false),
+    }));
     if rpc
         .call("initClash", json!({"home-dir":home,"version":35}))
         .await?
@@ -191,12 +204,7 @@ impl ProcessLauncher for Sidecar {
         *self.child.lock().unwrap() = Some((pid, ready));
         let home = self.home.clone();
         tokio::spawn(async move {
-            let result = connect_ephemeral(endpoint, pid, &home).await.map(|rpc| {
-                LeaseRpc(Arc::new(Transport {
-                    rpc,
-                    disconnected: AtomicBool::new(false),
-                }))
-            });
+            let result = connect_ephemeral(endpoint, pid, &home).await;
             let _ = sender.send(Some(result.map_err(AppError::from)));
         });
         Ok(Box::new(OwnedChild {
@@ -305,43 +313,48 @@ impl Endpoint {
     }
 }
 
+async fn prepare_loopback(
+    rpc: LeaseRpc,
+    mut inputs: ProfileInputs,
+) -> Result<PreparedConfig, AppError> {
+    inputs.overrides.allow_lan = Some(false);
+    let mut prepared = RustCoreClient::new(rpc).prepare(inputs).await?;
+    let mut document: serde_json::Map<String, Value> =
+        serde_json::from_str(&prepared.compiled_content).map_err(|_| RpcError::Protocol)?;
+    for key in [
+        "external-controller",
+        "external-controller-tls",
+        "external-controller-unix",
+        "external-controller-pipe",
+        "listeners",
+        "redir-port",
+        "tproxy-port",
+        "port",
+        "socks-port",
+    ] {
+        document.remove(key);
+    }
+    document.insert("bind-address".into(), json!("127.0.0.1"));
+    document.insert("tun".into(), json!({"enable":false}));
+    if let Some(dns) = document.get_mut("dns").and_then(Value::as_object_mut) {
+        dns.remove("listen");
+    }
+    if document
+        .get("mixed-port")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        == 0
+    {
+        document.insert("mixed-port".into(), json!(7890));
+    }
+    prepared.compiled_content = Value::Object(document).to_string();
+    Ok(prepared)
+}
+
 #[async_trait]
 impl CorePort for Sidecar {
-    async fn prepare(&self, mut inputs: ProfileInputs) -> Result<PreparedConfig, AppError> {
-        inputs.overrides.allow_lan = Some(false);
-        let mut prepared = RustCoreClient::new(self.rpc(None).await?)
-            .prepare(inputs)
-            .await?;
-        let mut document: serde_json::Map<String, Value> =
-            serde_json::from_str(&prepared.compiled_content).map_err(|_| RpcError::Protocol)?;
-        for key in [
-            "external-controller",
-            "external-controller-tls",
-            "external-controller-unix",
-            "external-controller-pipe",
-            "listeners",
-            "redir-port",
-            "tproxy-port",
-            "port",
-            "socks-port",
-        ] {
-            document.remove(key);
-        }
-        document.insert("bind-address".into(), json!("127.0.0.1"));
-        document.insert("tun".into(), json!({"enable":false}));
-        if let Some(dns) = document.get_mut("dns").and_then(Value::as_object_mut) {
-            dns.remove("listen");
-        }
-        if document
-            .get("mixed-port")
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            == 0
-        {
-            document.insert("mixed-port".into(), json!(7890));
-        }
-        prepared.compiled_content = Value::Object(document).to_string();
-        Ok(prepared)
+    async fn prepare(&self, inputs: ProfileInputs) -> Result<PreparedConfig, AppError> {
+        prepare_loopback(self.rpc(None).await?, inputs).await
     }
 
     async fn activate(

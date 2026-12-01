@@ -35,6 +35,12 @@ const EDITOR_CONTENT: &str = "CASE WHEN d.revision IS NOT NULL THEN d.content
         OR substr(c.original, 1, length(?3)) = CAST(?3 AS BLOB) THEN NULL
     ELSE coalesce(c.content, c.original, '') END";
 
+pub(crate) const DRAFT_CONFIRMATION_PENDING: i64 = 0;
+
+pub(crate) fn draft_confirmation_error(id: &ProfileId) -> AppError {
+    profile_error(invalid("draftConfirmation"), id)
+}
+
 pub(crate) fn install_schema(tx: &Transaction<'_>) -> Result<(), AppError> {
     if !column_exists(tx, "profiles", "draft_label_revision")? {
         db(tx.execute_batch(
@@ -54,36 +60,32 @@ pub(crate) fn install_schema(tx: &Transaction<'_>) -> Result<(), AppError> {
     ))?;
     if !column_exists(tx, "profiles", "effective_draft_revision")? {
         db(tx.execute_batch("ALTER TABLE profiles ADD COLUMN effective_draft_revision INTEGER"))?;
-        let restored = db(tx.execute(
+        db(tx.execute(
             "UPDATE profiles AS p SET effective_draft_revision = (
-                SELECT max(revision) FROM profile_drafts WHERE profile_id = p.id
-             )
-             WHERE EXISTS (
-                SELECT 1 FROM profile_drafts AS first_draft
+                SELECT CASE
+                    WHEN c.revision IS NULL AND first_draft.revision > 1 + p.draft_label_revision THEN ?3
+                    WHEN last_draft.format <> coalesce(c.format, 0)
+                    OR replace(last_draft.content, char(13) || char(10), char(10)) <> CASE WHEN c.credential IS NOT NULL
+                        OR substr(c.original, 1, length(?1)) = CAST(?1 AS BLOB)
+                        OR substr(c.original, 1, length(?2)) = CAST(?2 AS BLOB) THEN ''
+                        ELSE replace(coalesce(c.content, CAST(c.original AS TEXT), ''), char(13) || char(10), char(10)) END
+                    OR last_draft.resources <> coalesce(c.resources, '[]') THEN last_draft.revision
+                END FROM profile_drafts AS first_draft
                 JOIN profile_drafts AS last_draft ON last_draft.profile_id = first_draft.profile_id
                 LEFT JOIN profile_cache AS c ON c.profile_id = p.id
                     AND c.revision = first_draft.revision - 1 - p.draft_label_revision
                 WHERE first_draft.profile_id = p.id
                 AND first_draft.revision = (SELECT min(revision) FROM profile_drafts WHERE profile_id = p.id)
                 AND last_draft.revision = (SELECT max(revision) FROM profile_drafts WHERE profile_id = p.id)
-                AND (c.revision IS NOT NULL OR first_draft.revision = 1 + p.draft_label_revision)
-                AND (last_draft.format <> coalesce(c.format, 0)
-                    OR replace(last_draft.content, char(13) || char(10), char(10)) <> CASE WHEN c.credential IS NOT NULL
-                        OR substr(c.original, 1, length(?1)) = CAST(?1 AS BLOB)
-                        OR substr(c.original, 1, length(?2)) = CAST(?2 AS BLOB) THEN ''
-                        ELSE replace(coalesce(c.content, CAST(c.original AS TEXT), ''), char(13) || char(10), char(10)) END
-                    OR last_draft.resources <> coalesce(c.resources, '[]'))
-             )",
-            params![AGE_ARMOR_HEADER, AGE_BINARY_HEADER],
+             ) WHERE EXISTS (SELECT 1 FROM profile_drafts WHERE profile_id = p.id)",
+            params![AGE_ARMOR_HEADER, AGE_BINARY_HEADER, DRAFT_CONFIRMATION_PENDING],
         ))?;
-        if restored > 0 {
-            db(tx.execute(
-                "UPDATE profile_config_versions SET saved_revision = saved_revision + 1
-                 WHERE EXISTS (SELECT 1 FROM profiles WHERE enabled_order IS NOT NULL
-                     AND effective_draft_revision IS NOT NULL)",
-                [],
-            ))?;
-        }
+        db(tx.execute(
+            "UPDATE profile_config_versions SET saved_revision = saved_revision + 1
+             WHERE EXISTS (SELECT 1 FROM profiles WHERE enabled_order IS NOT NULL
+                 AND effective_draft_revision IS NOT NULL)",
+            [],
+        ))?;
     }
     Ok(())
 }
@@ -96,10 +98,10 @@ impl ProfileStore {
         self.read(|connection| {
             let sql = format!(
                 "SELECT {DRAFT_FIELDS}, coalesce(d.resources, c.resources) AS resources,
-                    {EDITOR_CONTENT} AS content
+                    {EDITOR_CONTENT} AS content, p.effective_draft_revision
                  {PROFILE_JOIN} {DRAFT_JOIN} WHERE p.id = ?1"
             );
-            let (summary, draft, age_protected) = db(connection
+            let (summary, draft, age_protected, effective) = db(connection
                 .query_row(
                     &sql,
                     params![number, AGE_ARMOR_HEADER, AGE_BINARY_HEADER],
@@ -108,16 +110,20 @@ impl ProfileStore {
                             summary_row(row)?,
                             draft_row(row)?,
                             row.get_ref("content")? == ValueRef::Null,
+                            row.get::<_, Option<i64>>("effective_draft_revision")?,
                         ))
                     },
                 )
                 .optional())?
             .ok_or_else(|| missing_profile(id))?;
-            let issues = age_protected
+            let mut issues: Vec<_> = age_protected
                 .then(|| SourceAccessError::PermissionDenied.app_error("ageCredential"))
                 .map(for_profile)
                 .into_iter()
                 .collect();
+            if effective == Some(DRAFT_CONFIRMATION_PENDING) {
+                issues.push(draft_confirmation_error(id));
+            }
             Ok(ProfileDetail {
                 summary,
                 draft,
@@ -206,14 +212,20 @@ impl ProfileStore {
 
             let sql = format!(
                 "SELECT {DRAFT_FIELDS}, coalesce(d.resources, c.resources) AS resources,
-                    {EDITOR_CONTENT} AS content
+                    {EDITOR_CONTENT} AS content, p.effective_draft_revision
                  {PROFILE_JOIN} {DRAFT_JOIN} WHERE p.id = ?1"
             );
-            let (summary, previous) = db(tx
+            let (summary, previous, effective) = db(tx
                 .query_row(
                     &sql,
                     params![number, AGE_ARMOR_HEADER, AGE_BINARY_HEADER],
-                    |row| Ok((summary_row(row)?, draft_row(row)?)),
+                    |row| {
+                        Ok((
+                            summary_row(row)?,
+                            draft_row(row)?,
+                            row.get::<_, Option<i64>>("effective_draft_revision")?,
+                        ))
+                    },
                 )
                 .optional())?
             .ok_or_else(|| missing_profile(id))?;
@@ -239,7 +251,8 @@ impl ProfileStore {
                     .iter()
                     .filter(|item| known.insert((&item.provider, mem::discriminant(&item.kind)))),
             );
-            let config_changed = previous.format != draft.format
+            let config_changed = effective == Some(DRAFT_CONFIRMATION_PENDING)
+                || previous.format != draft.format
                 || !editor_lines(&previous.content).eq(editor_lines(&draft.content))
                 || retained.len() != previous.resources.len();
             let resources = json_encode(&retained)?;
