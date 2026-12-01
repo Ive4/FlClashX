@@ -43,6 +43,7 @@ keyring = { version = "=3.6.3", features = ["apple-native"] }
 keyring = { version = "=3.6.3", features = ["sync-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
+age = { version = "0.11", features = ["armor"] }
 zip = { version = "9.9.0", default-features = false }
 tokio = { version = "=1.54.1", features = ["test-util"] }
 rusqlite = "0.40"

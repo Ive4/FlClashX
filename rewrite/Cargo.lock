@@ -1679,6 +1679,7 @@ dependencies = [
 name = "flclash-tauri"
 version = "0.1.0"
 dependencies = [
+ "age",
  "async-trait",
  "flclash-config-data",
  "flclash-contracts",

@@ -421,12 +421,18 @@ impl ProfileStore {
         })?;
         let mut authored = Vec::new();
         let mut candidates = Vec::with_capacity(profiles.len());
-        for (profile, has_age_key, resources, effective) in profiles {
+        for (mut profile, has_age_key, resources, effective) in profiles {
             if effective == Some(DRAFT_CONFIRMATION_PENDING) {
                 return Err(draft_confirmation_error(&profile.id));
             }
-            if let Some(draft) = &profile.draft {
-                self.validate_authored_draft(&profile, draft, has_age_key, resources)?;
+            if let Some(draft) = &mut profile.draft {
+                let validated = self.validate_authored_draft(
+                    draft,
+                    profile.cache.as_ref(),
+                    has_age_key,
+                    resources,
+                )?;
+                draft.content = validated.content;
                 authored.push(profile.id.clone());
             }
             candidates.push(profile);
@@ -438,21 +444,20 @@ impl ProfileStore {
 
     fn validate_authored_draft(
         &self,
-        profile: &InputRow,
         draft: &ConfigSource,
+        cache: Option<&CachedProfile>,
         has_age_key: bool,
         resources: Option<Vec<ResourceRef>>,
-    ) -> Result<(), AppError> {
+    ) -> Result<ValidatedSource, AppError> {
         let unsupported = |field: &str| AppError {
             field: Some(field.into()),
-            profile_id: Some(profile.id.clone()),
+            profile_id: Some(draft.id.clone()),
             ..AppError::new(ErrorCode::UnsupportedConfig)
         };
-        let cache = profile
-            .cache
-            .as_ref()
-            .ok_or_else(|| unsupported("sources"))?;
-        if has_age_key || cache.credential.is_some() || is_age(&cache.original) {
+        let cache = cache.ok_or_else(|| unsupported("sources"))?;
+        let encrypted = is_age(draft.content.as_bytes());
+        let protected = has_age_key || cache.credential.is_some() || is_age(&cache.original);
+        if protected && !encrypted {
             return Err(unsupported("ageCredential"));
         }
         if cache.proxy_password.is_some() {
@@ -461,25 +466,29 @@ impl ProfileStore {
         if draft.format != ConfigFormat::Yaml || cache.format != ConfigFormat::Yaml {
             return Err(unsupported("format"));
         }
-        if is_age(draft.content.as_bytes()) {
-            return Err(unsupported("ageCredential"));
-        }
-        let source = self
-            .validate_source(
-                draft.content.as_bytes().to_vec(),
-                None,
-                Some(draft.format),
-                false,
-                vec![],
-            )
-            .map_err(|error| profile_error(error, &profile.id))?;
+        let source = self.validate_draft_payload(draft, cache.credential.as_ref())?;
         if source.counts.proxy_providers > 0
             || source.counts.rule_providers > 0
             || resources.is_some_and(|items| !items.is_empty())
         {
             return Err(unsupported("resources"));
         }
-        Ok(())
+        Ok(source)
+    }
+
+    fn validate_draft_payload(
+        &self,
+        draft: &ConfigSource,
+        credential: Option<&CredentialRef>,
+    ) -> Result<ValidatedSource, AppError> {
+        self.validate_source(
+            draft.content.as_bytes().to_vec(),
+            credential,
+            Some(draft.format),
+            false,
+            vec![],
+        )
+        .map_err(|error| profile_error(error, &draft.id))
     }
 
     pub fn profile_boot_state(
@@ -611,7 +620,11 @@ impl ProfileStore {
             draft,
         } in profiles
         {
-            if let Some(draft) = draft {
+            if let Some(mut draft) = draft {
+                if is_age(draft.content.as_bytes()) {
+                    let credential = cache.as_ref().and_then(|cache| cache.credential.as_ref());
+                    draft.content = self.validate_draft_payload(&draft, credential)?.content;
+                }
                 sources.push(draft);
             } else if let Some(cache) = cache {
                 sources.push(self.resolve_source(&id, cache)?);

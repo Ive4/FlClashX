@@ -109,3 +109,260 @@ fn live_apply_commits_new_relay_and_rolls_back_a_failed_receipt() {
     block_on(service.shutdown()).unwrap();
     echo.abort();
 }
+
+#[test]
+#[ignore = "requires the verified packaged Core sidecar"]
+fn disconnect_during_live_provider_fetch_keeps_the_approved_revision() {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().into(),
+        selections: Default::default(),
+    });
+    let listeners: Vec<_> = (0..2)
+        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let old = listeners[0].local_addr().unwrap();
+    let pending = listeners[1].local_addr().unwrap();
+    drop(listeners);
+
+    let origin = block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let url = format!("http://{}/rules", origin.local_addr().unwrap());
+    let (fetching, fetch) = mpsc::channel();
+    let origin = spawn(async move {
+        let (mut stream, _) = origin.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(stream.read_u8().await.unwrap());
+            assert!(request.len() < 8192);
+        }
+        assert!(request.starts_with(b"GET /rules "));
+        fetching.send(()).unwrap();
+        assert_eq!(stream.read(&mut [0]).await.unwrap_or(0), 0);
+    });
+
+    let (app, window, service) =
+        profile_window_with_core(home.path(), core.clone(), dialogs.clone());
+    let imports = write(&window, 1320, "profiles", json!({
+        "kind":"import", "items":[
+            {"kind":"text","content":format!("mixed-port: {}\nrules: ['MATCH,DIRECT']",old.port())},
+            {"kind":"text","content":format!(
+                "mixed-port: {}\nrule-providers:\n  fixture: {{type: http, behavior: domain, format: text, url: '{url}', interval: 3600}}\nrules: ['RULE-SET,fixture,DIRECT', 'MATCH,DIRECT']",
+                pending.port()
+            )}
+        ]
+    })).unwrap();
+    let results = imports["reply"]["results"].as_array().unwrap();
+    let first = &results[0]["profile"]["id"];
+    let second = &results[1]["profile"]["id"];
+    assert!(first.is_string() && second.is_string());
+    let config =
+        || invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap()["state"]["config"].clone();
+    let connection = |running| json!({"kind":"setConnection","running":running});
+    let apply = |expected: &Value, revision: &Value| json!({"kind":"apply","expected":expected,"revision":revision});
+    write(
+        &window,
+        1321,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[first]}),
+    )
+    .unwrap();
+    let approved = config()["savedRevision"].clone();
+    write(&window, 1322, "profiles", apply(&approved, &approved)).unwrap();
+    write(&window, 1323, "runtime", connection(true)).unwrap();
+
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    drop(tunnel(old, target));
+    let background = service.background();
+    let owner = background
+        .attach(AttachRequest {
+            expected: background.status().window,
+            client_id: Uuid::new_v4(),
+        })
+        .unwrap()
+        .core_pid
+        .unwrap();
+    let process = unsafe { OpenProcess(PROCESS_TERMINATE, 0, owner) };
+    assert!(!process.is_null());
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+
+    write(
+        &window,
+        1324,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[second]}),
+    )
+    .unwrap();
+    let draft = config()["savedRevision"].clone();
+    let unavailable = std::thread::scope(|scope| {
+        let terminate = scope.spawn(move || {
+            fetch
+                .recv_timeout(Duration::from_secs(12))
+                .expect("live provider fetch");
+            assert_ne!(unsafe { TerminateProcess(process.as_raw_handle(), 109) }, 0);
+        });
+        let error = write(&window, 1325, "profiles", apply(&approved, &draft)).unwrap_err();
+        terminate.join().unwrap();
+        error
+    });
+    assert_eq!(unavailable["code"], "network_unavailable");
+    assert_eq!(unavailable["retryable"], true);
+    assert_eq!(config()["latestApply"]["savedRevision"], approved);
+
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    let rebooted = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    assert_eq!(
+        rebooted["state"]["config"]["latestApply"]["savedRevision"],
+        approved
+    );
+    assert_eq!(rebooted["state"]["config"]["savedRevision"], draft);
+    write(&window, 1326, "runtime", connection(true)).unwrap();
+    drop(tunnel(old, target));
+    assert!(TcpStream::connect(pending).is_err());
+    block_on(service.shutdown()).unwrap();
+    block_on(origin).unwrap();
+    echo.abort();
+}
+
+#[test]
+#[ignore = "requires the verified packaged Core sidecar"]
+fn protected_draft_applies_ciphertext_and_reopens_without_plaintext_storage() {
+    use age::armor::{ArmoredWriter, Format};
+    use age::secrecy::ExposeSecret;
+
+    fn encrypt(recipient: &age::x25519::Recipient, yaml: &str) -> String {
+        let armor = ArmoredWriter::wrap_output(Vec::new(), Format::AsciiArmor).unwrap();
+        let encryptor =
+            age::Encryptor::with_recipients(std::iter::once(recipient as &dyn age::Recipient))
+                .unwrap();
+        let mut writer = encryptor.wrap_output(armor).unwrap();
+        writer.write_all(yaml.as_bytes()).unwrap();
+        String::from_utf8(writer.finish().unwrap().finish().unwrap()).unwrap()
+    }
+
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let private = age::x25519::Identity::generate();
+    let public = private.to_public();
+    let identity = TestSecret::new(private.to_string().expose_secret());
+    let path = home.path().join("protected.age");
+    let ports: Vec<_> = (0..2)
+        .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let old = ports[0].local_addr().unwrap();
+    let next = ports[1].local_addr().unwrap();
+    drop(ports);
+    let original = encrypt(
+        &public,
+        &format!("mixed-port: {}\nrules: ['MATCH,DIRECT']", old.port()),
+    );
+    let plain = format!("mixed-port: {}\nrules: ['MATCH,DIRECT']", next.port());
+    let edited = encrypt(&public, &plain);
+    std::fs::write(&path, &original).unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path,
+        selections: Mutex::new(
+            [(
+                0,
+                Some(ImportIdentity::Existing(identity.reference.clone())),
+            )]
+            .into(),
+        ),
+    });
+    let (app, window, service) =
+        profile_window_with_core(home.path(), core.clone(), dialogs.clone());
+    let file = write(&window, 1340, "native", json!({"kind":"selectFile"})).unwrap();
+    let imported = write(
+        &window,
+        1341,
+        "profiles",
+        json!({
+            "kind":"import","items":[{"kind":"file","grant":file["reply"]["grant"]}]
+        }),
+    )
+    .unwrap();
+    let profile = &imported["reply"]["results"][0]["profile"];
+    let id = &profile["id"];
+    let base = &profile["draftRevision"];
+    assert!(id.is_string());
+    write(
+        &window,
+        1342,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[id]}),
+    )
+    .unwrap();
+    let config =
+        || invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap()["state"]["config"].clone();
+    let apply = |expected: &Value, revision: &Value| json!({"kind":"apply","expected":expected,"revision":revision});
+    let approved = config()["savedRevision"].clone();
+    write(&window, 1343, "profiles", apply(&approved, &approved)).unwrap();
+    let on = json!({"kind":"setConnection","running":true});
+    write(&window, 1344, "runtime", on.clone()).unwrap();
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    drop(tunnel(old, target));
+
+    let save = write(
+        &window,
+        1345,
+        "profiles",
+        json!({
+            "kind":"saveDraft", "id":id, "expected":base,
+            "draft":{"label":"Protected fixture","format":"yaml","content":edited,"resources":[]}
+        }),
+    )
+    .unwrap();
+    let draft = config()["savedRevision"].clone();
+    write(&window, 1346, "profiles", apply(&approved, &draft)).unwrap();
+    assert_eq!(config()["runningRevision"], draft);
+    drop(tunnel(next, target));
+    assert!(TcpStream::connect(old).is_err());
+
+    let db = rusqlite::Connection::open(home.path().join("profiles.sqlite3")).unwrap();
+    for sql in [
+        "SELECT content FROM profile_drafts",
+        "SELECT draft_content FROM profile_applied_sources",
+    ] {
+        let content: String = db.query_row(sql, [], |row| row.get(0)).unwrap();
+        assert_eq!(content.trim(), edited.trim());
+    }
+    drop(db);
+    assert!(!home.path().join("core/config.yaml").exists());
+    write(
+        &window,
+        1347,
+        "profiles",
+        json!({
+            "kind":"saveDraft", "id":id, "expected":save["reply"]["profile"]["draftRevision"],
+            "draft":{"label":"Protected fixture","format":"yaml","content":"mode: global","resources":[]}
+        }),
+    )
+    .unwrap();
+    let plaintext_revision = config()["savedRevision"].clone();
+    let error = write(
+        &window,
+        1349,
+        "profiles",
+        apply(&draft, &plaintext_revision),
+    )
+    .unwrap_err();
+    assert_eq!(error["field"], "ageCredential");
+    assert_eq!(config()["runningRevision"], draft);
+
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    write(&window, 1348, "runtime", on).unwrap();
+    drop(tunnel(next, target));
+    block_on(service.shutdown()).unwrap();
+    echo.abort();
+}
