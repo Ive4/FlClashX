@@ -31,22 +31,38 @@ impl Sha256Pin {
     }
 
     pub(crate) fn verify(&self, reader: impl Read) -> Result<(), AppError> {
-        let mut reader = reader.take(MAX_BINARY + 1);
-        let mut hasher = Sha256::new();
-        let mut buffer = [0; 64 * 1024];
-        loop {
-            let size = reader.read(&mut buffer).map_err(|_| signature_error())?;
-            if size == 0 {
-                break;
-            }
-            hasher.update(&buffer[..size]);
+        if digest(reader)? != self.0 {
+            return Err(signature_error());
         }
-        if reader.limit() == 0 || hasher.finalize().as_slice() != self.0 {
-            Err(signature_error())
-        } else {
-            Ok(())
-        }
+        Ok(())
     }
+
+    pub(crate) fn encode_reader(reader: impl Read) -> Result<String, AppError> {
+        use std::fmt::Write;
+
+        let mut encoded = String::with_capacity(64);
+        for byte in digest(reader)? {
+            write!(encoded, "{byte:02x}").expect("format SHA-256 into a string");
+        }
+        Ok(encoded)
+    }
+}
+
+fn digest(reader: impl Read) -> Result<[u8; 32], AppError> {
+    let mut reader = reader.take(MAX_BINARY + 1);
+    let mut hasher = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let size = reader.read(&mut buffer).map_err(|_| signature_error())?;
+        if size == 0 {
+            break;
+        }
+        hasher.update(&buffer[..size]);
+    }
+    if reader.limit() == 0 {
+        return Err(signature_error());
+    }
+    Ok(hasher.finalize().into())
 }
 
 pub(crate) fn signature_error() -> AppError {

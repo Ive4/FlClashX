@@ -4,6 +4,24 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('flclashx.disclaimer', '1'));
 });
 
+test('filters the library by source and restores the full list when deselected', async ({ page }) => {
+  await page.goto('/profiles?fixture=subscriptionSchedule&from=home');
+  const files = page.getByRole('article').getByRole('heading');
+  await expect(files).toHaveCount(2);
+  const folders = page.getByRole('group', { name: '配置来源分类' });
+  const remote = folders.getByRole('button', { name: /订阅/ });
+  const local = folders.getByRole('button', { name: /本地配置/ });
+  await remote.click();
+  await expect(files).toHaveCount(1);
+  const remoteName = await files.innerText();
+  await local.click();
+  await expect(files).toHaveCount(1);
+  await expect(files).not.toHaveText(remoteName);
+  await local.click();
+  await expect(files).toHaveCount(2);
+  await expect(page).toHaveURL(/from=home/);
+});
+
 test('completes a YAML word and navigates a block in the current UTF-16 draft', async ({ page }) => {
   await page.goto('/profiles?fixture=connected');
   await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ }).click();

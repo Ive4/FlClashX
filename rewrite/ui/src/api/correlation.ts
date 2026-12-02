@@ -77,7 +77,9 @@ export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boo
       const { action } = requestAction;
       const result = reply.reply;
       switch (action.kind) {
-        case 'setConnection': return result.kind === 'host' && result.receipt.requestId === requestId;
+        case 'setConnection':
+        case 'startWithSystemProxy':
+        case 'retryWithPort': return result.kind === 'host' && result.receipt.requestId === requestId;
         case 'setMode': return result.kind === 'core' && result.reply.kind === 'modeSet'
           && result.reply.mode === action.mode;
         case 'selectNode': return result.kind === 'core' && result.reply.kind === 'nodeSelected'

@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use flclash_contracts::{
-    model::{AppError, ErrorCode, ProfileRevision},
+    model::{AppError, ErrorCode, ProfileId, ProfileRevision},
     records::{
         ConnectionNetwork, FeedCompleteness, RecordFeed, RecordRange, RecordRow, RecordsQuery,
         RecordsSort,
@@ -118,6 +118,7 @@ fn active_query() -> RecordsQuery {
         sort: RecordsSort::Newest,
         cursor: None,
         limit: 10,
+        include_rule_options: None,
     }
 }
 
@@ -144,12 +145,18 @@ async fn captures_tracker_identity_destinations_and_exact_byte_counts() {
     unknown["metadata"]["host"] = json!("");
     unknown["metadata"]["destinationIP"] = json!("2001:db8::2");
     unknown["metadata"]["processPath"] = json!("");
+    unknown.as_object_mut().unwrap().remove("chains");
+    unknown.as_object_mut().unwrap().remove("rule");
+    unknown.as_object_mut().unwrap().remove("rulePayload");
     let rpc = ScriptedRpc::new(current(
         "getConnections",
         Value::Null,
         connections(vec![app, unknown]),
     ));
-    let config = config();
+    let config = ActiveConfig {
+        active_source_ids: vec![ProfileId("31".into())],
+        ..config()
+    };
     let capture = CoreRecords::new(&rpc, &config)
         .capture_active()
         .await
@@ -172,6 +179,8 @@ async fn captures_tracker_identity_destinations_and_exact_byte_counts() {
             {
                 "kind": "connection", "active": true, "id": A, "observedAt": START,
                 "destination": "edge.example:443", "applicationId": APP, "node": null,
+                "chains": [{"name":"node","sourceId":"31"},{"name":"group","sourceId":"31"}],
+                "rule": "Domain", "rulePayload": "edge.example",
                 "uploaded": "9007199254740993", "downloaded": "9007199254740995"
             }
         ])
@@ -246,12 +255,17 @@ async fn projects_known_networks_without_losing_older_recent_rows() {
 async fn can_filter_by_the_destination_ip_even_when_displaying_the_host() {
     let mut other = tracker(B, START);
     other["metadata"]["destinationIP"] = json!("192.0.2.16");
+    other["metadata"]["network"] = json!("udp");
+    other["chains"] = json!(["DIRECT", "flclash-31-node"]);
     let rpc = ScriptedRpc::new(current(
         "getConnections",
         Value::Null,
         connections(vec![other, tracker(A, START)]),
     ));
-    let config = config();
+    let config = ActiveConfig {
+        active_source_ids: vec![ProfileId("31".into())],
+        ..config()
+    };
     let capture = CoreRecords::new(&rpc, &config)
         .capture_active()
         .await
@@ -264,6 +278,14 @@ async fn can_filter_by_the_destination_ip_even_when_displaying_the_host() {
         &page.rows[0],
         RecordRow::Connection { destination, .. } if destination == "edge.example:443"
     ));
+    query.filters.search = Some("192.0.2".into());
+    query.filters.outbound = Some("node".into());
+    query.filters.network = Some(ConnectionNetwork::Tcp);
+    assert_eq!(ids(&capture.page(&query).unwrap().rows), [A]);
+    query.filters.network = Some(ConnectionNetwork::Udp);
+    assert!(capture.page(&query).unwrap().rows.is_empty());
+    query.filters.outbound = Some("DIRECT".into());
+    assert_eq!(ids(&capture.page(&query).unwrap().rows), [B]);
     rpc.assert_finished();
 }
 
@@ -316,6 +338,7 @@ async fn filters_by_search_exact_application_and_a_half_open_time_range() {
     other_app["metadata"]["processPath"] = json!("/opt/fixtures/other");
     let mut other_host = tracker(E, "2026-11-30T12:00:01Z");
     other_host["metadata"]["host"] = json!("other.example");
+    other_host["rulePayload"] = json!("other.example");
     let rpc = ScriptedRpc::new(current(
         "getConnections",
         Value::Null,
@@ -350,6 +373,42 @@ async fn filters_by_search_exact_application_and_a_half_open_time_range() {
     assert_eq!(capture.page(&query).unwrap_err(), invalid("range"));
     query.filters.range.as_mut().unwrap().until = "2026-11-30T12:00:02".into();
     assert_eq!(capture.page(&query).unwrap_err(), invalid("range"));
+    rpc.assert_finished();
+}
+
+#[tokio::test]
+async fn filters_route_choices_from_the_whole_capture_by_exact_rule() {
+    let mut other_rule = tracker(B, "2026-11-30T12:00:01Z");
+    other_rule["rulePayload"] = json!("other.example");
+    let mut matched = tracker(C, "2026-11-30T12:00:02Z");
+    matched["rule"] = json!("Match");
+    matched.as_object_mut().unwrap().remove("rulePayload");
+    let rpc = ScriptedRpc::new(current(
+        "getConnections",
+        Value::Null,
+        connections(vec![tracker(A, START), other_rule, matched]),
+    ));
+    let config = config();
+    let capture = CoreRecords::new(&rpc, &config).capture_active().await.unwrap();
+    let mut query = active_query();
+    query.limit = 1;
+    assert!(capture.page(&query).unwrap().rule_options.is_none());
+
+    query.include_rule_options = Some(true);
+    query.filters.rules = vec!["Domain(edge.example)".into(), "Match".into()];
+    let first = capture.page(&query).unwrap();
+    assert_eq!(ids(&first.rows), [C]);
+    assert_eq!(
+        first.rule_options.unwrap(),
+        ["Domain(edge.example)", "Domain(other.example)", "Match"],
+    );
+    query.cursor = first.cursor;
+    assert_eq!(ids(&capture.page(&query).unwrap().rows), [A]);
+
+    query.filters.rules = vec!["Domain(other.example)".into()];
+    assert_eq!(capture.page(&query).unwrap_err(), invalid("cursor"));
+    query.cursor = None;
+    assert_eq!(ids(&capture.page(&query).unwrap().rows), [B]);
     rpc.assert_finished();
 }
 
@@ -632,13 +691,14 @@ async fn requires_an_applied_revision_and_leaves_log_export_to_its_owner() {
 async fn dns_observations_keep_a_bounded_partial_page_and_do_not_guess_an_initiator() {
     let rpc = ScriptedRpc::new(current(
         "getDnsCacheObservations",
-        Value::Null,
+        json!({"includeCacheMetadata":true}),
         json!({
             "observedAt": START,
             "entries": [
                 {"domain":"fixture-a.test","answers":["192.0.2.10","192.0.2.10"]},
                 {"domain":"Fixture-A.TEST.","answers":["192.0.2.10"]},
                 {"domain":"fixture-b.test","answers":["2001:db8::1"]},
+                {"domain":"missing-fixture.test","answers":[],"upstream":"udp://192.0.2.53:53","ttlSeconds":8},
             ],
         }),
     ));
@@ -657,7 +717,10 @@ async fn dns_observations_keep_a_bounded_partial_page_and_do_not_guess_an_initia
     query.cursor = first.cursor;
     let second = snapshot.page(&query).unwrap();
     assert_eq!(second.rows.len(), 1);
-    assert!(second.cursor.is_none());
+    query.cursor = second.cursor;
+    let third = snapshot.page(&query).unwrap();
+    assert_eq!(third.rows.len(), 1);
+    assert!(third.cursor.is_none());
     query.cursor = None;
     query.filters.search = Some("192.0.2.10".into());
     let selected = snapshot.page(&query).unwrap();
@@ -667,6 +730,8 @@ async fn dns_observations_keep_a_bounded_partial_page_and_do_not_guess_an_initia
             domain,
             initiator,
             answers,
+            upstream,
+            ttl_seconds,
             ..
         },
     ] = selected.rows.as_slice()
@@ -676,8 +741,19 @@ async fn dns_observations_keep_a_bounded_partial_page_and_do_not_guess_an_initia
     assert_eq!(domain, "fixture-a.test");
     assert_eq!(answers, &["192.0.2.10"]);
     assert!(initiator.is_none());
+    assert!(upstream.is_none());
+    assert!(ttl_seconds.is_none());
     assert_eq!(snapshot.detail(id).as_ref(), selected.rows.first());
     query.filters.application_id = Some(APP.into());
     assert!(snapshot.page(&query).unwrap().rows.is_empty());
+    query.filters.application_id = None;
+    query.filters.search = Some("192.0.2.53".into());
+    let negative = snapshot.page(&query).unwrap();
+    assert_eq!(negative.rows.len(), 1);
+    let row = serde_json::to_value(&negative.rows[0]).unwrap();
+    assert_eq!(row["domain"], "missing-fixture.test");
+    assert_eq!(row["answers"], json!([]));
+    assert_eq!(row["upstream"], "udp://192.0.2.53:53");
+    assert_eq!(row["ttlSeconds"], 8);
     rpc.assert_finished();
 }

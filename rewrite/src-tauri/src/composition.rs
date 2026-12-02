@@ -14,12 +14,12 @@ use flclash_config_data::{
 use flclash_contracts::{
     config::{
         ApplicationRoute, ApplicationRules, ApplyReceipt, ConfigFormat, ConfigSource,
-        ConnectionShortcutStatus, ImportItem, ProfileInputs,
+        ConnectionShortcutStatus, ImportItem, ProfileInputs, ApplyEffect,
     },
     model::{AppError, CredentialRef, ErrorCode, FileGrant, ProfileId, ProfileRevision, RequestId},
     ports::{CorePort, TakeoverRequirements},
     records::{FeedCompleteness, RecordFeed, RecordRange, RecordsPage},
-    runtime::{AppEvent, AppSnapshot, Capabilities, CoreStatus, RuntimeDetail, RuntimePhase},
+    runtime::{AppEvent, AppSnapshot, Capabilities, CoreReply, CoreStatus, IntentDisposition, RuntimeDetail, RuntimePhase, TakeoverStatus},
     wire::{
         BackupAction, BackupReply, NativeAction, NativeReply, ProfileAction, ProfileQuery,
         ProfileReadReply, ProfileWriteReply, ReadReply, ReadRequest, RecordAction, RecordQuery,
@@ -44,7 +44,7 @@ use crate::{
     legacy_restore::LegacyRestores,
     profile_io::{NativeProfileIo, ProfileDialogs, SystemProfileDialogs},
     sidecar::{LeaseRpc, Sidecar, require_authored_sources},
-    subscription_proxy::SubscriptionProxy,
+    subscription_proxy::{SubscriptionProxy, local_proxy_endpoint},
     subscription_scheduler::SubscriptionScheduler,
 };
 
@@ -100,6 +100,11 @@ impl AppliedProfileSource for StoredProfiles {
     async fn applied_inputs(&self) -> Result<Option<ProfileInputs>, AppError> {
         let store = self.0.clone();
         blocking(move || store.applied_inputs(Default::default(), profile_rules())).await
+    }
+
+    async fn saved_tun(&self) -> Result<Option<bool>, AppError> {
+        let store = self.0.clone();
+        blocking(move || store.settings().map(|settings| settings.network.tun)).await
     }
 }
 
@@ -181,14 +186,51 @@ impl DesktopService {
     ) -> io::Result<Self> {
         match LockedHome::acquire(&home)? {
             HomeAdmission::Owned(owner) => {
-                Self::open_owned_with_dialogs(executable, owner, safe_mode, dialogs)
+                Self::open_owned_with_dialogs(
+                    executable, owner, safe_mode, dialogs,
+                    #[cfg(windows)]
+                    None,
+                    #[cfg(windows)]
+                    false,
+                )
             }
             HomeAdmission::Busy(_) => Err(io::ErrorKind::WouldBlock.into()),
         }
     }
 
     pub fn open_owned(executable: PathBuf, owner: LockedHome, safe_mode: bool) -> io::Result<Self> {
-        Self::open_owned_with_dialogs(executable, owner, safe_mode, Arc::new(SystemProfileDialogs))
+        Self::open_owned_with_dialogs(
+            executable, owner, safe_mode, Arc::new(SystemProfileDialogs),
+            #[cfg(windows)]
+            None,
+            #[cfg(windows)]
+            false,
+        )
+    }
+
+    pub async fn open_native(executable: PathBuf, owner: LockedHome, safe_mode: bool) -> io::Result<Self> {
+        #[cfg(windows)]
+        let windows_proxy = if safe_mode {
+            None
+        } else {
+            match crate::sidecar::WindowsProxy::open_for_current_user().await {
+                Ok(proxy) => Some(proxy),
+                Err(error) => {
+                    eprintln!("Cannot recover Windows system proxy: {:?}", error.code);
+                    None
+                }
+            }
+        };
+        #[cfg(windows)]
+        let windows_tun = windows_proxy.is_some()
+            && flclash_platform_windows::WindowsHelper.check_tun_package(&executable).await.is_ok();
+        Self::open_owned_with_dialogs(
+            executable, owner, safe_mode, Arc::new(SystemProfileDialogs),
+            #[cfg(windows)]
+            windows_proxy,
+            #[cfg(windows)]
+            windows_tun,
+        )
     }
 
     fn open_owned_with_dialogs(
@@ -196,6 +238,8 @@ impl DesktopService {
         owner: LockedHome,
         safe_mode: bool,
         dialogs: Arc<dyn ProfileDialogs>,
+        #[cfg(windows)] windows_proxy: Option<crate::sidecar::WindowsProxy>,
+        #[cfg(windows)] windows_tun: bool,
     ) -> io::Result<Self> {
         let LockedHome {
             path: home,
@@ -231,7 +275,11 @@ impl DesktopService {
             .map(|store| Arc::new(StoredProfiles(store)) as Arc<dyn AppliedProfileSource>);
         let runtime_home = home.join("core");
         fs::create_dir_all(&runtime_home)?;
-        let core = Arc::new(Sidecar::new(executable, runtime_home, profiles.clone()));
+        let core = Arc::new(Sidecar::new(
+            executable, runtime_home, profiles.clone(),
+            #[cfg(windows)]
+            windows_proxy,
+        ));
         let host = DesktopHost::new_with_profile_source(
             BootConfig {
                 primary,
@@ -243,7 +291,10 @@ impl DesktopService {
                 },
                 capabilities: Capabilities {
                     desktop_app_routes: false,
-                    system_proxy: false,
+                    system_proxy: core.supports_system_proxy(),
+                    #[cfg(windows)]
+                    tun: windows_tun,
+                    #[cfg(not(windows))]
                     tun: false,
                     managed_per_app_vpn: false,
                     android_package_lists: false,
@@ -714,7 +765,7 @@ fn apply_profile_candidate(
             needs_provider_payloads,
         ));
     }
-    if !authored.is_empty() {
+    if !authored.is_empty() || inputs.overrides != Default::default() {
         tokio::runtime::Handle::current()
             .block_on(core.validate_stopped_profile(inputs, &authored))?;
     }
@@ -755,6 +806,11 @@ async fn apply_running_profile(
         }
     };
     require_authored_sources(&candidate, authored)?;
+    let system_proxy = if live.snapshot.state.takeover.system_proxy == TakeoverStatus::On {
+        Some(local_proxy_endpoint(&rpc, expected).await?.0)
+    } else {
+        None
+    };
     host.confirm_core(live, None)?;
     let receipt = match client
         .activate_provisionally(expected.clone(), candidate)
@@ -779,6 +835,15 @@ async fn apply_running_profile(
             || observed.running_revision.as_ref() != Some(&receipt.saved_revision)
         {
             return Err(AppError::new(ErrorCode::VersionConflict));
+        }
+        if let Some(address) = system_proxy
+            && !local_proxy_endpoint(&rpc, &receipt.saved_revision).await
+                .is_ok_and(|endpoint| endpoint == (address, false))
+        {
+            return Err(AppError {
+                field: Some("systemProxyListenerChanged".into()),
+                ..AppError::new(ErrorCode::UnsupportedConfig)
+            });
         }
         host.confirm_core(live, None)?;
         let saved = store.apply_enabled_request(id, expected, &receipt)?;
@@ -861,6 +926,27 @@ impl AppCommandService for DesktopService {
 
     async fn read(&self, request: ReadRequest) -> Result<ReadReply, AppError> {
         match request {
+            ReadRequest::Profiles { query: ProfileQuery::Preview { id, revision } } => {
+                self.0.require_regular_host()?;
+                let _permit = self.0.script_previews.try_acquire().map_err(|_| AppError {
+                    field: Some("previewBusy".into()),
+                    retryable: true,
+                    ..AppError::new(ErrorCode::NetworkUnavailable)
+                })?;
+                let store = self.profiles()?;
+                let inputs = blocking({
+                    let id = id.clone();
+                    let revision = revision.clone();
+                    move || store.preview_candidate(&id, &revision, profile_rules())
+                }).await?;
+                let candidate = self.0.core.preview_profile(inputs).await?;
+                require_authored_sources(&candidate, std::slice::from_ref(&id))?;
+                let redacted_yaml = blocking(move || crate::profile_preview::redacted_yaml(candidate.compiled_content)).await?;
+                self.0.require_regular_host()?;
+                Ok(ReadReply::Profiles { reply: ProfileReadReply::Preview {
+                    preview: flclash_contracts::config::ProfilePreview { id, revision, redacted_yaml, issues: candidate.issues },
+                } })
+            }
             ReadRequest::Profiles { query } => {
                 let store = self.profiles()?;
                 blocking(move || {
@@ -951,9 +1037,22 @@ impl DesktopService {
             let id = request.request_id;
             let admission = self.admit_profile_write(&id)?.lock_owned().await;
             let service = self.0.clone();
+            let changes_profile = patch.network.as_ref().is_some_and(|settings| settings.overrides.is_some());
+            let profile_write = if changes_profile {
+                Some(service.profile_writes.clone().lock_owned().await)
+            } else { None };
             let settings = service.settings_write.clone().lock_owned().await;
+            if patch.network.as_ref().is_some_and(|network| network.tun == Some(true)) {
+                check_viewer(&service.host, viewer)?;
+                service.require_regular_host()?;
+                if !service.host.snapshot().capabilities.tun {
+                    return Err(AppError::new(ErrorCode::UnsupportedConfig));
+                }
+                #[cfg(windows)]
+                service.core.register_tun().await?;
+            }
             return blocking(move || {
-                let _guards = (admission, settings);
+                let _guards = (admission, profile_write, settings);
                 check_viewer(&service.host, viewer)?;
                 service.require_regular_host()?;
                 let controller = service.connection_shortcut.get().and_then(Weak::upgrade);
@@ -979,8 +1078,12 @@ impl DesktopService {
                 if let Some(complete) = prepared {
                     complete(receipt.is_ok());
                 }
+                let receipt = receipt?;
+                if changes_profile {
+                    service.host.publish_saved_profile_revision(store.profile_config_revisions()?.0);
+                }
                 Ok(WriteReply::Settings {
-                    reply: SettingsWriteReply::Save { receipt: receipt? },
+                    reply: SettingsWriteReply::Save { receipt },
                 })
             })
             .await;
@@ -1024,8 +1127,13 @@ impl DesktopService {
             action,
             WriteAction::Runtime {
                 action: RuntimeAction::SetConnection { .. }
+                    | RuntimeAction::StartWithSystemProxy {}
+                    | RuntimeAction::RetryWithPort { .. }
+                    | RuntimeAction::SetMode { .. }
                     | RuntimeAction::SelectNode { .. }
                     | RuntimeAction::TestDelay { .. }
+            } | WriteAction::Settings {
+                action: SettingsAction::ConfirmReconnect { .. },
             } | WriteAction::Backup {
                 action: BackupAction::Preview { .. }
             } | WriteAction::Native {
@@ -1060,6 +1168,12 @@ impl DesktopService {
                         action: RuntimeAction::SetConnection { running: true },
                     } => Some(HostIntent::Start),
                     WriteAction::Runtime {
+                        action: RuntimeAction::StartWithSystemProxy {},
+                    } => Some(HostIntent::StartWithSystemProxy),
+                    WriteAction::Runtime {
+                        action: RuntimeAction::RetryWithPort { port, system_proxy },
+                    } => Some(HostIntent::RetryWithPort { port: *port, system_proxy: *system_proxy }),
+                    WriteAction::Runtime {
                         action: RuntimeAction::SetConnection { running: false },
                     } => Some(HostIntent::Stop),
                     WriteAction::Native {
@@ -1081,6 +1195,7 @@ impl DesktopService {
                     service.stop_scheduler();
                 }
                 let (sender, receiver) = watch::channel(None);
+                let request_id = request.request_id.clone();
                 writes.push_back(WriteEntry {
                     id: request.request_id,
                     replay: WriteReplay::Action {
@@ -1202,6 +1317,9 @@ impl DesktopService {
                             }
                         }
                         None => match request.action {
+                            WriteAction::Settings { action: SettingsAction::ConfirmReconnect { revision } } => {
+                                service.confirm_tun_reconnect(request_id, revision, viewer, live).await
+                            }
                             WriteAction::Records {
                                 action: RecordAction::ExportLogs { range },
                             } => service.clone().export_logs(range, viewer).await,
@@ -1249,6 +1367,53 @@ fn diagnostic_mode_error() -> AppError {
 }
 
 impl Service {
+    async fn confirm_tun_reconnect(
+        &self,
+        id: RequestId,
+        revision: ProfileRevision,
+        viewer: Option<AttachmentCredential>,
+        live: Result<LiveCore, AppError>,
+    ) -> WriteResult {
+        let _permit = self.settings_write.lock().await;
+        check_viewer(&self.host, viewer)?;
+        self.require_regular_host()?;
+        if !self.host.snapshot().capabilities.tun {
+            return Err(AppError::new(ErrorCode::UnsupportedConfig));
+        }
+        let store = self.profiles.clone().ok_or_else(diagnostic_mode_error)?;
+        let saved = blocking(move || store.settings()).await?;
+        if saved.revision != revision {
+            return Err(AppError {
+                field: Some("revision".into()),
+                ..AppError::new(ErrorCode::VersionConflict)
+            });
+        }
+        let tun = saved.network.tun.ok_or_else(|| AppError::new(ErrorCode::UnsupportedConfig))?;
+        let live = live?;
+        let (effect, snapshot) = if (live.snapshot.state.takeover.tun == TakeoverStatus::On) == tun {
+            (ApplyEffect::LiveUpdate, self.host.confirm_core(&live, None)?)
+        } else {
+            let restart = self.host.restart_live(&live, id, viewer).await?;
+            if restart.disposition == IntentDisposition::Superseded {
+                return Err(AppError::new(ErrorCode::StaleSession));
+            }
+            (ApplyEffect::Reload, self.host.live_core()?.snapshot)
+        };
+        let config = &snapshot.state.config;
+        Ok(WriteReply::Settings {
+            reply: SettingsWriteReply::ConfirmReconnect {
+                receipt: ApplyReceipt {
+                    saved_revision: revision,
+                    running_revision: config.running_revision.clone(),
+                    active_source_ids: config.active_source_ids.clone(),
+                    issues: config.latest_apply.as_ref()
+                        .map_or_else(Vec::new, |receipt| receipt.issues.clone()),
+                    effect,
+                },
+            },
+        })
+    }
+
     fn stop_scheduler(&self) {
         if let Some(scheduler) = &self.scheduler {
             scheduler.stop();
@@ -1284,6 +1449,7 @@ impl Service {
                 detail: RuntimeDetail {
                     state,
                     groups: Vec::new(),
+                    local_proxy: None,
                 },
             });
         }
@@ -1293,6 +1459,18 @@ impl Service {
         let groups = CoreNodes::new(&rpc, &live.snapshot.state.config)
             .read_groups()
             .await;
+        let state = &live.snapshot.state;
+        let local_proxy = if groups.is_ok()
+            && let Some(revision) = state.config.running_revision.as_ref()
+            && state.takeover.local_listener == TakeoverStatus::On
+        {
+            local_proxy_endpoint(&rpc, revision)
+                .await
+                .ok()
+                .map(|(address, _)| address.to_string())
+        } else {
+            None
+        };
         self.ensure_current(&live, &rpc)?;
         let groups = groups?;
         let current = self.host.confirm_core(&live, Some(&groups))?;
@@ -1300,6 +1478,7 @@ impl Service {
             detail: RuntimeDetail {
                 state: current.state.clone(),
                 groups,
+                local_proxy,
             },
         })
     }
@@ -1360,19 +1539,46 @@ impl Service {
             }
             request => request,
         };
-        if matches!(&request, RecordQuery::Page { query }
-            if query.feed == RecordFeed::Dns
-                && !matches!(self.host.snapshot().state.phase, RuntimePhase::Running {}))
-        {
-            return Ok(ReadReply::Records {
-                reply: RecordReadReply::Page {
-                    page: RecordsPage {
-                        cursor: None,
-                        rows: Vec::new(),
-                        completeness: FeedCompleteness::Unavailable,
-                    },
-                },
-            });
+        let running = matches!(self.host.snapshot().state.phase, RuntimePhase::Running {});
+        let history = self.core.recent_history();
+        if !running {
+            let reply = match request {
+                RecordQuery::Page { query } => {
+                    let page = if query.feed == RecordFeed::Recent && let Some(history) = &history {
+                        if query
+                            .cursor
+                            .as_ref()
+                            .is_some_and(|cursor| !history.owns_cursor(cursor))
+                        {
+                            return Err(AppError::new(ErrorCode::StaleSession));
+                        }
+                        history.page(&query)?
+                    } else {
+                        if query.feed != RecordFeed::Dns && query.cursor.is_some() {
+                            return Err(AppError::new(ErrorCode::StaleSession));
+                        }
+                        RecordsPage {
+                            cursor: None,
+                            rows: Vec::new(),
+                            rule_options: (query.include_rule_options == Some(true)).then(Vec::new),
+                            completeness: if query.feed == RecordFeed::Active {
+                                FeedCompleteness::Complete
+                            } else {
+                                FeedCompleteness::Unavailable
+                            },
+                        }
+                    };
+                    RecordReadReply::Page { page }
+                }
+                RecordQuery::Detail { id } => {
+                    let (row, network) = history
+                        .as_ref()
+                        .and_then(|history| history.detail_with_network(&id, include_network))
+                        .ok_or_else(|| AppError::new(ErrorCode::StaleSession))?;
+                    RecordReadReply::Detail { row, network }
+                }
+            };
+            return Ok(ReadReply::Records { reply });
         }
         let live = self.host.live_core()?;
         let _guard = self.core.mutations.lock().await;
@@ -1407,6 +1613,7 @@ impl Service {
                         )
                     })
                     .find_map(|capture| capture.snapshot.detail_with_network(id, include_network))
+                    .or_else(|| history.as_ref()?.detail_with_network(id, include_network))
                     .map(|(row, network)| Ok(RecordReadReply::Detail { row, network })),
             }
         };
@@ -1423,7 +1630,10 @@ impl Service {
                             RecordFeed::Logs => unreachable!("logs are handled before Core access"),
                         };
                         self.ensure_current(&live, &rpc)?;
-                        let snapshot = result?;
+                        let mut snapshot = result?;
+                        if query.feed == RecordFeed::Recent && let Some(history) = &history {
+                            snapshot.include_prior_recent(history);
+                        }
                         let page = snapshot.page(&query)?;
                         let mut captures = self.captures.lock().unwrap();
                         let oldest = captures
@@ -1490,6 +1700,25 @@ impl Service {
         let config = &live.snapshot.state.config;
         let nodes = CoreNodes::new(&rpc, config);
         let reply = match action {
+            WriteAction::Runtime {
+                action: RuntimeAction::SetMode { mode },
+            } => {
+                let revision = config
+                    .running_revision
+                    .as_ref()
+                    .ok_or_else(|| AppError::new(ErrorCode::StaleSession))?;
+                let result = RustCoreClient::new(rpc.clone())
+                    .set_mode(revision, mode)
+                    .await;
+                self.ensure_current(live, &rpc)?;
+                let mode = result?;
+                self.host.confirm_core_mode(live, mode)?;
+                Ok(WriteReply::Runtime {
+                    reply: RuntimeWriteReply::Core {
+                        reply: CoreReply::ModeSet { mode },
+                    },
+                })
+            }
             WriteAction::Runtime {
                 action: RuntimeAction::SelectNode { node },
             } => {

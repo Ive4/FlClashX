@@ -41,6 +41,7 @@ const brandedTypes = [
   'ClearDataToken',
   'CloudAccountId',
   'CredentialRef',
+  'DurationSeconds',
   'EditorDocumentId',
   'FileGrant',
   'ProfileId',

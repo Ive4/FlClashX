@@ -45,6 +45,12 @@ impl std::error::Error for MethodError {}
 
 impl From<anyhow::Error> for MethodError {
     fn from(error: anyhow::Error) -> Self {
+        if let Some(typed) = error.downcast_ref::<Self>().filter(|error| {
+            error.code == "port_in_use"
+                || (error.code == "permission_denied" && error.details["path"] == "tun")
+        }) {
+            return typed.clone();
+        }
         Self::new("core_error", format!("{error:#}"))
     }
 }

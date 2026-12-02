@@ -2,7 +2,7 @@ import { Archive, BookOpen, Bug, Check, CodeXml, Database, FileClock, FolderOpen
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 
-import appIcon from '../../../../assets/images/icon.png';
+import { BrandLogo } from '../components/ui';
 import { Button } from './components/button';
 import { IosGroupLink, IosGroupTile, IosGroupedSection } from './components/ios-grouped';
 import { PageTitle } from './AppShell';
@@ -360,8 +360,8 @@ export function About({ developer, changeDeveloper }: { developer: boolean; chan
       <PageTitle back={settingsBack}>关于</PageTitle>
       <div className="ios-stack">
         <div className="ui-about-brand">
-          <img src={appIcon} width="66" height="66" alt="" />
-          <p className="text-xl font-semibold">FlClash</p>
+          <BrandLogo size={66} />
+          <p className="text-xl font-semibold">FClash</p>
           <Button type="button" variant="plain" onClick={() => {
             const count = versionTaps + 1;
             setVersionTaps(count);
@@ -388,7 +388,7 @@ export function DisclaimerPage({ firstLaunch = false }: { firstLaunch?: boolean 
       <PageTitle back={firstLaunch ? undefined : settingsBack}>免责声明</PageTitle>
       <div className="ios-stack">
         <IosGroupedSection title="软件性质">
-          <IosGroupTile label="FlClash" detail="开源网络代理客户端，提供配置管理、规则分流与流量转发。" />
+          <IosGroupTile label="FClash" detail="开源网络代理客户端，提供配置管理、规则分流与流量转发。" />
         </IosGroupedSection>
         <IosGroupedSection title="第三方配置">
           <IosGroupTile label="配置来源" detail="请核对所导入的订阅、节点和配置来源，并遵守适用法律。" />

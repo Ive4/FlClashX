@@ -1,5 +1,6 @@
 use crate::model::{
-    AppError, CredentialRef, FileGrant, GroupRef, Mode, ProfileId, ProfileRevision, ProviderRef,
+    AppError, ByteCount, CredentialRef, DurationSeconds, FileGrant, GroupRef, Mode, ProfileId,
+    ProfileRevision, ProviderRef, UnixSeconds,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -233,6 +234,35 @@ pub struct ProfileDetail {
 pub struct ProfileList {
     pub profiles: Vec<ProfileSummary>,
     pub enabled_ids: Vec<ProfileId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subscription_usage: Vec<ProfileSubscriptionUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subscription_schedules: Option<Vec<ProfileSubscriptionSchedule>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProfileSubscriptionSchedule {
+    pub id: ProfileId,
+    pub auto_update: bool,
+    pub interval_seconds: DurationSeconds,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProfileSubscriptionUsage {
+    pub id: ProfileId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota: Option<SubscriptionQuota>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<UnixSeconds>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubscriptionQuota {
+    pub used: ByteCount,
+    pub total: ByteCount,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

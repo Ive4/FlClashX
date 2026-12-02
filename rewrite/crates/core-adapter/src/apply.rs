@@ -2,7 +2,7 @@ use crate::{CoreRpc, RpcError, compile};
 use async_trait::async_trait;
 use flclash_contracts::{
     config::{ApplyEffect, ApplyReceipt, ProfileInputs},
-    model::{AppError, ErrorCode, ProfileRevision},
+    model::{AppError, ErrorCode, Mode, ProfileRevision},
     ports::{CorePort, PreparedConfig},
     runtime::CoreSnapshot,
 };
@@ -48,6 +48,18 @@ impl<R: CoreRpc> RustCoreClient<R> {
     ) -> Result<ApplyReceipt, AppError> {
         self.commit("updateConfig", Some(expected), candidate, false)
             .await
+    }
+
+    pub async fn set_mode(&self, revision: &ProfileRevision, mode: Mode) -> Result<Mode, AppError> {
+        let reply = self
+            .rpc
+            .call("setRewriteMode", json!({"revision":revision,"mode":mode}))
+            .await?;
+        let observed = serde_json::from_value(reply).map_err(|_| RpcError::Protocol)?;
+        if observed != mode {
+            return Err(RpcError::Protocol.into());
+        }
+        Ok(observed)
     }
 
     pub async fn activate_provisionally(

@@ -1,6 +1,7 @@
 import { Link } from 'react-router';
 
 import { Button } from '../components/ui/button';
+import { BrandLogo } from '../components/ui';
 import { Card } from '../components/ui/card';
 import { PageTitle } from '../shell/AppShell';
 import { errorMessage } from '../shell/errors';
@@ -21,11 +22,14 @@ export function ConnectionDetailsPage({ feed }: { feed: RuntimeFeed }) {
   return (
     <>
       <PageTitle>连接详情</PageTitle>
-      <div className="space-y-4">
+      <div className="ios-stack">
         {feed.kind === 'offline' && <p className="text-error" role="alert">宿主暂不可用，以下为上次读取的数据。</p>}
         {snapshot && (
           <Card className="space-y-3 px-4 py-3">
-            <h2 className="text-xl font-semibold">网络接管</h2>
+            <div className="flex items-center gap-3">
+              <BrandLogo />
+              <h2 className="text-xl font-semibold">网络接管</h2>
+            </div>
             <p className="text-muted">{modeLabels[snapshot.state.core.mode]}</p>
             <dl className="divide-y divide-divider">
               {takeover.map(({ name, status }) => (

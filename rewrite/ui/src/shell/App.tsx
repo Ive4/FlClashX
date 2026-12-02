@@ -12,6 +12,7 @@ import { ProfilesPage } from '../profiles/ProfilesPage';
 import { RecordDetails, RecordsPage } from '../records/RecordsPage';
 import { AppearanceSettings, ConnectionSettings, HostAppearance, RulesSettings, SettingsPage } from '../settings/SettingsPage';
 import { LegacyRestorePage } from '../settings/LegacyRestorePage';
+import { NetworkOverridesPage } from '../settings/NetworkOverridesPage';
 import { UpdatePage } from '../settings/UpdatePage';
 import { AppShell } from './AppShell';
 import { Disclaimer, hasAcceptedDisclaimer } from './Disclaimer';
@@ -77,6 +78,7 @@ function MainRoutes({ client, invalidEvents }: AppProps) {
           tun={state?.takeover.tun ?? 'unsupported'} supportsTun={!!capabilities?.tun}
           reconnect={reconnect} onTunReconnect={onTunReconnect}
         />} />
+        <Route path="/settings/network" element={<NetworkOverridesPage key={session} {...view} config={state?.config} />} />
         <Route path="/settings/rules" element={<RulesSettings
           key={session} {...view}
           supported={!!(capabilities?.desktopAppRoutes || capabilities?.androidPackageLists || capabilities?.managedPerAppVpn)}

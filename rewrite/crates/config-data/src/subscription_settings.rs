@@ -1,20 +1,20 @@
 use crate::{
     DownloadSettings,
-    profiles::{ProfileStore, column_exists, conflict, db, json_encode, storage_error},
+    profiles::{ProfileStore, column_exists, conflict, db, json_column, json_encode, storage_error},
     requests::RequestBatch,
     sources::invalid,
 };
 use flclash_contracts::{
     config::{
         AppearanceSettings, ApplicationRoute, ApplicationRules, ApplyEffect, ApplyReceipt,
-        DesktopSettings, NetworkSettings, SettingsPatch, SettingsState, SubscriptionUserAgent,
+        DesktopSettings, NetworkSettings, SettingsOverrides, SettingsPatch, SettingsState, SubscriptionUserAgent,
         Theme,
     },
     model::{AppError, ErrorCode, ProfileRevision, RequestId},
     runtime::ActiveConfig,
 };
 use rusqlite::{Connection, Transaction, params};
-use std::collections::HashSet;
+use std::{collections::HashSet, net::IpAddr};
 
 #[derive(Clone)]
 struct SavedSettings {
@@ -24,6 +24,8 @@ struct SavedSettings {
     shortcut: Option<String>,
     check_certificate: bool,
     theme: Option<Theme>,
+    tun: Option<bool>,
+    network_overrides: SettingsOverrides,
 }
 
 pub(crate) fn install_schema(tx: &Transaction<'_>) -> Result<(), AppError> {
@@ -39,19 +41,28 @@ pub(crate) fn install_schema(tx: &Transaction<'_>) -> Result<(), AppError> {
              CHECK (theme IN ('system', 'light', 'dark'));",
         ))?;
     }
+    if !column_exists(tx, "subscription_settings", "network_tun")? {
+        db(tx.execute_batch(
+            "ALTER TABLE subscription_settings ADD COLUMN network_tun INTEGER
+             CHECK (network_tun IN (0, 1));",
+        ))?;
+    }
     Ok(())
 }
 
 fn current(connection: &Connection) -> Result<SavedSettings, AppError> {
-    let (revision, agent, shortcut, presets, check_certificate, theme): (_, _, _, Option<String>, _, Option<String>) = db(connection.query_row(
-        "SELECT revision, user_agent, toggle_connection_shortcut, user_agent_presets, check_certificate, theme
+    let (revision, agent, shortcut, presets, check_certificate, theme, tun, network_overrides): (_, _, _, Option<String>, _, Option<String>, _, _) = db(connection.query_row(
+        "SELECT revision, user_agent, toggle_connection_shortcut, user_agent_presets, check_certificate, theme, network_tun, network_overrides
          FROM subscription_settings WHERE singleton = 1",
         [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?,
+            json_column::<SettingsOverrides>(row, "network_overrides")?.unwrap_or_default())),
     ))?;
     Ok(SavedSettings {
         revision,
+        network_overrides,
         agent: user_agent(agent),
+        tun,
         presets: presets
             .map(|value| serde_json::from_str(&value).map_err(|_| storage_error()))
             .transpose()?
@@ -161,6 +172,41 @@ pub(crate) fn restore_legacy_settings(
     })
 }
 
+fn validate_network_overrides(overrides: &SettingsOverrides) -> Result<(), AppError> {
+    if overrides.authentication.is_some()
+        || overrides.mode.is_some()
+        || overrides.allow_lan.is_some()
+    {
+        return Err(AppError::new(ErrorCode::UnsupportedConfig));
+    }
+    if overrides.mixed_port == Some(0) {
+        return Err(invalid("overrides.mixedPort"));
+    }
+    if let Some(dns) = &overrides.dns {
+        if dns
+            .servers
+            .iter()
+            .any(|server| server.is_empty() || server.chars().any(char::is_whitespace))
+        {
+            return Err(invalid("overrides.dns.servers"));
+        }
+        let mut domains = HashSet::new();
+        if dns.hosts.iter().any(|host| {
+            host.domain.is_empty()
+                || host.domain.chars().any(char::is_whitespace)
+                || !domains.insert(host.domain.to_ascii_lowercase())
+                || host.addresses.is_empty()
+                || host
+                    .addresses
+                    .iter()
+                    .any(|address| address.parse::<IpAddr>().is_err())
+        }) {
+            return Err(invalid("overrides.dns.hosts"));
+        }
+    }
+    Ok(())
+}
+
 fn update(
     mut current: SavedSettings,
     patch: &SettingsPatch,
@@ -193,13 +239,22 @@ fn update(
             subscription_user_agent_presets: None,
             subscription_check_certificate,
             system_proxy: None,
-            tun: None,
+            tun,
             vpn_http_proxy: None,
-            overrides: None,
+            overrides,
         } = network
         else {
             return Err(AppError::new(ErrorCode::UnsupportedConfig));
         };
+        current.tun = tun.or(current.tun);
+        if let Some(overrides) = overrides {
+            validate_network_overrides(overrides)?;
+            current.network_overrides = overrides.clone();
+            current.network_overrides.dns = current
+                .network_overrides
+                .dns
+                .filter(|dns| !dns.servers.is_empty() || !dns.hosts.is_empty());
+        }
         if let Some(agent) = subscription_user_agent {
             if let SubscriptionUserAgent::Custom { value } = agent
                 && !valid_user_agent(value)
@@ -274,6 +329,8 @@ impl ProfileStore {
                 rules: vec![],
             },
             network: NetworkSettings {
+                overrides: (current.network_overrides != SettingsOverrides::default()).then_some(current.network_overrides),
+                tun: current.tun,
                 subscription_user_agent: Some(current.agent),
                 subscription_user_agent_presets: (!current.presets.is_empty())
                     .then_some(current.presets),
@@ -320,36 +377,56 @@ impl ProfileStore {
                         return Ok(result);
                     }
                 };
+                let overrides_changed = next.network_overrides != current.network_overrides;
+                let tun_changed = next.tun != current.tun;
                 if next.agent != current.agent
                     || next.shortcut != current.shortcut
                     || next.check_certificate != current.check_certificate
                     || next.theme != current.theme
+                    || tun_changed || overrides_changed
                 {
                     let custom = match next.agent {
                         SubscriptionUserAgent::Default => None,
                         SubscriptionUserAgent::Custom { value } => Some(value),
                     };
+                    let overrides = (next.network_overrides != SettingsOverrides::default())
+                        .then(|| json_encode(&next.network_overrides))
+                        .transpose()?;
                     revision += 1;
                     db(tx.execute(
                         "UPDATE subscription_settings
                          SET revision = ?1, user_agent = ?2, toggle_connection_shortcut = ?3,
-                             check_certificate = ?4, theme = ?5
+                             check_certificate = ?4, theme = ?5, network_tun = ?6, network_overrides = ?7
                          WHERE singleton = 1",
                         params![
                             revision,
                             custom,
                             next.shortcut,
                             next.check_certificate,
-                            next.theme.map(theme_name)
+                            next.theme.map(theme_name),
+                            next.tun,
+                            overrides,
                         ],
+                    ))?;
+                }
+                if overrides_changed {
+                    db(tx.execute(
+                        "UPDATE profile_config_versions SET saved_revision = saved_revision + 1 WHERE singleton = 1",
+                        [],
                     ))?;
                 }
                 let result = Ok(ApplyReceipt {
                     saved_revision: ProfileRevision(revision.to_string()),
+                    effect: if tun_changed && active.running_revision.is_some() {
+                        ApplyEffect::ReconnectRequired
+                    } else if tun_changed || overrides_changed {
+                        ApplyEffect::DraftOnly
+                    } else {
+                        ApplyEffect::LiveUpdate
+                    },
                     running_revision: active.running_revision,
                     active_source_ids: active.active_source_ids,
                     issues: vec![],
-                    effect: ApplyEffect::LiveUpdate,
                 });
                 batch.save(tx, 0, &result)?;
                 Ok(result)

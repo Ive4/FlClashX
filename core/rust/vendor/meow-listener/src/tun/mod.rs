@@ -76,6 +76,8 @@ mod udp;
 mod windows_device;
 #[cfg(any(test, target_os = "windows"))]
 mod wintun;
+#[cfg(target_os = "windows")]
+pub use wintun::require_packaged_wintun;
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};

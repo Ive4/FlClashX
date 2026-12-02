@@ -229,6 +229,8 @@ pub struct Capabilities {
 pub struct RuntimeDetail {
     pub state: RuntimeState,
     pub groups: Vec<NodeGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_proxy: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

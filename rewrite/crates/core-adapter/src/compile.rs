@@ -107,14 +107,18 @@ fn overrides(settings: SettingsOverrides) -> Result<Value, AppError> {
         "mixed-port":settings.mixed_port
     });
     if let Some(dns) = settings.dns {
-        patch["dns"] = json!({"nameserver":dns.servers});
+        if !dns.servers.is_empty() {
+            patch["dns"] = json!({"nameserver":dns.servers});
+        }
         let mut hosts = serde_json::Map::new();
         for host in dns.hosts {
             if hosts.insert(host.domain, json!(host.addresses)).is_some() {
                 return Err(error(ErrorCode::ValidationFailed, "overrides.dns.hosts"));
             }
         }
-        patch["hosts"] = Value::Object(hosts);
+        if !hosts.is_empty() {
+            patch["hosts"] = Value::Object(hosts);
+        }
     }
     Ok(patch)
 }

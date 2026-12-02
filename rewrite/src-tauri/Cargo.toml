@@ -28,16 +28,18 @@ flclash-core-adapter = { path = "../crates/core-adapter" }
 flclash-desktop-host = { path = "../crates/desktop-host" }
 serde.workspace = true
 serde_json.workspace = true
+serde-saphyr = "=2.0.0"
 tauri.workspace = true
 tokio = { version = "=1.54.1", features = ["macros", "net", "process", "rt", "sync", "time"] }
 tempfile = "=3.27.0"
 uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
+flclash-platform-windows = { path = "../crates/platform-windows" }
 flclash-desktop-host = { path = "../crates/desktop-host", features = ["native-controls"] }
 tauri = { workspace = true, features = ["tray-icon"] }
 keyring = { version = "=3.6.3", features = ["windows-native"] }
-windows-sys = { version = "=0.61.2", features = ["Win32_Networking_WinSock", "Win32_System_Pipes", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Networking_WinSock", "Win32_System_Com", "Win32_UI_Shell", "Win32_System_Pipes", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "=3.6.3", features = ["apple-native"] }

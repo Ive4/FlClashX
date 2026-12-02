@@ -247,8 +247,12 @@ impl Base {
                 .details(json!({"path":"rules","profileId":id})));
         }
         if sources.is_empty() && !self.sources.is_empty() {
+            let field = issues
+                .first()
+                .and_then(|issue| issue["field"].as_str())
+                .unwrap_or("content");
             return Err(MethodError::new("core_error", failures.join("; ")).details(
-                json!({"path":"content","profileId":self.sources.first().map(|source| &source.id)}),
+                json!({"path":field,"profileId":self.sources.first().map(|source| &source.id)}),
             ));
         }
         if self.sources.is_empty() && !self.overlay.is_empty() {

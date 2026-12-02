@@ -15,6 +15,7 @@
 //!
 //! The DLL search path / `PATH` is **not** consulted — a random `wintun.dll`
 //! elsewhere is both a version-skew source and a LoadLibrary hijack risk.
+//! The Windows rewrite takeover process requires the matching packaged DLL.
 
 use std::fs;
 use std::io;
@@ -31,9 +32,76 @@ pub const WINTUN_DLL: &str = "wintun.dll";
 #[cfg(target_os = "windows")]
 const EMBEDDED_WINTUN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wintun/wintun.dll"));
 
+#[cfg(target_os = "windows")]
+struct PackagedWintun {
+    path: PathBuf,
+    _file: fs::File,
+}
+
+#[cfg(target_os = "windows")]
+static PACKAGED_WINTUN: std::sync::OnceLock<PackagedWintun> = std::sync::OnceLock::new();
+
+/// Use the verified DLL beside the Core for the lifetime of this process.
+#[cfg(target_os = "windows")]
+pub fn require_packaged_wintun() -> io::Result<()> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+    };
+
+    if PACKAGED_WINTUN.get().is_some() {
+        return Ok(());
+    }
+    let path = std::env::current_exe()?.with_file_name(WINTUN_DLL);
+    let driver = open_packaged_wintun(path)?;
+    // The driver is loaded by absolute path. Its dependencies come from System32.
+    if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let _ = PACKAGED_WINTUN.set(driver);
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn open_packaged_wintun(path: PathBuf) -> io::Result<PackagedWintun> {
+    use std::io::Read;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    };
+
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || EMBEDDED_WINTUN.is_empty()
+        || metadata.len() != EMBEDDED_WINTUN.len() as u64
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid packaged Wintun DLL",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(EMBEDDED_WINTUN.len());
+    (&file).take(metadata.len() + 1).read_to_end(&mut bytes)?;
+    if bytes != EMBEDDED_WINTUN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Packaged Wintun DLL differs from the bundled driver",
+        ));
+    }
+    Ok(PackagedWintun { path, _file: file })
+}
+
 /// Locate `wintun.dll`: sidecar first, then the copy embedded in this binary.
 #[cfg(target_os = "windows")]
 pub fn resolve_wintun_dll() -> io::Result<PathBuf> {
+    if let Some(driver) = PACKAGED_WINTUN.get() {
+        return Ok(driver.path.clone());
+    }
     match resolve_from(
         std::env::current_exe().ok().as_deref(),
         std::env::current_dir().ok().as_deref(),

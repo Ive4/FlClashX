@@ -7,7 +7,8 @@ export type ErrorCode =
   | 'version_conflict'
   | 'stale_session'
   | 'network_unavailable'
-  | 'signature_invalid';
+  | 'signature_invalid'
+  | 'port_in_use';
 export type ProfileId = Brand<'ProfileId'>;
 export type Sequence = Brand<'Sequence'>;
 export type SessionId = Brand<'SessionId'>;
@@ -156,6 +157,8 @@ export type ProfileReadReply =
       kind: 'preview';
       preview: ProfilePreview;
     };
+export type DurationSeconds = Brand<'DurationSeconds'>;
+export type UnixSeconds = string;
 export type ResourceKind = 'proxyProvider' | 'ruleProvider' | 'geodata' | 'script';
 export type EditorReadReply =
   | {
@@ -230,12 +233,15 @@ export type RecordRow =
   | {
       active: boolean;
       applicationId: string | null;
+      chains?: RecordRouteHop[];
       destination: string;
       downloaded: ByteCount;
       id: string;
       kind: 'connection';
       node: NodeRef | null;
       observedAt: string;
+      rule?: string | null;
+      rulePayload?: string | null;
       uploaded: ByteCount;
     }
   | {
@@ -245,6 +251,8 @@ export type RecordRow =
       initiator: string | null;
       kind: 'dns';
       observedAt: string;
+      ttlSeconds?: number | null;
+      upstream?: string | null;
     }
   | {
       id: string;
@@ -611,6 +619,14 @@ export type RuntimeAction =
       running: boolean;
     }
   | {
+      kind: 'startWithSystemProxy';
+    }
+  | {
+      kind: 'retryWithPort';
+      port: number;
+      systemProxy: boolean;
+    }
+  | {
       kind: 'setMode';
       mode: Mode;
     }
@@ -801,8 +817,13 @@ export interface ContractV1 {
 export interface AppError {
   code: ErrorCode;
   field: string | null;
+  port_conflict?: PortConflict | null;
   profile_id: ProfileId | null;
   retryable: boolean;
+}
+export interface PortConflict {
+  port: number;
+  suggestedPort: number | null;
 }
 export interface AppEvent {
   cursor: EventCursor;
@@ -926,6 +947,7 @@ export interface ConfigSource {
 }
 export interface RuntimeDetail {
   groups: NodeGroup[];
+  localProxy?: string | null;
   state: RuntimeState;
 }
 export interface NodeGroup {
@@ -940,12 +962,28 @@ export interface NodeSummary {
 export interface ProfileList {
   enabledIds: ProfileId[];
   profiles: ProfileSummary[];
+  subscriptionSchedules?: ProfileSubscriptionSchedule[] | null;
+  subscriptionUsage?: ProfileSubscriptionUsage[];
 }
 export interface ProfileSummary {
   draftRevision: ProfileRevision;
   format: ConfigFormat;
   id: ProfileId;
   label: string;
+}
+export interface ProfileSubscriptionSchedule {
+  autoUpdate: boolean;
+  id: ProfileId;
+  intervalSeconds: DurationSeconds;
+}
+export interface ProfileSubscriptionUsage {
+  expiresAt?: UnixSeconds | null;
+  id: ProfileId;
+  quota?: SubscriptionQuota | null;
+}
+export interface SubscriptionQuota {
+  total: ByteCount;
+  used: ByteCount;
 }
 export interface ProfileDetail {
   draft: ProfileDraft;
@@ -1018,17 +1056,26 @@ export interface RecordsPage {
   completeness: FeedCompleteness;
   cursor: string | null;
   rows: RecordRow[];
+  ruleOptions?: string[] | null;
+}
+export interface RecordRouteHop {
+  name: string;
+  sourceId?: ProfileId | null;
 }
 export interface RecordsQuery {
   cursor: string | null;
   feed: RecordFeed;
   filters: RecordsFilters;
+  includeRuleOptions?: boolean | null;
   limit: number;
   sort: RecordsSort;
 }
 export interface RecordsFilters {
   applicationId?: string | null;
+  network?: ConnectionNetwork | null;
+  outbound?: string | null;
   range?: RecordRange | null;
+  rules?: string[];
   search?: string | null;
 }
 export interface RecordRange {

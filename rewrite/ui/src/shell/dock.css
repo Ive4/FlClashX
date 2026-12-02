@@ -22,7 +22,7 @@
   width: 25%;
   border-radius: calc(var(--ios-tab-height) / 2);
   corner-shape: squircle;
-  background: color-mix(in srgb, var(--ios-secondary) 95%, transparent);
+  background: color-mix(in srgb, var(--ios-accent) 12%, var(--ios-card));
   transform: translateX(var(--ios-tab-position, 0%));
   transition: transform 240ms cubic-bezier(.2, .75, .25, 1);
   pointer-events: none;

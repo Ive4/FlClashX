@@ -98,10 +98,9 @@ impl SourceAccessError {
             Self::Expired | Self::Invalid => (ErrorCode::ValidationFailed, false),
         };
         AppError {
-            code,
             field: Some(field.into()),
-            profile_id: None,
             retryable,
+            ..AppError::new(code)
         }
     }
 

@@ -34,6 +34,8 @@ decimal_string!(ProfileId, "^[0-9]+$", is_decimal);
 decimal_string!(ProfileRevision, "^(0|[1-9][0-9]*)$", is_canonical_decimal);
 decimal_string!(Sequence, "^(0|[1-9][0-9]*)$", is_canonical_decimal);
 decimal_string!(ByteCount, "^(0|[1-9][0-9]*)$", is_canonical_decimal);
+decimal_string!(DurationSeconds, "^(0|[1-9][0-9]*)$", is_canonical_decimal);
+decimal_string!(UnixSeconds, "^(0|[1-9][0-9]*)$", is_canonical_decimal);
 
 macro_rules! order_by_magnitude {
     ($name:ident) => {
@@ -172,6 +174,14 @@ pub enum ErrorCode {
     StaleSession,
     NetworkUnavailable,
     SignatureInvalid,
+    PortInUse,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PortConflict {
+    pub port: u16,
+    pub suggested_port: Option<u16>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -181,6 +191,8 @@ pub struct AppError {
     pub field: Option<String>,
     pub profile_id: Option<ProfileId>,
     pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port_conflict: Option<PortConflict>,
 }
 
 impl AppError {
@@ -190,6 +202,7 @@ impl AppError {
             field: None,
             profile_id: None,
             retryable: false,
+            port_conflict: None,
         }
     }
 }

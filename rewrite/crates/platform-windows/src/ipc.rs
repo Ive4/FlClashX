@@ -148,6 +148,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn helper_reads_tun_authorization_with_or_without_a_core_process() {
+        let (mut client, mut server) = duplex(512);
+        let session = SessionId(Uuid::from_u128(1));
+        for core_pid in [None, std::num::NonZeroU32::new(77)] {
+            write_frame(
+                &mut client,
+                &Request {
+                    version: VERSION,
+                    action: Action::AuthorizeTun {
+                        session: session.clone(),
+                        core_pid,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            let request = read_frame::<Request>(&mut server).await.unwrap();
+            assert_eq!(request.version, VERSION);
+            assert!(matches!(request.action, Action::AuthorizeTun { session: received, core_pid: pid }
+                if received == session && pid == core_pid));
+        }
+    }
+
+    #[tokio::test]
     async fn helper_wire_rejects_claimed_sender_and_returns_a_typed_receipt() {
         let (mut client, mut server) = duplex(512);
         write_frame(

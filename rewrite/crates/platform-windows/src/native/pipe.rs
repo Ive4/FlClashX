@@ -28,11 +28,11 @@ const NAME: &str = r"\\.\pipe\FlClashX.Takeover.v1";
 
 const CLIENT_ACCESS: u32 = FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 
-pub(crate) fn server(owner: &str) -> io::Result<NamedPipeServer> {
-    server_at(NAME, owner)
+pub(crate) fn server(owner: &str, first_instance: bool) -> io::Result<NamedPipeServer> {
+    server_at(NAME, owner, first_instance)
 }
 
-fn server_at(name: &str, owner: &str) -> io::Result<NamedPipeServer> {
+fn server_at(name: &str, owner: &str, first_instance: bool) -> io::Result<NamedPipeServer> {
     if !owner.starts_with("S-1-")
         || owner.len() > 184
         || !owner[2..]
@@ -59,9 +59,8 @@ fn server_at(name: &str, owner: &str) -> io::Result<NamedPipeServer> {
     };
     let pipe = unsafe {
         ServerOptions::new()
-            .first_pipe_instance(true)
+            .first_pipe_instance(first_instance)
             .reject_remote_clients(true)
-            .max_instances(1)
             .create_with_security_attributes_raw(name, (&raw mut attributes).cast())
     };
     unsafe { LocalFree(descriptor) };
@@ -116,7 +115,7 @@ mod tests {
             let pid = std::process::id();
             let user = Process::open(pid).unwrap().user().unwrap();
             let name = format!(r"\\.\pipe\FlClashX.W11.Test.{}", uuid::Uuid::new_v4());
-            let mut server = server_at(&name, &user).unwrap();
+            let mut server = server_at(&name, &user, true).unwrap();
             let mut client = client_at(&name).unwrap();
             check_server(&client, pid).unwrap();
             assert_eq!(

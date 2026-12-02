@@ -355,6 +355,36 @@ async fn config_snapshot(core: &Core) -> Value {
     response["result"].clone()
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_rewrite_tun_requires_a_bound_session_before_starting_listeners() {
+    let home = tempfile::tempdir().unwrap();
+    let core = Core::new_ephemeral_rewrite();
+    let init = rewrite_request(&core, "initClash", json!({"home-dir":home.path()})).await;
+    assert_eq!(init["result"]["runtime-storage"], "memory", "{init}");
+    let compiled = compile_rewrite(
+        &core,
+        json!([{"id":"1","yaml":"rules: ['MATCH,DIRECT']"}]),
+        json!({"tun":{"enable":true,"device":"not-a-session-adapter","auto-route":false}}),
+    ).await;
+    let applied = activate_rewrite(&core, Value::Null, "1", &compiled).await;
+    assert_eq!(applied["result"]["runningRevision"], "1", "{applied}");
+    let denied = rewrite_request(&core, "startListener", Value::Null).await;
+    assert_eq!(denied["error"]["code"], "permission_denied", "{denied}");
+    assert_eq!(denied["error"]["details"]["path"], "tun");
+
+    let compiled = compile_rewrite(
+        &core,
+        json!([{"id":"1","yaml":"rules: ['MATCH,DIRECT']"}]),
+        json!({"tun":{"enable":false}}),
+    ).await;
+    let applied = activate_rewrite(&core, json!("1"), "2", &compiled).await;
+    assert_eq!(applied["result"]["runningRevision"], "2", "{applied}");
+    let restarted = rewrite_request(&core, "startListener", Value::Null).await;
+    assert_eq!(restarted["result"], true, "{restarted}");
+    core.shutdown().await;
+}
+
 #[tokio::test]
 async fn rewrite_fusion_preserves_source_order_and_reports_bad_sources() {
     let core = Core::new();
@@ -395,6 +425,15 @@ async fn rewrite_fusion_preserves_source_order_and_reports_bad_sources() {
     )
     .await;
     assert_eq!(result["error"]["code"], "core_error", "{result}");
+
+    let rejected_group = compile_rewrite(
+        &core,
+        json!([{"id":"9","yaml":"proxy-groups: [{name: exit, type: select, proxies: [missing]}]"}]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(rejected_group["error"]["details"]["path"], "proxy-groups", "{rejected_group}");
+    assert_eq!(rejected_group["error"]["details"]["profileId"], "9");
 
     let result = compile_rewrite(
         &core,

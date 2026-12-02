@@ -160,6 +160,12 @@ pub enum WriteAction {
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum RuntimeAction {
     SetConnection { running: bool },
+    StartWithSystemProxy {},
+    RetryWithPort {
+        port: u16,
+        #[serde(rename = "systemProxy")]
+        system_proxy: bool,
+    },
     SetMode { mode: Mode },
     SelectNode { node: NodeRef },
     TestDelay { target: GroupOrNode },

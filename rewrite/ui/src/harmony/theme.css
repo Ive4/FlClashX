@@ -1,5 +1,6 @@
 @import "tailwindcss" source(none);
 @import '../shell/dock.css';
+@import '../components/ui/brand.css';
 @source "../";
 
 :root {
@@ -13,7 +14,7 @@
   --ios-light-card: #f9f6f7;
   --ios-light-secondary: #efedf0;
   --ios-light-separator: rgba(60, 60, 67, 0.12);
-  --ios-light-accent: #007aff;
+  --ios-light-accent: var(--fclash-blue);
   --ios-light-green: #34c759;
   --ios-light-orange: #ff9500;
   --ios-light-red: #ff3b30;
@@ -22,13 +23,13 @@
   --ios-dark-card: #252526;
   --ios-dark-secondary: #303033;
   --ios-dark-separator: rgba(84, 84, 88, 0.36);
-  --ios-dark-accent: #0a84ff;
+  --ios-dark-accent: var(--fclash-blue-dark);
   --ios-dark-green: #30d158;
   --ios-dark-orange: #ff9f0a;
   --ios-dark-red: #ff453a;
   --ios-dark-label: #f5f5f7;
   --ios-dark-muted: #a9a9b2;
-  --ios-dark-accent-label: #76b8ff;
+  --ios-dark-accent-label: var(--fclash-blue-dark);
   --ios-dark-green-label: var(--ios-green);
   --ios-dark-orange-label: var(--ios-orange);
   --ios-dark-red-label: #ff716a;
@@ -37,7 +38,7 @@
   --ios-dark-switch-off: #454549;
   --ios-dark-selected-segment: #48484a;
   --ios-dark-scrim: rgba(0, 0, 0, 0.56);
-  --ios-dark-action-fill: #0065cf;
+  --ios-dark-action-fill: var(--fclash-blue);
   --ios-dark-upload: #b4a8ff;
 
   --ios-background: var(--ios-light-background);
@@ -50,7 +51,7 @@
   --ios-red: var(--ios-light-red);
   --ios-label: #171c24;
   --ios-muted: #414755;
-  --ios-accent-label: #005fc7;
+  --ios-accent-label: var(--fclash-blue);
   --ios-green-label: #19743a;
   --ios-orange-label: #8c5100;
   --ios-red-label: #ba291f;
@@ -62,7 +63,7 @@
   --ios-selected-segment: #ffffff;
   --ios-scrim: rgba(0, 0, 0, 0.28);
   --ios-small-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
-  --ios-action-fill: #0065cf;
+  --ios-action-fill: var(--fclash-blue);
   --ios-action-text: #ffffff;
   --ios-upload: #6553bc;
 
@@ -415,66 +416,6 @@ button:not(:disabled) {
   outline-offset: -3px;
   border-radius: var(--ios-control-radius);
 }
-
-.overview-link .ios-tile-end {
-  max-width: 58%;
-  min-width: 0;
-}
-
-.overview-value {
-  max-width: 9rem;
-  min-width: 0;
-  text-align: end;
-  overflow-wrap: anywhere;
-}
-
-.traffic-card {
-  padding: 12px 14px;
-}
-
-.traffic-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.traffic-lane + .traffic-lane {
-  border-inline-start: var(--ios-hairline) solid var(--ios-separator);
-  padding-inline-start: 12px;
-}
-
-.traffic-lane dt {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--ios-muted);
-  font-size: var(--ios-caption);
-}
-
-.traffic-rate {
-  margin-block-start: 3px;
-  font-size: 1.375rem;
-  font-weight: 650;
-  letter-spacing: -0.04em;
-  overflow-wrap: anywhere;
-}
-
-.traffic-plot {
-  display: block;
-  width: 100%;
-  height: 54px;
-  margin-block-start: 8px;
-}
-
-.traffic-unit {
-  color: var(--ios-muted);
-  font-size: max(.75rem, .55em);
-  font-weight: 500;
-  letter-spacing: 0;
-}
-
-.traffic-up { color: var(--ios-upload); }
-.traffic-down { color: var(--ios-accent-label); }
 
 @media (hover: hover) {
   .ios-interactive:not(:disabled):hover,

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img">
+<title>FClash · 应用图标</title>
+<path fill="#F4F6FF" d="M64 4 C89 4 103 5 113 15 C123 25 124 39 124 64 C124 89 123 103 113 113 C103 123 89 124 64 124 C39 124 25 123 15 113 C5 103 4 89 4 64 C4 39 5 25 15 15 C25 5 39 4 64 4Z"/>
+<path d="M42 92 V70 C42 56 49 45 62 40 L91 30" fill="none" stroke="#2C47D9" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M42 85 C42 75 49 68 59 64 L80 57" fill="none" stroke="#2C47D9" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

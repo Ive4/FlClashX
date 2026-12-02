@@ -55,7 +55,15 @@ async fn core_process_preserves_config_and_spills_large_responses() {
         .into_owned();
     #[cfg(unix)]
     let server = tokio::net::UnixListener::bind(&address).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_FlClashCore"))
+    #[cfg(windows)]
+    let executable = {
+        let path = directory.path().join("FlClashCore.exe");
+        std::fs::copy(env!("CARGO_BIN_EXE_FlClashCore"), &path).unwrap();
+        path
+    };
+    #[cfg(unix)]
+    let executable = env!("CARGO_BIN_EXE_FlClashCore");
+    let mut child = Command::new(executable)
         .arg(&address)
         .kill_on_drop(true)
         .spawn()
@@ -115,4 +123,49 @@ async fn core_process_preserves_config_and_spills_large_responses() {
         .unwrap()
         .unwrap();
     assert!(exit.success(), "test-owned Core {pid} exited with {exit}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_tun_core_requires_the_expected_host_and_the_packaged_driver() {
+    use std::process::Stdio;
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let directory = tempfile::tempdir().unwrap();
+    let staged = directory.path().join("core");
+    std::fs::create_dir(&staged).unwrap();
+    let executable = staged.join("FlClashCore.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_FlClashCore"), &executable).unwrap();
+    std::fs::write(directory.path().join("wintun.dll"), b"working directory").unwrap();
+    let host_pid = std::process::id();
+    for (expected_pid, expected_error) in [
+        (u32::MAX, "Unexpected Windows TUN pipe server process"),
+        (host_pid, "Verify the packaged Windows TUN driver"),
+    ] {
+        let address = format!(r"\\.\pipe\FlClashCore_{}", uuid::Uuid::new_v4());
+        let _host = ServerOptions::new()
+            .first_pipe_instance(true)
+            .reject_remote_clients(true)
+            .create(&address)
+            .unwrap();
+        let child = Command::new(&executable)
+            .current_dir(directory.path())
+            .arg(&address)
+            .args(["--ephemeral-rewrite", "--windows-tun-session"])
+            .arg(uuid::Uuid::new_v4().to_string())
+            .arg("--windows-tun-host-pid")
+            .arg(expected_pid.to_string())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+
+        let output = tokio::time::timeout(Duration::from_secs(7), child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains(expected_error), "{stderr}");
+    }
 }

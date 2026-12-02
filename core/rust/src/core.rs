@@ -47,6 +47,62 @@ pub struct Core {
     skip_certificates: std::sync::atomic::AtomicBool,
     geo_schedule: SyncMutex<GeoSchedule>,
     mode: RunMode,
+    #[cfg(windows)]
+    windows_tun_session: Option<uuid::Uuid>,
+}
+
+#[cfg(all(test, windows))]
+mod windows_tun_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_bound_tun_session_routes_a_plain_subscription_when_listening() {
+        let session = uuid::Uuid::new_v4();
+        let core = Core::new_ephemeral_rewrite_with_windows_tun(session).unwrap();
+        let original = json!({"mode": "rule", "mixed-port": 17890, "rules": ["MATCH,DIRECT"]});
+
+        let running = core.effective(&original, true, false).unwrap();
+        assert_eq!(
+            running["tun"],
+            json!({"enable": true, "auto-route": true, "device": format!("FlClashX-{session}")})
+        );
+        assert_eq!(running["mixed-port"], 17890);
+        assert!(original.get("tun").is_none());
+
+        let stopped = core.effective(&original, false, false).unwrap();
+        assert_eq!(stopped["tun"], json!({"enable": false}));
+        assert!(stopped.get("mixed-port").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_bound_tun_session_keeps_explicit_route_options_and_owns_the_adapter_name() {
+        let session = uuid::Uuid::new_v4();
+        let core = Core::new_ephemeral_rewrite_with_windows_tun(session).unwrap();
+        let configured = json!({"tun": {
+            "enable": false, "device": "profile-adapter", "auto-route": false, "mtu": 1280
+        }});
+
+        let running = core.effective(&configured, true, false).unwrap();
+        assert_eq!(running["tun"]["enable"], true);
+        assert_eq!(running["tun"]["device"], format!("FlClashX-{session}"));
+        assert_eq!(running["tun"]["auto-route"], false);
+        assert_eq!(running["tun"]["mtu"], 1280);
+    }
+
+    #[tokio::test]
+    async fn an_unbound_rewrite_session_cannot_enable_tun_from_a_subscription() {
+        let core = Core::new_ephemeral_rewrite();
+        let configured = json!({"tun": {"enable": true}});
+        let error = core.effective(&configured, true, false).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<MethodError>().unwrap().code,
+            "permission_denied"
+        );
+        assert_eq!(
+            core.effective(&configured, false, false).unwrap()["tun"]["enable"],
+            false
+        );
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -113,23 +169,41 @@ struct Traffic {
 
 impl Core {
     pub fn new() -> Arc<Self> {
-        Self::with_mode(RunMode::Durable)
+        Self::with_mode(
+            RunMode::Durable,
+            #[cfg(windows)]
+            None,
+        )
     }
 
     pub fn new_ephemeral_rewrite() -> Arc<Self> {
-        Self::with_mode(RunMode::Ephemeral)
+        Self::with_mode(
+            RunMode::Ephemeral,
+            #[cfg(windows)]
+            None,
+        )
+    }
+
+    #[cfg(windows)]
+    pub fn new_ephemeral_rewrite_with_windows_tun(session: uuid::Uuid) -> anyhow::Result<Arc<Self>> {
+        anyhow::ensure!(!session.is_nil(), "The Windows TUN session must be non-empty");
+        Ok(Self::with_mode(RunMode::Ephemeral, Some(session)))
     }
 
     pub fn new_rewrite_validator() -> Arc<Self> {
         meow_config::set_external_plugins_allowed(false);
-        Self::with_mode(RunMode::RewriteValidation)
+        Self::with_mode(
+            RunMode::RewriteValidation,
+            #[cfg(windows)]
+            None,
+        )
     }
 
     fn ephemeral_rewrite(&self) -> bool {
         self.mode != RunMode::Durable
     }
 
-    fn with_mode(mode: RunMode) -> Arc<Self> {
+    fn with_mode(mode: RunMode, #[cfg(windows)] windows_tun_session: Option<uuid::Uuid>) -> Arc<Self> {
         let _ = meow_config::proxy_provider::set_provider_age_codec(
             meow_config::proxy_provider::ProviderAgeCodec {
                 validate: flclash_profile_codec::valid_age_identity,
@@ -164,6 +238,8 @@ impl Core {
                 deadline: std::time::Instant::now(),
             }),
             mode,
+            #[cfg(windows)]
+            windows_tun_session,
         });
         let weak = Arc::downgrade(&core);
         tokio::spawn(async move {
@@ -918,6 +994,31 @@ impl Core {
         Ok(())
     }
 
+    async fn set_rewrite_mode(&self, request: &Value) -> protocol::Result<Value> {
+        let fields = protocol::object(request)?;
+        let revision = rewrite_revision(&request["revision"])?;
+        let mode = protocol::string(&request["mode"])?;
+        if fields.len() != 2 || !matches!(mode, "rule" | "global" | "direct") {
+            return Err(MethodError::new("invalid_arguments", "Invalid outbound mode"));
+        }
+        let mut state = self.state.lock().await;
+        if !state.listening || state.document[REWRITE_REVISION] != revision {
+            return Err(MethodError::new(
+                "version_conflict",
+                "Listener revision changed",
+            ));
+        }
+        let engine = self.active()?;
+        if engine.state.tunnel.mode().to_string() != mode {
+            let mut candidate = state.document.clone();
+            candidate["mode"] = json!(mode);
+            let path = self.home.read().join("config.yaml");
+            self.apply_mode(&mut state, &engine, &path, candidate).await?;
+            state.previous_activation = None;
+        }
+        Ok(json!(engine.state.tunnel.mode().to_string()))
+    }
+
     fn stage_config(
         &self,
         path: &Path,
@@ -952,6 +1053,9 @@ impl Core {
                     .filter_map(|group| {
                         let scoped = group["name"].as_str()?;
                         let (source, name) = scoped.strip_prefix("flclash-")?.split_once('-')?;
+                        if source.is_empty() || !source.bytes().all(|byte| byte.is_ascii_digit()) {
+                            return None;
+                        }
                         let prefix = &scoped[..scoped.len() - name.len()];
                         let selected = selections.get(scoped)?;
                         Some(json!({"group":{"sourceId":source,"name":name},
@@ -1007,6 +1111,27 @@ impl Core {
 
     fn effective(&self, document: &Value, listening: bool, mobile: bool) -> anyhow::Result<Value> {
         let mut effective = profile::runtime_document(document, listening, mobile)?;
+        #[cfg(windows)]
+        if self.mode == RunMode::Ephemeral && listening && !mobile {
+            if let Some(session) = self.windows_tun_session {
+                if effective["tun"].is_null() {
+                    effective["tun"] = json!({});
+                }
+                let tun = effective["tun"].as_object_mut().ok_or_else(|| {
+                    MethodError::new("invalid_arguments", "TUN configuration must be a mapping")
+                        .details(json!({"path":"tun"}))
+                })?;
+                tun.insert("enable".into(), json!(true));
+                tun.insert("device".into(), json!(format!("FlClashX-{session}")));
+                tun.entry("auto-route").or_insert(json!(true));
+            } else if effective["tun"]["enable"] == true {
+                return Err(
+                    MethodError::new("permission_denied", "TUN requires a Windows takeover session")
+                        .details(json!({"path":"tun"}))
+                        .into(),
+                );
+            }
+        }
         if document.get(REWRITE_REVISION).is_some() {
             if effective["mode"].is_null() {
                 effective["mode"] = json!("rule");
@@ -1274,6 +1399,7 @@ impl Core {
                 Ok(json!(""))
             }
             "getConfigSnapshot" => Ok(self.rewrite_snapshot().await),
+            "setRewriteMode" if self.mode == RunMode::Ephemeral => self.set_rewrite_mode(a).await,
             "getSubscriptionProxy" if self.mode == RunMode::Ephemeral => {
                 let revision = rewrite_revision(&a["revision"])?;
                 let state = self.state.lock().await;
@@ -1499,6 +1625,9 @@ impl Core {
                             "start": info.start,
                             "upload": info.counters.upload_bytes(),
                             "download": info.counters.download_bytes(),
+                            "chains": info.chains.iter().map(AsRef::as_ref).collect::<Vec<&str>>(),
+                            "rule": info.rule,
+                            "rulePayload": info.rule_payload,
                             "metadata": {
                                 "network": info.metadata.network,
                                 "host": info.metadata.host,
@@ -1545,13 +1674,23 @@ impl Core {
                 let _state = self.state.lock().await;
                 let engine = self.active()?;
                 let observed_at = extras::now_rfc3339();
+                let include_metadata = a.get("includeCacheMetadata").and_then(Value::as_bool) == Some(true);
                 let entries = engine
                     .state
                     .tunnel
                     .resolver()
                     .dns_results(None, 1024)
                     .into_iter()
-                    .map(|entry| json!({"domain":entry.name,"answers":entry.ips}))
+                    .map(|entry| {
+                        let mut row = json!({"domain":entry.name,"answers":entry.ips});
+                        if include_metadata {
+                            row["ttlSeconds"] = json!(u32::try_from(entry.ttl.as_secs()).unwrap_or(u32::MAX));
+                            if let Some(upstream) = entry.source {
+                                row["upstream"] = json!(upstream);
+                            }
+                        }
+                        row
+                    })
                     .collect::<Vec<_>>();
                 Ok(json!({"observedAt":observed_at,"entries":entries}))
             }

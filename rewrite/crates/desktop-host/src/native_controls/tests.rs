@@ -358,8 +358,9 @@ impl TakeoverPort for UnavailablePorts {
     }
 }
 
+#[async_trait]
 impl ProcessLauncher for UnavailablePorts {
-    fn spawn(&self) -> io::Result<Box<dyn ProcessHandle>> {
+    async fn spawn(&self, _: &TakeoverIntent) -> io::Result<Box<dyn ProcessHandle>> {
         Err(io::Error::other("fixture Core unavailable"))
     }
 }

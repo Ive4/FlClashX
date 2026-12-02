@@ -4,6 +4,7 @@ import { Link } from 'react-router';
 import { newRequestId, type AppClient } from '../api/bridge';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
+import { BrandLogo } from '../components/ui';
 import { PageTitle } from './AppShell';
 import { errorMessage } from './errors';
 
@@ -48,10 +49,11 @@ export function Disclaimer({ client, onAccept }: { client: AppClient; onAccept?:
     <>
       <PageTitle>免责声明</PageTitle>
       <Card className="space-y-4 p-4">
+        <BrandLogo variant="wordmark" alt="FClash" />
         <p className="text-muted">版本 {version}</p>
         <section className="space-y-1">
           <h2 className="text-xl font-semibold">软件性质</h2>
-          <p>FlClashX 是开源网络代理客户端，提供配置管理、规则分流与流量转发。本软件自身不提供代理服务器、节点、订阅或网络接入服务。</p>
+          <p>FClash 是开源网络代理客户端，提供配置管理、规则分流与流量转发。本软件自身不提供代理服务器、节点、订阅或网络接入服务。</p>
         </section>
         <section className="space-y-1">
           <h2 className="text-xl font-semibold">使用与第三方配置</h2>

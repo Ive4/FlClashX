@@ -24,6 +24,7 @@ use parking_lot::RwLock;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    io::ErrorKind,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
@@ -39,6 +40,28 @@ use tower::ServiceExt;
 use zeroize::Zeroizing;
 
 const SUBSCRIPTION_PROXY_HELLO: &[u8] = b"\0FCLASH-SUB\x01";
+
+async fn bind_mixed_port(address: SocketAddr) -> Result<TcpListener> {
+    match TcpListener::bind(address).await {
+        Ok(socket) => Ok(socket),
+        Err(error) if error.kind() == ErrorKind::AddrInUse => {
+            let port = address.port();
+            let mut suggested_port = None;
+            for candidate in (1..=10).filter_map(|offset| port.checked_add(offset))
+                .chain([7891, 17890]).filter(|candidate| *candidate != port)
+            {
+                if TcpListener::bind(SocketAddr::new(address.ip(), candidate)).await.is_ok() {
+                    suggested_port = Some(candidate);
+                    break;
+                }
+            }
+            Err(crate::protocol::MethodError::new("port_in_use", "Local proxy port is already in use")
+                .details(json!({"path":"mixedPort","portConflict":{"port":port,"suggestedPort":suggested_port}}))
+                .into())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
 
 pub struct Engine {
     pub state: Arc<AppState>,
@@ -503,7 +526,11 @@ impl Engine {
                 }
             }));
         }
-        let socket = TcpListener::bind(address).await?;
+        let socket = if revisioned && listener.name == "mixed" && matches!(listener.spec, ListenerSpec::Mixed) {
+            bind_mixed_port(address).await?
+        } else {
+            TcpListener::bind(address).await?
+        };
         let tunnel = tunnel.clone();
         match listener.spec {
             ListenerSpec::Shadowsocks(ref spec) => {

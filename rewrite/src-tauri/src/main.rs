@@ -60,7 +60,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                 "FlClashCore"
             });
             let service = tauri::async_runtime::block_on(async {
-                DesktopService::open_owned(core, startup.home, safe_mode)
+                DesktopService::open_native(core, startup.home, safe_mode).await
             })?;
             let events = service.events();
             let handle = app.handle().clone();

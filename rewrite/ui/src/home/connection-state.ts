@@ -1,5 +1,5 @@
 import type { AppSnapshot, Mode, TakeoverState, TakeoverStatus } from '../api/generated';
-import { connectionPermission, errorMessage, permissionLabels } from '../shell/errors';
+import { connectionConfigIssue, connectionPermission, errorMessage, permissionLabels } from '../shell/errors';
 
 export const modeLabels: Record<Mode, string> = {
   rule: '规则模式',
@@ -41,6 +41,7 @@ export function connectionState(snapshot: AppSnapshot) {
   const active = connected || local || core.status === 'ready'
     || phase.kind === 'running' || phase.kind === 'starting' || phase.kind === 'awaitingPermission';
   const failures = items.filter(({ status }) => status === 'failed');
+  const localOnly = phase.kind === 'running' && local && !connected && failures.length === 0;
   const failureText = failures.map(({ name }) => `${takeoverLabels[name]}接管失败`).join('、');
   const permission = phase.kind === 'awaitingPermission' ? phase.capability
     : phase.kind === 'failed' && phase.error.code === 'permission_denied'
@@ -48,7 +49,7 @@ export function connectionState(snapshot: AppSnapshot) {
       : null;
 
   function present(title: string, detail: string, tone: 'neutral' | 'success' | 'warning' | 'error') {
-    return { title, detail, tone, connected, active, permission };
+    return { title, detail, tone, connected, localOnly, active, permission };
   }
 
   switch (phase.kind) {
@@ -60,14 +61,15 @@ export function connectionState(snapshot: AppSnapshot) {
       phase.error.code === 'permission_denied' ? '权限被拒绝' : '运行失败',
       phase.error.code === 'permission_denied' && permission
         ? `请检查${permissionLabels[permission]}授权`
-        : failureText || (phase.error.code === 'permission_denied' ? '请检查系统授权' : errorMessage(phase.error)),
+        : failureText || (phase.error.code === 'permission_denied' ? '请检查系统授权'
+          : connectionConfigIssue(phase.error)?.detail ?? errorMessage(phase.error)),
       'error',
     );
     case 'running':
     case 'stopped':
       if (failures.length) return present(active ? '部分接管失败' : '接管失败', failureText, 'error');
       if (connected) return present('已连接', modeLabels[core.mode], 'success');
-      if (local) return present('仅本地监听', '系统流量未接管', 'warning');
+      if (localOnly) return present('本地代理已开启', '系统流量未接管', 'warning');
       if (active) return present('接管未生效', '系统流量未接管', 'warning');
       return present('已断开', modeLabels[core.mode], 'neutral');
   }

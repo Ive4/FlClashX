@@ -2505,7 +2505,6 @@ dependencies = [
 [[package]]
 name = "meow-listener"
 version = "0.28.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=53fdb6bc95ee0faa218cf77f93779067ca555ba1#53fdb6bc95ee0faa218cf77f93779067ca555ba1"
 dependencies = [
  "base64 0.22.1",
  "futures",

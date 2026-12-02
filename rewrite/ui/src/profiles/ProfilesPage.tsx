@@ -1,10 +1,10 @@
-import { CloudDownload, Ellipsis, Layers3, Pencil, Plus } from 'lucide-react';
+import { CloudDownload, Ellipsis, Pencil, Plus } from 'lucide-react';
 import { memo, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 
 import { newRequestId, type AppClient } from '../api/bridge';
 import type {
-  ActiveConfig, ProfileAction, ProfileDetail, ProfileId, ProfileSummary, ReadRequest, SessionId,
+  ActiveConfig, ProfileAction, ProfileDetail, ProfileId, ProfileSubscriptionUsage, ProfileSummary, ReadRequest, SessionId,
 } from '../api/generated';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
@@ -12,7 +12,11 @@ import { StatusDot } from '../components/ui/ios-grouped';
 import { IosSheet } from '../components/ui/ios-sheet';
 import { useContextPress } from '../components/ui/use-context-press';
 import { PageTitle } from '../shell/AppShell';
-import { errorMessage, profileScriptError, profileSourceError } from '../shell/errors';
+import { byteLabel } from '../shell/byte-label';
+import { currentProfileId, skippedProfileIssues } from './profile-activation';
+import { ProfilePreviewSheet } from './ProfilePreviewSheet';
+import { DocumentBadge, FolderButton, FolderGroup } from '../components/ui';
+import { connectionConfigIssue, errorMessage, profileScriptError, profileSourceError } from '../shell/errors';
 import { useAppRead } from '../shell/use-app-read';
 import { ProfilePicker, profileListRequest } from './ProfilePicker';
 import { wellFormedProfileText } from './profile-edit';
@@ -20,6 +24,40 @@ import { useProfileDocument } from './use-profile-document';
 
 type Feedback = { message: string; error?: boolean };
 type ScriptOperation = 'file' | 'save' | 'saved';
+
+const expiryDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+
+function SubscriptionUsage({ usage }: { usage: ProfileSubscriptionUsage }) {
+  const { quota, expiresAt } = usage;
+  const total = quota ? BigInt(quota.total) : 0n;
+  const consumed = quota ? BigInt(quota.used) : 0n;
+  const fraction = total > 0n ? Math.min(100, Number(consumed * 100n / total)) : 0;
+  const quotaLabel = quota && `${byteLabel(quota.used)} / ${byteLabel(quota.total)}`;
+  const expires = new Date(Number(expiresAt) * 1000);
+  const hasExpiry = expires.getTime() > 0;
+  return (
+    <dl className="mt-3 space-y-2">
+      {quotaLabel && total > 0n && <div>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <dt className="ios-detail">流量</dt>
+          <dd className="ios-detail tabular-nums">{quotaLabel}</dd>
+        </div>
+        <div className="quota-track" role="meter" aria-label="流量用量"
+          aria-valuemin={0} aria-valuemax={100} aria-valuenow={fraction}
+          aria-valuetext={quotaLabel}>
+          <span style={{ width: `${fraction}%` }} />
+        </div>
+      </div>}
+      {hasExpiry && <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <dt className="ios-detail">到期时间</dt>
+        <dd className="ios-detail flex flex-wrap items-baseline gap-x-2 tabular-nums">
+          <time dateTime={expires.toISOString()}>{expiryDate.format(expires)}</time>
+          {expires.getTime() <= Date.now() && <span className="text-error">已到期</span>}
+        </dd>
+      </div>}
+    </dl>
+  );
+}
 
 function EditForm({
   detail, client, enabled, subscriber, onSaved,
@@ -321,6 +359,8 @@ function EditSheet({
 export const ProfilesPage = memo(function ProfilesPage({
   client, session, enabled, config, subscriber,
 }: { client: AppClient; session: SessionId | null; enabled: boolean; config: ActiveConfig | undefined; subscriber: number }) {
+  const [params, setParams] = useSearchParams();
+  const [previewing, setPreviewing] = useState<ProfileSummary>();
   const [reload, setReload] = useState(0);
   const [picker, setPicker] = useState(false);
   const [editing, setEditing] = useState<ProfileSummary>();
@@ -332,7 +372,16 @@ export const ProfilesPage = memo(function ProfilesPage({
   const read = useAppRead(client, profileListRequest, session, { enabled, refresh: reload });
   const list = read.kind === 'success' && read.reply.kind === 'profiles' && read.reply.reply.kind === 'list'
     ? read.reply.reply.list : null;
-  const currentId = config?.runningRevision ? config.primaryProfile : null;
+  const source = params.get('source');
+  const remoteIds = useMemo(() => list?.subscriptionSchedules
+    ? new Set(list.subscriptionSchedules.map(({ id }) => id)) : undefined, [list]);
+  const visibleProfiles = list?.profiles.filter(({ id }) =>
+    !remoteIds || (source !== 'remote' && source !== 'local') || remoteIds.has(id) === (source === 'remote'));
+  const subscriptionUsage = useMemo(() => new Map(list?.subscriptionUsage?.map((entry) => [entry.id, entry])), [list]);
+  const currentId = currentProfileId(config);
+  const latestApply = config?.latestApply;
+  const skippedIssues = useMemo(() => skippedProfileIssues(latestApply), [latestApply]);
+
 
   function refreshList() {
     setReload((value) => value + 1);
@@ -371,24 +420,40 @@ export const ProfilesPage = memo(function ProfilesPage({
 
   return (
     <>
-      <PageTitle actions={<Button asChild variant="plain"><Link to="/profiles/import">
+      <PageTitle {...(params.get('from') === 'home' && { back: { to: '/home', label: '仪表盘' } })} actions={<Button asChild variant="plain"><Link to="/profiles/import">
         <Plus className="size-5 shrink-0" aria-hidden="true" />添加订阅
-      </Link></Button>}>配置</PageTitle>
+      </Link></Button>}>配置资料库</PageTitle>
       <div className="ios-stack">
         {list?.profiles.length ? (
           <>
+            {remoteIds && <FolderGroup label="配置来源分类">
+              {(['remote', 'local'] as const).map((kind) => (
+                <FolderButton key={kind} selected={source === kind}
+                  label={kind === 'remote' ? '订阅' : '本地配置'} tone={kind === 'remote' ? 'accent' : 'neutral'}
+                  detail={`${kind === 'remote' ? remoteIds.size : list.profiles.length - remoteIds.size} 份来源`}
+                  onClick={() => {
+                    const next = new URLSearchParams(params);
+                    if (source === kind) next.delete('source');
+                    else next.set('source', kind);
+                    setParams(next, { replace: true });
+                  }} />
+              ))}
+            </FolderGroup>}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="ios-section-title m-0">订阅</h2>
+              <h2 className="ios-section-title m-0">配置来源</h2>
               <Button variant="plain" aria-haspopup="dialog" onClick={() => setPicker(true)}>切换订阅</Button>
             </div>
-            {list.profiles.map((profile) => {
+            {!visibleProfiles?.length && <p className="ios-detail">此分类暂无配置</p>}
+            {visibleProfiles?.map((profile) => {
               const status = feedback.get(profile.id);
+              const issue = skippedIssues.get(profile.id);
+              const usage = subscriptionUsage.get(profile.id);
               const current = profile.id === currentId;
               const busy = pending.has(profile.id);
               return (
                 <article className="ios-card ios-context-target px-4 pt-2 pb-3" key={profile.id} {...bindContext(profile)}>
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="ios-icon-tile"><Layers3 className="size-4" aria-hidden="true" /></span>
+                    <DocumentBadge format={profile.format === 'yaml' ? 'YAML' : 'LIST'} />
                     <h3 className="min-w-0 flex-1 font-semibold wrap-anywhere">{profile.label}</h3>
                     <Button
                       variant="icon" aria-haspopup="dialog" aria-label={`更多操作，${profile.label}`}
@@ -399,19 +464,8 @@ export const ProfilesPage = memo(function ProfilesPage({
                     {current && <span className="ios-badge text-accent"><StatusDot tone={enabled ? 'success' : 'neutral'} />当前使用</span>}
                     <span className="ios-detail">{profile.format === 'yaml' ? 'YAML' : '节点列表'}</span>
                   </div>
-                  <dl className="mt-3 space-y-2">
-                    <div>
-                      <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <dt className="ios-detail">流量</dt>
-                        <dd className="ios-detail tabular-nums" aria-label="配额未提供">—</dd>
-                      </div>
-                      <div className="quota-track" aria-hidden="true" />
-                    </div>
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <dt className="ios-detail">到期时间</dt>
-                      <dd className="ios-detail tabular-nums" aria-label="到期时间未提供">—</dd>
-                    </div>
-                  </dl>
+                  {usage && <SubscriptionUsage usage={usage} />}
+                  {issue && <p className="mt-2 text-error">{connectionConfigIssue(issue)?.detail ?? profileSourceError(issue)}</p>}
                   {status && <p className={status.error ? 'mt-2 text-error' : 'ios-detail mt-2'} role={status.error ? 'alert' : 'status'}>
                     {status.message}
                   </p>}
@@ -426,6 +480,19 @@ export const ProfilesPage = memo(function ProfilesPage({
                 </article>
               );
             })}
+            {latestApply && <section aria-label="应用回执">
+              <h2 className="ios-section-title">应用回执</h2>
+              <dl className="ios-card px-4">
+                <div className="flex justify-between gap-3 py-3"><dt>生效来源</dt><dd>{config?.activeSourceIds.length ?? 0} 份</dd></div>
+                <div className="flex justify-between gap-3 border-t border-divider py-3"><dt>最近应用</dt>
+                  <dd>{skippedIssues.size ? '部分来源跳过' : latestApply.issues.length ? '有应用问题'
+                    : latestApply.runningRevision === latestApply.savedRevision ? '已应用' : '未生效'}</dd></div>
+                {config?.savedRevision && config.savedRevision !== latestApply.savedRevision &&
+                  <div className="flex justify-between gap-3 border-t border-divider py-3">
+                    <dt>最新修改</dt><dd>已保存，待应用</dd>
+                  </div>}
+              </dl>
+            </section>}
           </>
         ) : (
           <Card className="space-y-2 p-4">
@@ -449,9 +516,14 @@ export const ProfilesPage = memo(function ProfilesPage({
               disabled={!enabled || pending.has(menu.id)}
               onClick={() => edit(menu)}
             >编辑</button>
+            <button className="ios-tile ios-interactive text-accent" type="button" disabled={!enabled}
+              onClick={() => { setPreviewing(menu); setMenu(undefined); }}
+            >运行配置预览</button>
           </div>
         </IosSheet>
       )}
+      {previewing && session && <ProfilePreviewSheet client={client} enabled={enabled}
+        profile={previewing} session={session} onClose={() => { setPreviewing(undefined); refreshList(); }} />}
       {editing && session && (
         <EditSheet
           profile={editing} client={client} session={session} enabled={enabled} subscriber={subscriber}

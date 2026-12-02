@@ -5,9 +5,9 @@ import { Button } from '../components/ui/button';
 import { IosGroupedSection } from '../components/ui/ios-grouped';
 import { IosSheet } from '../components/ui/ios-sheet';
 
-const labels = { traffic: '网络流量', controls: '快捷控制', recent: '最近连接' };
+const labels = { traffic: '网络流量', controls: '出站', overview: '网络概览', recent: '最近连接' };
 export type DashboardCard = keyof typeof labels;
-const defaults: DashboardCard[] = ['traffic', 'controls', 'recent'];
+const defaults: DashboardCard[] = ['traffic', 'controls', 'overview', 'recent'];
 const storageKey = 'flclashx.dashboard.cards';
 
 export function readDashboardLayout(): DashboardCard[] {

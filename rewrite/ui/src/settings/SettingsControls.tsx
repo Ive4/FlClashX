@@ -1,3 +1,4 @@
+import { Network } from 'lucide-react';
 import { memo, useId, useRef, useState } from 'react';
 
 import { newRequestId, type AppClient } from '../api/bridge';
@@ -9,19 +10,19 @@ import { IosGroupTile } from '../components/ui/ios-grouped';
 import { IosSheet } from '../components/ui/ios-sheet';
 import { Switch } from '../components/ui/switch';
 import { takeoverStatusLabels } from '../home/connection-state';
+import { outboundModes, OutboundModeCard } from '../home/DashboardCards';
 import { errorMessage } from '../shell/errors';
 import { useAppRead } from '../shell/use-app-read';
 
 const settingsRequest = { kind: 'settings', query: { kind: 'get' } } satisfies ReadRequest;
-const modes: readonly { value: Mode; label: string }[] = [
-  { value: 'rule', label: '规则' },
-  { value: 'global', label: '全局' },
-  { value: 'direct', label: '直连' },
-];
+
+export function applicationRuleCountLabel(count?: number): string | undefined {
+  return count === undefined ? undefined : count > 0 ? `${count} 条规则` : '跟随默认规则';
+}
 
 export const ModeTile = memo(function ModeTile({
-  client, mode, enabled,
-}: { client: AppClient; mode: Mode; enabled: boolean }) {
+  client, mode, enabled, dashboard = false,
+}: { client: AppClient; mode: Mode; enabled: boolean; dashboard?: boolean }) {
   const labelId = useId();
   const [pending, setPending] = useState(false);
   const inFlight = useRef(false);
@@ -42,6 +43,11 @@ export const ModeTile = memo(function ModeTile({
     }
   }
 
+  if (dashboard) return (
+    <OutboundModeCard mode={mode} disabled={!enabled || pending} pending={pending} error={error}
+      onChange={({ value }) => void change(value)} />
+  );
+
   return (
     <IosGroupTile
       className="flex-wrap"
@@ -49,7 +55,7 @@ export const ModeTile = memo(function ModeTile({
       detail={error && <span role="alert" className="text-error">{error}</span>}
       trailing={(
         <div className="ios-segments ml-auto" role="group" aria-labelledby={labelId} aria-busy={pending}>
-          {modes.map(({ value, label }) => (
+          {outboundModes.map(({ value, label }) => (
             <Button
               key={value}
               variant="plain"
@@ -101,7 +107,7 @@ export function useSettingsView(client: AppClient, session: SessionId | null, en
   }
 
   return {
-    settings, read, reload, pending, error,
+    settings, read, reload, pending, error, clearError: () => setError(undefined),
     save: (patch: SettingsPatch) => settings
       ? submit({ kind: 'save', expected: settings.revision, patch })
       : Promise.resolve(null),
@@ -157,7 +163,7 @@ export const TunTile = memo(function TunTile({
 
   async function change(tun: boolean) {
     if (!view.settings) return;
-    const saved = await view.save({ network: { ...view.settings.network, tun } });
+    const saved = await view.save({ network: { tun } });
     if (saved?.effect === 'reconnectRequired') {
       onReconnect(saved);
       setShowReconnect(true);
@@ -167,7 +173,8 @@ export const TunTile = memo(function TunTile({
   return (
     <>
       <IosGroupTile
-        label={<span id={labelId}>TUN 模式</span>}
+        icon={Network}
+        label={<span id={labelId}>虚拟网卡（TUN）</span>}
         detail={<>
           {detail}
           {view.error && <span className="block text-error" role="alert">{view.error}</span>}

@@ -25,7 +25,7 @@ test('shares the centered glass tab bar and comfortable hit areas across window 
   });
   await page.goto('/home?fixture=connected');
 
-  const heading = page.getByRole('heading', { name: 'FlClash', level: 1, exact: true });
+  const heading = page.getByRole('heading', { name: '连接摘要', level: 1, exact: true });
   const main = page.getByRole('main');
   const navigation = page.getByRole('navigation', { name: '主导航' });
   const tabs = navigation.getByRole('link');
@@ -152,14 +152,20 @@ test('requests a mode change through the host and confirms a TUN reconnect separ
   await expect(root).toHaveAttribute('data-runtime-command', 'setMode');
   await expect(globalMode).toHaveAttribute('aria-pressed', 'true');
 
-  const tun = page.getByRole('switch', { name: 'TUN 模式' });
+  const takeover = page.getByRole('button', { name: /流量接管/ });
+  const tun = page.getByRole('switch', { name: '虚拟网卡（TUN）' });
+  await expect(tun).toHaveCount(0);
+  await takeover.click();
   await expect(tun).toBeChecked();
   await tun.click();
   await expect(root).toHaveAttribute('data-settings-command', 'save');
   const reconnect = page.getByRole('dialog', { name: '重新连接' });
   await reconnect.getByRole('button', { name: '稍后' }).click();
+  await page.keyboard.press('Escape');
+  await expect(takeover).toBeFocused();
   await page.getByRole('link', { name: '设置', exact: true }).click();
   await page.getByRole('link', { name: '仪表盘', exact: true }).click();
+  await takeover.click();
   await expect(tun).toBeChecked();
   await page.getByRole('button', { name: '重新连接', exact: true }).click();
   await reconnect.getByRole('button', { name: '重新连接', exact: true }).click();
@@ -211,6 +217,36 @@ test('shows a saved selection while stopped and clears it when applied', async (
   await expect(picker.getByText('配置将在下次连接时使用', { exact: true })).toBeVisible();
   await expect(pending).toHaveCount(0);
   await expect(picker.getByRole('button', { name: '应用配置' })).toHaveCount(0);
+});
+
+test('shows server-reported subscription usage and retains it after a network error', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-02T00:00:00Z'));
+  await page.goto('/profiles?fixture=subscriptionUsage');
+  const subscribed = page.getByRole('article').filter({ hasText: '青屿网络' });
+  await expect(subscribed.getByText('5 GB / 10 GB')).toBeVisible();
+  await expect(subscribed.getByRole('meter', { name: '流量用量' })).toHaveAttribute('aria-valuenow', '50');
+  await expect(subscribed.locator('time')).toHaveAttribute('datetime', '2026-12-01T00:00:00.000Z');
+  await expect(subscribed.getByText('已到期')).toBeVisible();
+  await expect(page.getByRole('article').filter({ hasText: '星河网络' }).getByRole('meter')).toHaveCount(0);
+  await subscribed.getByRole('button', { name: '更新', exact: true }).click();
+  await expect(subscribed.getByRole('alert')).toHaveText('订阅已到期，续费后可重新更新。');
+  await subscribed.getByRole('button', { name: '更新', exact: true }).click();
+  await expect(subscribed.getByRole('alert')).toHaveText('网络或宿主暂不可用');
+  await expect(subscribed.getByText('5 GB / 10 GB')).toBeVisible();
+});
+
+test('opens a read-only generated configuration preview from the subscription menu', async ({ page }) => {
+  await page.goto('/profiles?fixture=connected');
+  await page.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('button', { name: '运行配置预览' }).click();
+  const preview = page.getByRole('dialog', { name: '运行配置预览' });
+  const yaml = preview.getByRole('textbox', { name: '生成后的配置' });
+  await expect(yaml).toHaveAttribute('readonly', '');
+  await expect(yaml).toHaveValue('mode: rule\n');
+  await expect(preview.getByText('青屿网络', { exact: true })).toBeVisible();
+  await expect(page.locator('html')).not.toHaveAttribute('data-profile-command');
+  await preview.getByRole('button', { name: '关闭' }).click();
+  await expect(preview).toHaveCount(0);
 });
 
 test('refreshes and edits a single subscription while preserving the current source identity', async ({ page }) => {
@@ -486,10 +522,12 @@ test('discards a late native file grant after leaving the import page', async ({
 
 test('keeps the actual mode and settings after rejected writes', async ({ page }) => {
   await page.goto('/home?fixture=uiErrors');
-  const tun = page.getByRole('switch', { name: 'TUN 模式' });
+  await page.getByRole('button', { name: /流量接管/ }).click();
+  const tun = page.getByRole('switch', { name: '虚拟网卡（TUN）' });
   await tun.click();
   await expect(page.getByRole('alert')).toHaveText('版本已变化，请重新读取');
   await expect(tun).toBeChecked();
+  await page.keyboard.press('Escape');
   await page.getByRole('link', { name: '代理', exact: true }).click();
   await page.getByRole('button', { name: '一键测速' }).click();
   await expect(page.getByRole('alert')).toHaveText('网络或宿主暂不可用');
@@ -552,7 +590,7 @@ test('reflects a saved appearance setting and can return to system mode', async 
   await page.getByRole('button', { name: '深色', exact: true }).click();
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
   await nav.getByRole('link', { name: '仪表盘', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'FlClash', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '连接摘要', exact: true })).toBeVisible();
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
   await nav.getByRole('link', { name: '设置', exact: true }).click();
   await page.getByRole('link', { name: '外观', exact: true }).click();
@@ -617,7 +655,7 @@ test('checks four pages at phone and desktop widths in both themes and long name
   await expect(page.getByRole('button', { name: /^香港节点LongNodeName/ })).toBeVisible();
   expect(await main.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
   await nav.getByRole('link', { name: '配置', exact: true }).click();
-  await expect(page.getByText(/^青屿网络LongSubscriptionName/)).toBeVisible();
+  await expect(page.getByRole('heading', { level: 3, name: /^青屿网络LongSubscriptionName/ })).toBeVisible();
   expect(await main.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
 });
 
@@ -641,14 +679,35 @@ test('filters and exports diagnostics through the existing records commands', as
 
   await page.getByRole('button', { name: 'DNS', exact: true }).click();
   await expect(page.getByRole('link', { name: /example\.test/ })).toBeVisible();
+  await page.getByRole('link', { name: /missing\.fixture\.test.*无地址记录/ }).click();
+  await expect(page.getByText('采集时间', { exact: true })).toBeVisible();
+  await expect(page.getByText('udp://192.0.2.53:53', { exact: true })).toBeVisible();
+  await expect(page.getByText('8 秒', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: '记录', exact: true }).click();
   await page.getByRole('button', { name: '清空 DNS', exact: true }).click();
   await expect(root).toHaveAttribute('data-record-command', 'clearDns');
   await expect(page.getByText('暂无记录', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '活跃', exact: true }).click();
-  await page.getByRole('link', { name: /github\.com/ }).click();
+  await page.getByRole('button', { name: '筛选连接' }).click();
+  const filters = page.getByRole('dialog', { name: '筛选连接' });
+  await filters.getByLabel('实际出口').fill('东京中转');
+  await filters.getByLabel('传输协议').selectOption('udp');
+  await filters.getByRole('checkbox', { name: 'Domain(github.com)', exact: true }).check();
+  await filters.getByRole('button', { name: '应用筛选' }).click();
+  await page.getByRole('link', { name: /github\.com.*东京中转/ }).click();
+  await expect(page.getByText('东京中转 ← 开发工具')).toBeVisible();
+  await expect(page.getByText('Domain · github.com')).toBeVisible();
   await page.getByRole('button', { name: '关闭连接', exact: true }).click();
   await expect(root).toHaveAttribute('data-record-command', 'close');
   await expect(page.getByRole('button', { name: '关闭连接', exact: true })).toHaveCount(0);
+  await expect(page.getByText('东京中转', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: '记录', exact: true }).click();
+  await expect(page.getByRole('button', { name: '筛选连接' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('暂无记录', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '筛选连接' }).click();
+  await expect(filters.getByRole('checkbox', { name: 'Domain(github.com)', exact: true })).toBeChecked();
+  await filters.getByRole('button', { name: '清空筛选', exact: true }).click();
+  await expect(page.getByRole('button', { name: '筛选连接' })).toHaveAttribute('aria-pressed', 'false');
 });
 
 test('closes the log export sheet without a receipt when Save As is cancelled', async ({ page }) => {

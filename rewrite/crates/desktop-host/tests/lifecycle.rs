@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use flclash_contracts::{
     config::{ApplyEffect, ApplyReceipt, ProfileInputs},
-    model::{AppError, ByteCount, ErrorCode, GroupRef, Mode, NodeRef, RequestId},
+    model::{AppError, ByteCount, ErrorCode, GroupRef, Mode, NodeRef, RequestId, Sequence, SessionId},
     ports::{
         CorePort, PreparedConfig, TakeoverIntent, TakeoverPort, TakeoverReport,
         TakeoverRequirements,
@@ -12,7 +12,7 @@ use flclash_contracts::{
     },
 };
 use flclash_desktop_host::{
-    BootConfig, CommandLauncher, DesktopHost, HostIntent, HostReceipt, HostStateEvent,
+    AppliedProfileSource, BootConfig, CommandLauncher, DesktopHost, HostIntent, HostReceipt, HostStateEvent,
     PermissionPort, ProcessHandle, ProcessLauncher, ProcessTiming,
     ipc::{IpcReply, IpcRequest, IpcServer, LocalEndpoint, MAX_FRAME_BYTES},
 };
@@ -54,6 +54,7 @@ enum CoreStep {
 struct FixtureCore {
     revision: Mutex<Option<flclash_contracts::model::ProfileRevision>>,
     reject_primary: bool,
+    deny_tun: AtomicBool,
     attempts: AtomicU32,
     stall_at: Mutex<Option<CoreStep>>,
     gate: Gate,
@@ -82,6 +83,12 @@ impl CorePort for FixtureCore {
     async fn prepare(&self, inputs: ProfileInputs) -> Result<PreparedConfig, AppError> {
         self.pause_at(CoreStep::Prepare).await;
         self.attempts.fetch_add(1, Relaxed);
+        if self.deny_tun.load(Relaxed) {
+            return Err(AppError {
+                field: Some("tun".into()),
+                ..AppError::new(ErrorCode::PermissionDenied)
+            });
+        }
         if self.reject_primary && inputs.base_revision.0 != "1" {
             return Err(AppError::new(ErrorCode::ValidationFailed));
         }
@@ -149,16 +156,22 @@ struct Permission {
     entered: Notify,
     reply: Semaphore,
     denied: AtomicBool,
+    approved: Mutex<Option<(SessionId, Sequence, TakeoverRequirements)>>,
 }
 
 #[async_trait]
 impl PermissionPort for Permission {
-    async fn authorize(&self, _: &TakeoverIntent) -> Result<(), AppError> {
+    async fn authorize(&self, intent: &TakeoverIntent) -> Result<(), AppError> {
         self.entered.notify_one();
         self.reply.acquire().await.unwrap().forget();
         if self.denied.load(Relaxed) {
             Err(AppError::new(ErrorCode::PermissionDenied))
         } else {
+            *self.approved.lock().unwrap() = Some((
+                intent.session_id.clone(),
+                intent.sequence.clone(),
+                intent.desired,
+            ));
             Ok(())
         }
     }
@@ -235,10 +248,22 @@ struct Processes {
     consume_exit_signal: AtomicBool,
     probe_error: AtomicBool,
     termination_attempts: AtomicU32,
+    launch: Mutex<Option<(SessionId, Sequence, TakeoverRequirements)>>,
+    launch_gate: Mutex<Option<Arc<Gate>>>,
 }
 
+#[async_trait]
 impl ProcessLauncher for ArcFixtureLauncher {
-    fn spawn(&self) -> io::Result<Box<dyn ProcessHandle>> {
+    async fn spawn(&self, intent: &TakeoverIntent) -> io::Result<Box<dyn ProcessHandle>> {
+        let gate = self.0.launch_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.pause().await;
+        }
+        *self.0.launch.lock().unwrap() = Some((
+            intent.session_id.clone(),
+            intent.sequence.clone(),
+            intent.desired,
+        ));
         self.0.exited.store(false, Relaxed);
         let pid = self.0.spawned.fetch_add(1, Relaxed) + 1;
         Ok(Box::new(FixtureHandle(pid, Arc::clone(&self.0))))
@@ -247,6 +272,31 @@ impl ProcessLauncher for ArcFixtureLauncher {
 
 struct ArcFixtureLauncher(Arc<Processes>);
 struct FixtureHandle(u32, Arc<Processes>);
+
+#[tokio::test(start_paused = true)]
+async fn stop_supersedes_a_pending_tun_process_launch() {
+    let mut config = boot();
+    config.takeover.tun = true;
+    config.capabilities.tun = true;
+    let f = fixture(config, 2, false);
+    let gate = Arc::new(Gate::default());
+    *f.processes.launch_gate.lock().unwrap() = Some(gate.clone());
+    let host = f.host.clone();
+    let start = tokio::spawn(async move { host.request(id(1), HostIntent::Start).await });
+    gate.entered.notified().await;
+
+    f.host.request(id(2), HostIntent::Stop).await.unwrap();
+    assert_eq!(start.await.unwrap().unwrap().disposition, IntentDisposition::Superseded);
+    gate.release.notify_one();
+    assert!(f.host.process_lease().is_none());
+    assert_eq!(f.processes.spawned.load(Relaxed), 0);
+    assert_eq!(f.host.snapshot().state.takeover.tun, TakeoverStatus::Off);
+
+    f.host.request(id(3), HostIntent::Start).await.unwrap();
+    assert_eq!(f.processes.spawned.load(Relaxed), 1);
+    assert_eq!(f.host.snapshot().state.takeover.tun, TakeoverStatus::On);
+    f.host.request(id(4), HostIntent::Stop).await.unwrap();
+}
 
 impl ProcessHandle for FixtureHandle {
     fn pid(&self) -> u32 {
@@ -309,9 +359,19 @@ fn boot() -> BootConfig {
 }
 
 fn fixture(config: BootConfig, permission_grants: usize, reject_primary: bool) -> Fixture {
+    fixture_with_profiles(config, permission_grants, reject_primary, None)
+}
+
+fn fixture_with_profiles(
+    config: BootConfig,
+    permission_grants: usize,
+    reject_primary: bool,
+    profiles: Option<Arc<dyn AppliedProfileSource>>,
+) -> Fixture {
     let core = Arc::new(FixtureCore {
         revision: Mutex::new(None),
         reject_primary,
+        deny_tun: AtomicBool::new(false),
         attempts: AtomicU32::new(0),
         stall_at: Mutex::new(None),
         gate: Gate::default(),
@@ -321,11 +381,12 @@ fn fixture(config: BootConfig, permission_grants: usize, reject_primary: bool) -
         entered: Notify::new(),
         reply: Semaphore::new(permission_grants),
         denied: AtomicBool::new(false),
+        approved: Mutex::default(),
     });
     let takeover = Arc::new(Takeover::default());
     let processes = Arc::new(Processes::default());
     processes.may_exit.store(true, Relaxed);
-    let host = DesktopHost::new(
+    let host = DesktopHost::new_with_profile_source(
         config,
         core.clone(),
         takeover.clone(),
@@ -335,6 +396,7 @@ fn fixture(config: BootConfig, permission_grants: usize, reject_primary: bool) -
             poll_interval: TICK,
             exit_timeout: 3 * TICK,
         },
+        profiles,
     );
     Fixture {
         host,
@@ -347,6 +409,58 @@ fn fixture(config: BootConfig, permission_grants: usize, reject_primary: bool) -
 
 fn id(n: u128) -> RequestId {
     RequestId(Uuid::from_u128(n))
+}
+
+#[tokio::test]
+async fn only_an_explicit_connection_enables_optional_system_proxy() {
+    let mut config = boot();
+    config.takeover.system_proxy = false;
+    let f = fixture(config, 1, false);
+
+    f.host.request(id(1), HostIntent::Start).await.unwrap();
+    assert_eq!(f.host.snapshot().state.takeover.local_listener, TakeoverStatus::On);
+    assert_eq!(f.host.snapshot().state.takeover.system_proxy, TakeoverStatus::Off);
+    f.host.request(id(2), HostIntent::Stop).await.unwrap();
+
+    f.host.request(id(3), HostIntent::StartWithSystemProxy).await.unwrap();
+    assert_eq!(f.host.snapshot().state.takeover.system_proxy, TakeoverStatus::On);
+    f.host.request(id(3), HostIntent::StartWithSystemProxy).await.unwrap();
+    assert_eq!(f.processes.spawned.load(Relaxed), 2);
+    f.host.request(id(4), HostIntent::Stop).await.unwrap();
+    assert_eq!(f.host.snapshot().state.takeover.system_proxy, TakeoverStatus::Off);
+
+    f.host.request(id(5), HostIntent::Start).await.unwrap();
+    assert_eq!(f.host.snapshot().state.takeover.local_listener, TakeoverStatus::On);
+    assert_eq!(f.host.snapshot().state.takeover.system_proxy, TakeoverStatus::Off);
+    f.host.request(id(6), HostIntent::Exit).await.unwrap();
+}
+
+#[tokio::test]
+async fn explicit_system_proxy_is_rejected_without_capability() {
+    let mut config = boot();
+    config.takeover.system_proxy = false;
+    config.capabilities.system_proxy = false;
+    let f = fixture(config, 0, false);
+
+    let error = f.host.request(id(1), HostIntent::StartWithSystemProxy).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::UnsupportedConfig);
+    assert_eq!(f.processes.spawned.load(Relaxed), 0);
+    f.host.request(id(2), HostIntent::Exit).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_denied_system_proxy_start_can_be_retried_with_only_the_local_listener() {
+    let mut config = boot();
+    config.takeover.system_proxy = false;
+    let f = fixture(config, 1, false);
+    f.permission.denied.store(true, Relaxed);
+
+    let error = f.host.request(id(1), HostIntent::StartWithSystemProxy).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
+    f.host.request(id(2), HostIntent::Start).await.unwrap();
+    assert_eq!(f.host.snapshot().state.takeover.local_listener, TakeoverStatus::On);
+    assert_eq!(f.host.snapshot().state.takeover.system_proxy, TakeoverStatus::Off);
+    f.host.request(id(3), HostIntent::Exit).await.unwrap();
 }
 
 async fn settled(mut condition: impl FnMut() -> bool) {
@@ -400,6 +514,111 @@ async fn denied_permission_keeps_the_failure_visible_until_a_new_intent() {
     assert_eq!(f.takeover.starts.load(Relaxed), 0);
     f.host.request(id(2), HostIntent::Stop).await.unwrap();
     assert_eq!(f.host.snapshot().state.phase, RuntimePhase::Stopped {});
+}
+
+#[tokio::test(start_paused = true)]
+async fn tun_launch_uses_the_authorized_intent_and_recovers_from_core_permission_failure() {
+    let mut config = boot();
+    config.takeover.system_proxy = false;
+    config.takeover.tun = true;
+    config.capabilities.tun = true;
+    let mut fallback = config.primary.clone();
+    fallback.base_revision.0 = "1".into();
+    config.last_known_good = Some(fallback);
+    let f = fixture(config, 1, false);
+    f.core.deny_tun.store(true, Relaxed);
+
+    let error = f.host.request(id(1), HostIntent::Start).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
+    assert_eq!(error.field.as_deref(), Some("tun"));
+    assert_eq!(f.processes.spawned.load(Relaxed), 1);
+    assert!(f.host.process_lease().is_none());
+    assert!(f.host.snapshot().capabilities.tun);
+    {
+        let approved = f.permission.approved.lock().unwrap();
+        let launched = f.processes.launch.lock().unwrap();
+        assert!(approved.as_ref().is_some_and(|entry| entry.2.tun));
+        assert!(*approved == *launched);
+    }
+
+    f.core.deny_tun.store(false, Relaxed);
+    f.permission.reply.add_permits(1);
+    f.host.request(id(2), HostIntent::Start).await.unwrap();
+    assert_eq!(f.host.snapshot().state.takeover.tun, TakeoverStatus::On);
+    assert_eq!(f.processes.spawned.load(Relaxed), 2);
+    f.host.request(id(3), HostIntent::Exit).await.unwrap();
+}
+
+struct SavedTun(AtomicBool);
+
+#[async_trait]
+impl AppliedProfileSource for SavedTun {
+    async fn applied_inputs(&self) -> Result<Option<ProfileInputs>, AppError> {
+        Ok(None)
+    }
+
+    async fn saved_tun(&self) -> Result<Option<bool>, AppError> {
+        Ok(Some(self.0.load(Relaxed)))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unavailable_saved_tun_mode_does_not_start_a_local_only_connection() {
+    let mut config = boot();
+    config.takeover.system_proxy = false;
+    let saved = Arc::new(SavedTun(AtomicBool::new(true)));
+    let f = fixture_with_profiles(config, 1, false, Some(saved.clone()));
+
+    let rejected = f.host.request(id(1), HostIntent::Start).await.unwrap_err();
+    assert_eq!(rejected.code, ErrorCode::UnsupportedConfig);
+    assert_eq!(rejected.field.as_deref(), Some("tun"));
+    assert_eq!(f.processes.spawned.load(Relaxed), 0);
+
+    saved.0.store(false, Relaxed);
+    f.host.request(id(2), HostIntent::Start).await.unwrap();
+    assert_eq!(f.host.snapshot().state.takeover.local_listener, TakeoverStatus::On);
+    assert_eq!(f.host.snapshot().state.takeover.tun, TakeoverStatus::Off);
+    f.host.request(id(3), HostIntent::Stop).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn saved_tun_changes_take_effect_when_the_live_connection_is_restarted() {
+    let mut config = boot();
+    config.takeover.system_proxy = false;
+    config.capabilities.tun = true;
+    let saved = Arc::new(SavedTun(AtomicBool::new(true)));
+    let f = fixture_with_profiles(config, 2, false, Some(saved.clone()));
+
+    f.host.request(id(1), HostIntent::StartWithSystemProxy).await.unwrap();
+    let live = f.host.live_core().unwrap();
+    assert_eq!(live.snapshot.state.takeover.tun, TakeoverStatus::On);
+    {
+        let approved = f.permission.approved.lock().unwrap();
+        let launched = f.processes.launch.lock().unwrap();
+        assert!(approved.as_ref().is_some_and(|entry| entry.2.tun));
+        assert!(*approved == *launched);
+    }
+
+    saved.0.store(false, Relaxed);
+    let before = f.takeover.reconciles.load(Relaxed);
+    assert!(f.host.observe(HostStateEvent::NetworkChanged(live.lease.clone())));
+    f.host.request(id(2), HostIntent::Start).await.unwrap();
+    assert_eq!(f.host.live_core().unwrap().lease, live.lease);
+    assert_eq!(f.host.snapshot().state.takeover.tun, TakeoverStatus::On);
+    assert!(f.takeover.reconciles.load(Relaxed) > before);
+
+    let current = f.host.live_core().unwrap();
+    let restarted = f.host.restart_live(&current, id(3), None).await.unwrap();
+    assert_eq!(restarted.disposition, IntentDisposition::Applied);
+    let new_live = f.host.live_core().unwrap();
+    assert_ne!(new_live.lease, live.lease);
+    assert_eq!(new_live.snapshot.state.takeover.tun, TakeoverStatus::Off);
+    assert_eq!(new_live.snapshot.state.takeover.system_proxy, TakeoverStatus::On);
+
+    f.host.request(id(4), HostIntent::Stop).await.unwrap();
+    let stale = f.host.restart_live(&new_live, id(5), None).await.unwrap_err();
+    assert_eq!(stale.code, ErrorCode::StaleSession);
+    assert_eq!(f.processes.spawned.load(Relaxed), 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -786,7 +1005,15 @@ async fn direct_launcher_reaps_a_rust_fixture_child() {
             .collect(),
     )
     .unwrap();
-    let mut child = launcher.spawn().unwrap();
+    let mut intent = TakeoverIntent {
+        session_id: SessionId(Uuid::new_v4()),
+        sequence: Sequence("1".into()),
+        desired: TakeoverRequirements { tun: true, ..Default::default() },
+    };
+    let denied = launcher.spawn(&intent).await.err().expect("TUN must require a dedicated launcher");
+    assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
+    intent.desired.tun = false;
+    let mut child = launcher.spawn(&intent).await.unwrap();
     assert_ne!(child.pid(), std::process::id());
     assert!(!child.try_exited().unwrap());
     child.terminate().unwrap();

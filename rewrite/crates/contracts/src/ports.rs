@@ -1,7 +1,7 @@
 use crate::{
     config::{ApplyReceipt, ProfileInputs},
     model::{AppError, ProfileId, ProfileRevision, Sequence, SessionId},
-    runtime::{CoreSnapshot, TakeoverState},
+    runtime::{ActiveConfig, CoreSnapshot, TakeoverState},
 };
 use async_trait::async_trait;
 
@@ -23,6 +23,7 @@ pub trait CorePort: Send + Sync {
         candidate: PreparedConfig,
     ) -> Result<ApplyReceipt, AppError>;
     async fn snapshot(&self) -> Result<CoreSnapshot, AppError>;
+    async fn archive_recent_connections(&self, _owner_pid: u32, _config: &ActiveConfig) {}
 }
 
 pub struct TakeoverIntent {

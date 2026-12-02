@@ -1,10 +1,13 @@
-import { Activity, ArrowDown, ArrowDownUp, ArrowUp, ChevronDown, ChevronRight, CircleDot, CircleHelp, Cpu, Gauge, Globe, Laptop, ListChecks, Network, Pause, Pencil, Play, Plus, Route, ShieldCheck, SlidersHorizontal, Zap } from 'lucide-react';
+import { ArrowDown, ArrowDownUp, ArrowUp, ChevronDown, CircleHelp, Cpu, Gauge, Globe, Laptop, Network, Pause, Pencil, Play, Plus, ShieldCheck, SlidersHorizontal, Zap } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 
+import type { Mode } from '../api/generated';
+import { ConnectionHero } from '../home/ConnectionHero';
+import { NetworkOverview, OutboundModeCard, TrafficPlot } from '../home/DashboardCards';
 import { Button } from './components/button';
 import { Card } from './components/card';
-import { IosGroupLink, IosGroupTile, IosGroupedSection, StatusDot } from './components/ios-grouped';
+import { IosGroupLink, IosGroupTile, IosGroupedSection } from './components/ios-grouped';
 import { IosSheet } from './components/ios-sheet';
 import { PageTitle } from './AppShell';
 import type { AppRule, Profile, UiPlatform } from './sample-data';
@@ -12,7 +15,7 @@ import { hasPackages, isDesktop, proxyGroups, requests } from './sample-data';
 import { ActionMenu, ActionRow, FormSheet, IconAction, ToggleRow, field, homeBack, textValue } from './view';
 
 export type ModeLabel = '规则' | '全局' | '直连';
-export const modeLabels = ['规则', '全局', '直连'] satisfies ModeLabel[];
+const modeValues = { 规则: 'rule', 全局: 'global', 直连: 'direct' } satisfies Record<ModeLabel, Mode>;
 
 export type DashboardKey = 'route' | 'traffic' | 'profiles' | 'connections' | 'groups' | 'service' | 'ip' | 'memory' | 'vpn' | 'takeover';
 const dashboardSections: Record<DashboardKey, string> = {
@@ -22,27 +25,15 @@ const dashboardSections: Record<DashboardKey, string> = {
 export const baseSections: DashboardKey[] = ['traffic', 'route', 'profiles', 'groups'];
 const allSections: DashboardKey[] = [...baseSections, 'connections', 'service', 'ip', 'memory', 'vpn', 'takeover'];
 
-const modeIcons = { 规则: ListChecks, 全局: Globe, 直连: CircleDot };
-
 const curves = {
   upload: [22, 29, 26, 42, 21, 46, 33, 38, 65, 41, 28, 45, 38, 53, 42, 48, 34],
   download: [31, 43, 36, 78, 58, 66, 43, 95, 72, 85, 61, 79, 65, 100, 63, 82, 74],
 };
 
-function curvePath(values: number[]) {
-  const points = values.map((value, index) => ({ x: 2 + index * 316 / (values.length - 1), y: 70 - 0.65 * value }));
-  return points.map((point, index) => {
-    const previous = points[index - 1];
-    if (!previous) return `M ${point.x} ${point.y}`;
-    const middle = (point.x + previous.x) / 2;
-    return `C ${middle} ${previous.y} ${middle} ${point.y} ${point.x} ${point.y}`;
-  }).join(' ');
-}
-
 export function Traffic({ connected }: { connected: boolean }) {
   return (
     <section aria-labelledby="dashboard-traffic">
-      <Card className="traffic-card ui-traffic ui-dashboard-card">
+      <Card className="ui-traffic ui-dashboard-card">
         <h2 id="dashboard-traffic" className="ui-dashboard-heading">
           <Gauge aria-hidden="true" />网络流量
         </h2>
@@ -56,11 +47,8 @@ export function Traffic({ connected }: { connected: boolean }) {
             <dd className="traffic-rate tabular-nums">{connected ? '8.24' : '0'} <span className="traffic-unit">MB/s</span></dd>
           </div>
         </dl>
-        <svg className="traffic-plot" role="img" aria-label="示例上传和下载曲线" viewBox="0 0 320 72" preserveAspectRatio="none">
-          <path d="M 2 32 H 318 M 2 53 H 318" className="ui-graph-lines" vectorEffect="non-scaling-stroke" />
-          <path d={connected ? curvePath(curves.download) : 'M 2 68 H 318'} className="traffic-down" />
-          <path d={connected ? curvePath(curves.upload) : 'M 2 71 H 318'} className="traffic-up" />
-        </svg>
+        <TrafficPlot upload={connected ? curves.upload : []} download={connected ? curves.download : []}
+          label="示例上传和下载曲线" />
       </Card>
     </section>
   );
@@ -180,22 +168,8 @@ export function Dashboard({ platform, connected, setConnected, mode, setMode, pr
     : primaryGroup ? `/nodes?group=${primaryGroup.id}&from=home` : '/nodes';
 
   const content: Record<DashboardKey, ReactNode> = {
-    route: <Card className="ui-dashboard-card ui-outbound-card">
-      <h2 className="ui-dashboard-heading"><Route aria-hidden="true" />出站</h2>
-      <div className="ui-outbound-buttons" role="group" aria-label="出站模式">
-        {modeLabels.map((label) => {
-          const Icon = modeIcons[label];
-          return <Button key={label} type="button" variant="plain" aria-pressed={mode === label}
-            onClick={() => setMode(label)}><Icon aria-hidden="true" />{label}</Button>;
-        })}
-      </div>
-    </Card>,
-    profiles: <IosGroupedSection className="ui-dashboard-section" title="网络概览">
-      <IosGroupLink className="overview-link" to="/profiles?from=home" label="生效配置"
-        trailing={<span className="ios-detail overview-value">{profileSummary}</span>} />
-      <IosGroupLink className="overview-link" to="/settings/application-rules?from=home" label="应用分流"
-        trailing={<span className="ios-detail overview-value">{ruleSummary}</span>} />
-    </IosGroupedSection>,
+    route: <OutboundModeCard mode={modeValues[mode]} onChange={({ label }) => setMode(label)} />,
+    profiles: <NetworkOverview config={profileSummary} rules={ruleSummary} rulesPath="/settings/application-rules?from=home" />,
     traffic: <Traffic connected={connected} />,
     connections: <IosGroupedSection className="ui-dashboard-section" title="连接统计">
       <IosGroupLink to="/settings/records/active?from=home" label="活动连接" icon={Network}
@@ -240,39 +214,25 @@ export function Dashboard({ platform, connected, setConnected, mode, setMode, pr
         </Button>
       </>}>仪表盘</PageTitle>
       <div className="ios-stack ui-dashboard">
-        <Card className="ui-dashboard-card ui-outbound-status" data-connected={connected || undefined}>
-          <div className="ui-status-body">
-            <Link to="/home/connection" className="ui-dashboard-heading ui-status-heading"
-              aria-label={`连接详情，${connected ? '已连接' : '未连接'}`}>
-              <Activity aria-hidden="true" />状态
-              <span className="ui-status-badge">
-                {connected && <StatusDot tone="success" />}
-                {connected ? '已连接' : '未连接'}
-              </span>
-            </Link>
-            <div className="ui-route-and-control">
-              <Link className="ui-route-link" to={routePath}>
-                <span className="ios-detail">当前路由</span>
-                <strong>{route}</strong>
-                <ChevronRight className="size-4" aria-hidden="true" />
-              </Link>
-              {!primary && !connected ? (
-                <Button asChild variant="plain"><Link to="/profiles/import?from=home">添加配置</Link></Button>
-              ) : <Button className="ui-start-button" type="button" variant={connected ? 'primary' : 'plain'}
-                aria-label={connected ? '断开' : '连接'} onClick={() => setConnected(!connected)}>
-                {connected ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
-              </Button>}
-            </div>
-            <div className="ui-status-facts">
-              <Button className="ui-config-picker" type="button" variant="plain" onClick={() => setPanel('profiles')}>
-                <span className="ios-detail">配置</span>
-                <span className="ui-config-name">{primary?.name ?? '选择配置'}<ChevronDown className="size-4 shrink-0" aria-hidden="true" /></span>
-              </Button>
-              <div><span className="ios-detail block">出站模式</span><strong>{mode}</strong></div>
-              <span className="ios-detail ui-sample-note">示例数据</span>
-            </div>
-          </div>
-        </Card>
+        <ConnectionHero
+          tone={connected ? 'success' : 'neutral'}
+          status={connected ? '已连接' : '未连接'}
+          route={{ to: routePath, label: route }}
+          control={!primary && !connected ? (
+            <Button asChild variant="plain"><Link to="/profiles/import?from=home">添加配置</Link></Button>
+          ) : (
+            <Button className="ui-start-button" type="button" variant={connected ? 'primary' : 'plain'}
+              aria-label={connected ? '断开' : '连接'} onClick={() => setConnected(!connected)}>
+              {connected ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+            </Button>
+          )}
+          config={<Button className="ui-config-picker" type="button" variant="plain" onClick={() => setPanel('profiles')}>
+            <span className="ios-detail">配置</span>
+            <span className="ui-config-name">{primary?.name ?? '选择配置'}<ChevronDown className="size-4 shrink-0" aria-hidden="true" /></span>
+          </Button>}
+          mode={mode}
+          note={<span className="ios-detail ui-sample-note">示例数据</span>}
+        />
         {sections.filter((item) => available.includes(item)).map((item) => <div key={item}>{content[item]}</div>)}
       </div>
       {panel === 'layout' && <DashboardLayout items={sections} available={available} change={setSections} close={() => setPanel(null)} />}

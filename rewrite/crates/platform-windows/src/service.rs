@@ -2,7 +2,7 @@ use std::{
     ffi::{OsStr, OsString},
     num::NonZeroU32,
     os::windows::io::AsRawHandle,
-    path::Path,
+    path::{Path, PathBuf},
     sync::OnceLock,
     thread,
     time::{Duration, Instant},
@@ -43,7 +43,7 @@ use crate::{
     issue,
     native::{
         dns::NativeDns,
-        identity::{Bundle, PackageRoot, Process, same_path},
+        identity::{Bundle, PackageRoot, Process, allow_owner_process_inspection, same_path},
         pipe, wide, wide_string,
     },
     trust::signature_error,
@@ -57,6 +57,21 @@ const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Default)]
 pub struct WindowsHelper;
+
+pub struct TunRegistration {
+    bundle: Bundle,
+    arguments: String,
+}
+
+impl TunRegistration {
+    pub fn helper_path(&self) -> PathBuf {
+        self.bundle.root.helper_path()
+    }
+
+    pub fn arguments(&self) -> &str {
+        &self.arguments
+    }
+}
 
 pub struct TunAuthorization {
     _bundle: Bundle,
@@ -82,6 +97,23 @@ impl TunAuthorization {
 }
 
 impl WindowsHelper {
+    pub async fn check_tun_package(&self, core: &Path) -> Result<(), AppError> {
+        let core = core.to_path_buf();
+        tokio::task::spawn_blocking(move || Bundle::open_for_host(&core).map(drop))
+            .await
+            .map_err(|_| unavailable("helper"))?
+    }
+
+    pub async fn prepare_tun_registration(
+        &self,
+        core: &Path,
+    ) -> Result<Option<TunRegistration>, AppError> {
+        let core = core.to_path_buf();
+        tokio::task::spawn_blocking(move || prepare_registration(&core))
+            .await
+            .map_err(|_| unavailable("helper"))?
+    }
+
     pub async fn probe_tun(&self, core: &Path) -> Result<(), AppError> {
         let (_bundle, helper) = verified_helper(core).await?;
         exchange(Action::Probe {}, Some(helper.pid)).await
@@ -102,6 +134,27 @@ impl WindowsHelper {
         authorization.request(None).await?;
         Ok(authorization)
     }
+}
+
+fn prepare_registration(core: &Path) -> Result<Option<TunRegistration>, AppError> {
+    let bundle = Bundle::open_for_host(core)?;
+    let scm = manager(ServiceManagerAccess::CONNECT)?;
+    match scm.open_service(SERVICE, ServiceAccess::QUERY_STATUS) {
+        Ok(service) => {
+            let status = service.query_status().map_err(scm_error)?;
+            if status.current_state != ServiceState::Stopped {
+                return Ok(None);
+            }
+        }
+        Err(error) if win32_code(&error, ERROR_SERVICE_DOES_NOT_EXIST) => {}
+        Err(error) => return Err(scm_error(error)),
+    }
+    let [helper, host, core] = bundle.pins()?;
+    let pid = std::process::id();
+    Ok(Some(TunRegistration {
+        bundle,
+        arguments: format!("install {pid} {helper} {host} {core}"),
+    }))
 }
 
 async fn verified_helper(core: &Path) -> Result<(Bundle, Process), AppError> {
@@ -201,7 +254,7 @@ fn authorized_helper(core: &Path) -> Result<(Bundle, Process), AppError> {
     };
     bundle.verify_pins([helper_pin.as_os_str(), host_pin.as_os_str(), core_pin.as_os_str()])?;
     let pid = service_pid(&service)?;
-    let process = Process::open(pid).map_err(|_| unavailable("helper"))?;
+    let process = Process::inspect(pid).map_err(|_| unavailable("helper"))?;
     bundle.verify_helper(&process)?;
     Ok((bundle, process))
 }
@@ -358,6 +411,7 @@ fn run_service() -> Reply {
         .map_err(scm_error)?;
     let result: Reply = (|| {
         let bundle = Bundle::open(&config.pins)?;
+        allow_owner_process_inspection(&config.owner_sid).map_err(|_| unavailable("helper"))?;
         let dns =
             DnsTakeover::open(NativeDns, &bundle.root.directory).map_err(|_| unavailable("tun"))?;
         let mut broker = Broker {
@@ -372,7 +426,8 @@ fn run_service() -> Reply {
             .build()
             .map_err(|_| unavailable("helper"))?;
         runtime.block_on(async {
-            let mut server = pipe::server(&config.owner_sid).map_err(|_| unavailable("helper"))?;
+            let mut server = pipe::server(&config.owner_sid, true)
+                .map_err(|_| unavailable("helper"))?;
             let _ = broker.maintain();
             scm.set_service_status(service_status(ServiceState::Running, 0))
                 .map_err(scm_error)?;
@@ -386,10 +441,12 @@ fn run_service() -> Reply {
                         if connection.is_err() {
                             break Err(unavailable("helper"));
                         }
-                        let _ = timeout(ipc::DEADLINE, broker.accept(&mut server)).await;
-                        if server.disconnect().is_err() {
+                        // Give each client fresh overlapped I/O while retaining ownership of the pipe name.
+                        let Ok(next) = pipe::server(&config.owner_sid, false) else {
                             break Err(unavailable("helper"));
-                        }
+                        };
+                        let mut connected = std::mem::replace(&mut server, next);
+                        let _ = timeout(ipc::DEADLINE, broker.accept(&mut connected)).await;
                     }
                 }
             };

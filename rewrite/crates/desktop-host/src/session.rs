@@ -9,7 +9,7 @@ use crate::{
 use async_trait::async_trait;
 use flclash_contracts::{
     config::{ApplyEffect, ApplyReceipt, ProfileInputs},
-    model::{AppError, ErrorCode, ProfileId, ProfileRevision, RequestId, Sequence, SessionId},
+    model::{AppError, ErrorCode, Mode, ProfileId, ProfileRevision, RequestId, Sequence, SessionId},
     ports::{CorePort, TakeoverIntent, TakeoverPort, TakeoverRequirements},
     runtime::{
         AppEvent, AppSnapshot, BRIDGE_VERSION, CoreObservation, CoreStatus, EventCursor,
@@ -38,6 +38,8 @@ const START_DEADLINE_FIELD: &str = "startDeadline";
 #[serde(rename_all = "camelCase")]
 pub enum HostIntent {
     Start,
+    StartWithSystemProxy,
+    RetryWithPort { port: u16, system_proxy: bool },
     Stop,
     Restart,
     Suspend,
@@ -89,6 +91,10 @@ pub struct DesktopHost(Arc<Client>);
 #[async_trait]
 pub trait AppliedProfileSource: Send + Sync {
     async fn applied_inputs(&self) -> Result<Option<ProfileInputs>, AppError>;
+
+    async fn saved_tun(&self) -> Result<Option<bool>, AppError> {
+        Ok(None)
+    }
 }
 
 pub struct ProfileApply {
@@ -173,6 +179,8 @@ impl Goal {
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 struct Desired {
     running: bool,
+    system_proxy: bool,
+    temporary_port: Option<u16>,
     user_suspended: bool,
     sleeping: bool,
     exiting: bool,
@@ -181,8 +189,30 @@ struct Desired {
 impl Desired {
     fn apply(&mut self, intent: HostIntent) {
         match intent {
-            HostIntent::Start | HostIntent::Restart => self.running = true,
-            HostIntent::Stop => self.running = false,
+            HostIntent::Start | HostIntent::Restart => {
+                if !self.running {
+                    self.system_proxy = false;
+                    self.temporary_port = None;
+                }
+                self.running = true;
+            }
+            HostIntent::StartWithSystemProxy => {
+                if !self.running {
+                    self.temporary_port = None;
+                }
+                self.running = true;
+                self.system_proxy = true;
+            }
+            HostIntent::RetryWithPort { port, system_proxy } => {
+                self.running = true;
+                self.system_proxy = system_proxy;
+                self.temporary_port = Some(port);
+            }
+            HostIntent::Stop => {
+                self.running = false;
+                self.system_proxy = false;
+                self.temporary_port = None;
+            }
             HostIntent::Suspend => self.user_suspended = true,
             HostIntent::Resume => self.user_suspended = false,
             HostIntent::Exit => self.exiting = true,
@@ -394,6 +424,25 @@ impl State {
     ) -> Result<RequestReply, AppError> {
         if self.desired.exiting && intent != HostIntent::Exit {
             return Err(AppError::new(ErrorCode::StaleSession));
+        }
+        if let HostIntent::RetryWithPort { port, .. } = intent {
+            let suggested = match &self.snapshot.state.phase {
+                RuntimePhase::Failed { error } if error.code == ErrorCode::PortInUse => {
+                    error.port_conflict.as_ref().and_then(|conflict| conflict.suggested_port)
+                }
+                _ => None,
+            };
+            if self.desired.running || port == 0 || suggested != Some(port) {
+                return Err(AppError::new(ErrorCode::VersionConflict));
+            }
+        }
+        if matches!(intent, HostIntent::StartWithSystemProxy | HostIntent::RetryWithPort { system_proxy: true, .. }) {
+            if !self.snapshot.capabilities.system_proxy {
+                return Err(AppError::new(ErrorCode::UnsupportedConfig));
+            }
+            if self.desired.running && !self.desired.system_proxy {
+                return Err(AppError::new(ErrorCode::VersionConflict));
+            }
         }
 
         let previous = self.desired;
@@ -1010,10 +1059,56 @@ impl DesktopHost {
         })
     }
 
+    pub async fn restart_live(
+        &self,
+        live: &LiveCore,
+        id: RequestId,
+        viewer: Option<AttachmentCredential>,
+    ) -> Reply {
+        let reply = {
+            let mut state = self.shared().state();
+            if state.generation != live.generation
+                || state.lease.as_ref() != Some(&live.lease)
+                || state.pending.is_some()
+                || state.desired.goal() != Goal::Running
+                || !state.settled()
+                || viewer.is_some_and(|credential| !state.window.authorizes(credential))
+            {
+                return Err(AppError::new(ErrorCode::StaleSession));
+            }
+            let epoch = state.replay.epoch;
+            state.accept(&id, HostIntent::Restart, epoch)?
+        };
+        self.receive(id, reply).await
+    }
+
     pub fn confirm_core(
         &self,
         live: &LiveCore,
         groups: Option<&[flclash_contracts::runtime::NodeGroup]>,
+    ) -> Result<Arc<AppSnapshot>, AppError> {
+        self.confirm_core_change(
+            live,
+            groups.map(|groups| {
+                move |core: &mut CoreObservation| {
+                    core.selected_nodes = groups
+                        .iter()
+                        .filter_map(|group| group.selected.clone())
+                        .collect();
+                }
+            }),
+        )
+    }
+
+    pub fn confirm_core_mode(&self, live: &LiveCore, mode: Mode) -> Result<(), AppError> {
+        self.confirm_core_change(live, Some(|core: &mut CoreObservation| core.mode = mode))?;
+        Ok(())
+    }
+
+    fn confirm_core_change(
+        &self,
+        live: &LiveCore,
+        update: Option<impl FnOnce(&mut CoreObservation)>,
     ) -> Result<Arc<AppSnapshot>, AppError> {
         let shared = self.shared();
         let mut state = shared.state();
@@ -1030,12 +1125,9 @@ impl DesktopHost {
         {
             return Err(AppError::new(ErrorCode::VersionConflict));
         }
-        if let Some(groups) = groups {
+        if let Some(update) = update {
             let mut core = state.snapshot.state.core.clone();
-            core.selected_nodes = groups
-                .iter()
-                .filter_map(|group| group.selected.clone())
-                .collect();
+            update(&mut core);
             if core != state.snapshot.state.core {
                 let config = Box::new(state.snapshot.state.config.clone());
                 state.publish(
@@ -1203,10 +1295,29 @@ impl Worker {
             return Ok(());
         }
 
-        if let Some(capability) = boot::permission(self.boot.takeover) {
+        let mut requirements = self.takeover_requirements(self.shared.state().desired.system_proxy);
+        if let Some(profiles) = self.profiles.clone() {
+            match self.startup_read(operation, profiles.saved_tun()).await {
+                Ok(Some(tun)) => requirements.tun = tun.unwrap_or(requirements.tun),
+                Ok(None) => return Ok(()),
+                Err(error) => {
+                    self.fault = Some(error.clone());
+                    return Err(error);
+                }
+            }
+        }
+        if requirements.tun && !self.boot.capabilities.tun {
+            let error = AppError {
+                field: Some("tun".into()),
+                ..AppError::new(ErrorCode::UnsupportedConfig)
+            };
+            self.fault = Some(error.clone());
+            return Err(error);
+        }
+        let intent = self.takeover_intent(requirements);
+        if let Some(capability) = boot::permission(requirements) {
             self.shared
                 .phase(RuntimePhase::AwaitingPermission { capability });
-            let intent = self.takeover_intent(self.boot.takeover);
             let permission = self.permission.clone();
             match self
                 .startup_read(operation, permission.authorize(&intent))
@@ -1220,7 +1331,7 @@ impl Worker {
                 }
             }
         }
-        self.launch_configured(operation).await
+        self.launch_configured(operation, &intent).await
     }
 
     async fn reuse_running_lease(&mut self, operation: Operation) -> Result<bool, AppError> {
@@ -1235,6 +1346,8 @@ impl Worker {
             if !matches!(state.snapshot.state.phase, RuntimePhase::Running {})
                 || state.lease.is_none()
                 || (!state.lease_confirmed && state.lease_event.is_none())
+                || (state.snapshot.state.takeover.system_proxy == TakeoverStatus::On)
+                    != self.takeover_requirements(state.desired.system_proxy).system_proxy
             {
                 return Ok(false);
             }
@@ -1267,12 +1380,12 @@ impl Worker {
         mut needs_takeover: bool,
         on_confirm: impl FnOnce(&mut State, &broadcast::Sender<AppEvent>),
     ) -> Result<bool, StartupFailure> {
-        let lease = self
+        let owned = self
             .lease
             .as_ref()
-            .ok_or_else(|| StartupFailure::Core(retryable("coreExit")))?
-            .identity()
-            .clone();
+            .ok_or_else(|| StartupFailure::Core(retryable("coreExit")))?;
+        let lease = owned.identity().clone();
+        let takeover = owned.requirements();
         let mut report: Option<TakeoverReconciliation> = None;
         let mut observed = None;
         loop {
@@ -1291,7 +1404,7 @@ impl Worker {
             let attempt = if needs_takeover || event == Some(LeaseEvent::NetworkChanged) {
                 check_process(self.lease.as_mut(), event).map_err(StartupFailure::Core)?;
                 needs_takeover = false;
-                Some(self.reconcile(self.boot.takeover).await)
+                Some(self.reconcile(takeover).await)
             } else {
                 None
             };
@@ -1335,7 +1448,11 @@ impl Worker {
         }
     }
 
-    async fn launch_configured(&mut self, operation: Operation) -> Result<(), AppError> {
+    async fn launch_configured(
+        &mut self,
+        operation: Operation,
+        intent: &TakeoverIntent,
+    ) -> Result<(), AppError> {
         let inputs = if self.use_last_known_good {
             self.boot
                 .last_known_good
@@ -1357,22 +1474,23 @@ impl Worker {
         } else {
             self.boot.primary.clone()
         };
-        let Err(mut failure) = self.launch(operation, inputs).await else {
+        let Err(mut failure) = self.launch(operation, intent, inputs).await else {
             return Ok(());
         };
         let mut used_fallback = false;
         if let StartupFailure::Core(error) = &failure
+            && !recoverable_start_error(error)
             && !operation.start_expired()
             && !self.use_last_known_good
             && self.shared.current(operation)
             && let Some(inputs) = self.boot.last_known_good.clone()
         {
             if let Err(cleanup_error) = self.cleanup().await {
-                self.record_start_failure(operation, error, true);
+                self.record_start_failure(operation, error, !repairable_config_error(error));
                 return Err(cleanup_error);
             }
             operation.check_start_deadline()?;
-            match self.launch(operation, inputs).await {
+            match self.launch(operation, intent, inputs).await {
                 Ok(started) => {
                     self.use_last_known_good = started;
                     return Ok(());
@@ -1382,7 +1500,10 @@ impl Worker {
             used_fallback = true;
         }
         let (error, diagnostic) = match failure {
-            StartupFailure::Core(error) => (error, true),
+            StartupFailure::Core(error) => {
+                let diagnostic = !recoverable_start_error(&error) && !repairable_config_error(&error);
+                (error, diagnostic)
+            }
             StartupFailure::Takeover(error) => (error, used_fallback),
         };
         if error.field.as_deref() == Some(START_DEADLINE_FIELD) {
@@ -1415,7 +1536,8 @@ impl Worker {
     async fn launch(
         &mut self,
         operation: Operation,
-        inputs: ProfileInputs,
+        intent: &TakeoverIntent,
+        mut inputs: ProfileInputs,
     ) -> Result<bool, StartupFailure> {
         operation
             .check_start_deadline()
@@ -1425,6 +1547,9 @@ impl Worker {
             if state.generation != operation.generation {
                 return Ok(false);
             }
+            if let Some(port) = state.desired.temporary_port {
+                inputs.overrides.mixed_port = Some(port);
+            }
             state.publish(
                 &self.shared.events,
                 RuntimeDelta::Phase {
@@ -1432,8 +1557,30 @@ impl Worker {
                 },
             );
         }
-        let lease = ProcessLease::spawn(self.launcher.as_ref())
-            .map_err(|_| StartupFailure::Core(retryable("coreStart")))?;
+        let launcher = self.launcher.clone();
+        let Some(lease) = self
+            .startup_read(operation, async {
+                ProcessLease::spawn(launcher.as_ref(), intent)
+                    .await
+                    .map_err(|error| {
+                        if intent.desired.tun
+                            && error.kind() == std::io::ErrorKind::PermissionDenied
+                        {
+                            AppError {
+                                field: Some("tun".into()),
+                                retryable: true,
+                                ..AppError::new(ErrorCode::PermissionDenied)
+                            }
+                        } else {
+                            retryable("coreStart")
+                        }
+                    })
+            })
+            .await
+            .map_err(StartupFailure::Core)?
+        else {
+            return Ok(false);
+        };
         {
             let mut state = self.shared.state();
             state.lease = Some(lease.identity().clone());
@@ -1666,6 +1813,13 @@ impl Worker {
                     .publish_takeover(&self.shared.events, report)
             });
         let confirmed = if let Some(lease) = &mut self.lease {
+            let snapshot = self.shared.state().snapshot.clone();
+            let config = &snapshot.state.config;
+            if config.running_revision.is_some() && !lease.confirmed_exit() {
+                self.core
+                    .archive_recent_connections(lease.identity().pid, config)
+                    .await;
+            }
             if !lease.stop(self.timing).await {
                 return Err(retryable("processExitUnconfirmed"));
             }
@@ -1702,6 +1856,13 @@ impl Worker {
             session_id: self.shared.state().snapshot.cursor.session_id.clone(),
             sequence: Sequence(self.takeover_sequence.to_string()),
             desired,
+        }
+    }
+
+    fn takeover_requirements(&self, system_proxy: bool) -> TakeoverRequirements {
+        TakeoverRequirements {
+            system_proxy: self.boot.takeover.system_proxy || system_proxy,
+            ..self.boot.takeover
         }
     }
 
@@ -1773,6 +1934,22 @@ fn check_process(
 
 fn start_deadline() -> AppError {
     retryable(START_DEADLINE_FIELD)
+}
+
+fn recoverable_start_error(error: &AppError) -> bool {
+    error.code == ErrorCode::PortInUse
+        || (error.code == ErrorCode::PermissionDenied && error.field.as_deref() == Some("tun"))
+}
+
+fn repairable_config_error(error: &AppError) -> bool {
+    matches!(error.code, ErrorCode::ValidationFailed | ErrorCode::UnsupportedConfig)
+        && (error.profile_id.is_some()
+            || matches!(error.field.as_deref(), Some("enabledIds" | "sources"))
+            || error.field.as_deref().is_some_and(|field| {
+                field.starts_with("overrides.")
+                    || field == "applicationRules"
+                    || field.starts_with("applicationRules.")
+            }))
 }
 
 fn retryable(field: &str) -> AppError {

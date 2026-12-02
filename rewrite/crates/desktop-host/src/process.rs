@@ -1,3 +1,5 @@
+use async_trait::async_trait;
+use flclash_contracts::ports::{TakeoverIntent, TakeoverRequirements};
 use std::{
     ffi::OsString,
     io,
@@ -14,9 +16,10 @@ pub struct LeaseIdentity {
     pub pid: u32,
 }
 
+#[async_trait]
 pub trait ProcessLauncher: Send + Sync {
-    /// Return promptly with the owned handle, or fail without leaving a child to reap.
-    fn spawn(&self) -> io::Result<Box<dyn ProcessHandle>>;
+    /// Dropping the launch future must prevent an unowned child from taking over the network.
+    async fn spawn(&self, intent: &TakeoverIntent) -> io::Result<Box<dyn ProcessHandle>>;
 }
 
 pub trait ProcessHandle: Send {
@@ -44,8 +47,12 @@ impl CommandLauncher {
     }
 }
 
+#[async_trait]
 impl ProcessLauncher for CommandLauncher {
-    fn spawn(&self) -> io::Result<Box<dyn ProcessHandle>> {
+    async fn spawn(&self, intent: &TakeoverIntent) -> io::Result<Box<dyn ProcessHandle>> {
+        if intent.desired.tun {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
         let mut command = Command::new(&self.executable);
         command
             .args(&self.args)
@@ -105,13 +112,17 @@ impl Default for ProcessTiming {
 pub(crate) struct ProcessLease {
     handle: Box<dyn ProcessHandle>,
     identity: LeaseIdentity,
+    requirements: TakeoverRequirements,
     exited: bool,
 }
 
 impl ProcessLease {
-    pub(crate) fn spawn(launcher: &dyn ProcessLauncher) -> io::Result<Self> {
+    pub(crate) async fn spawn(
+        launcher: &dyn ProcessLauncher,
+        intent: &TakeoverIntent,
+    ) -> io::Result<Self> {
         let instance = Uuid::new_v4();
-        let handle = launcher.spawn()?;
+        let handle = launcher.spawn(intent).await?;
         let identity = LeaseIdentity {
             instance,
             pid: handle.pid(),
@@ -119,12 +130,17 @@ impl ProcessLease {
         Ok(Self {
             handle,
             identity,
+            requirements: intent.desired,
             exited: false,
         })
     }
 
     pub(crate) fn identity(&self) -> &LeaseIdentity {
         &self.identity
+    }
+
+    pub(crate) fn requirements(&self) -> TakeoverRequirements {
+        self.requirements
     }
 
     pub(crate) fn poll_exited(&mut self) -> io::Result<bool> {

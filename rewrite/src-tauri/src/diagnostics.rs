@@ -114,6 +114,7 @@ fn failure(message: &str, code: ErrorCode) -> (LogLevel, String) {
         ErrorCode::StaleSession => "stale_session",
         ErrorCode::NetworkUnavailable => "network_unavailable",
         ErrorCode::SignatureInvalid => "signature_invalid",
+        ErrorCode::PortInUse => "port_in_use",
     };
     (LogLevel::Error, format!("{message} ({code})"))
 }
@@ -170,7 +171,12 @@ impl Journal {
 
     fn capture(&mut self, query: &RecordsQuery, range: Option<Range<DateTime<Utc>>>, key: u64) {
         let search = query.filters.search.as_deref().unwrap_or_default().trim();
-        let mut rows = if query.filters.application_id.is_some() || search.len() > 256 {
+        let mut rows = if query.filters.application_id.is_some()
+            || query.filters.outbound.is_some()
+            || query.filters.network.is_some()
+            || !query.filters.rules.is_empty()
+            || search.len() > 256
+        {
             Vec::new()
         } else {
             let search = search.to_lowercase();
@@ -258,6 +264,9 @@ impl Diagnostics {
             query.sort == RecordsSort::Newest,
             query.filters.search.as_deref(),
             query.filters.application_id.as_deref(),
+            query.filters.outbound.as_deref(),
+            query.filters.network,
+            &query.filters.rules,
             range.as_ref(),
         )
             .hash(&mut hasher);
@@ -296,6 +305,7 @@ impl Diagnostics {
                 .map(|entry| entry.row())
                 .collect(),
             completeness: capture.completeness,
+            rule_options: (query.include_rule_options == Some(true)).then(Vec::new),
         })
     }
 
@@ -402,6 +412,7 @@ mod tests {
             sort: RecordsSort::Oldest,
             cursor,
             limit,
+            include_rule_options: None,
         }
     }
 

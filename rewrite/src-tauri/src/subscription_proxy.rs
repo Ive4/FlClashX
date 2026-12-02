@@ -6,6 +6,7 @@ use std::{
 };
 
 use flclash_config_data::SourceAccessError;
+use flclash_contracts::model::{AppError, ErrorCode, ProfileRevision};
 use flclash_contracts::runtime::{RuntimePhase, TakeoverStatus};
 use flclash_core_adapter::CoreRpc;
 use flclash_desktop_host::{DesktopHost, HostStateEvent};
@@ -37,6 +38,20 @@ struct ProxyEndpoint {
     address: SocketAddr,
     key: [u8; 32],
     authentication: Option<ProxyCredentials>,
+}
+
+pub(crate) async fn local_proxy_endpoint(
+    rpc: &impl CoreRpc,
+    revision: &ProfileRevision,
+) -> Result<(SocketAddr, bool), AppError> {
+    let response = rpc.call("getSubscriptionProxy", json!({"revision":revision})).await?;
+    let mut endpoint: ProxyEndpoint = serde_json::from_value(response)
+        .map_err(|_| AppError::new(ErrorCode::NetworkUnavailable))?;
+    endpoint.key.zeroize();
+    if !endpoint.address.ip().is_loopback() || endpoint.address.port() == 0 {
+        return Err(AppError::new(ErrorCode::NetworkUnavailable));
+    }
+    Ok((endpoint.address, endpoint.authentication.is_some()))
 }
 
 #[derive(Deserialize)]

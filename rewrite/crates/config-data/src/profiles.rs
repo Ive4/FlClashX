@@ -14,9 +14,9 @@ use crate::{
 use flclash_contracts::{
     config::{
         ApplicationRules, ApplyEffect, ApplyReceipt, ConfigFormat, ConfigSource, ProfileInputs,
-        ProfileList, ProfileSummary, ResourceRef, SettingsOverrides,
+        ProfileList, ProfileSubscriptionSchedule, ProfileSubscriptionUsage, ProfileSummary, ResourceRef, SettingsOverrides, SubscriptionQuota,
     },
-    model::{AppError, CredentialRef, ErrorCode, ProfileId, ProfileRevision, RequestId},
+    model::{AppError, ByteCount, CredentialRef, DurationSeconds, ErrorCode, ProfileId, ProfileRevision, RequestId, UnixSeconds},
     wire::ProfileWriteReply,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -271,6 +271,7 @@ impl ProfileStore {
         db(tx.execute_batch(SCHEMA))?;
         add_text_column(&tx, "subscription_settings", "user_agent_presets")?;
         add_text_column(&tx, "subscription_settings", "toggle_connection_shortcut")?;
+        add_text_column(&tx, "subscription_settings", "network_overrides")?;
         crate::subscription_settings::install_schema(&tx)?;
         add_text_column(&tx, "profiles", "refresh_owner")?;
         add_text_column(&tx, "profile_requests", "refresh_owner")?;
@@ -279,6 +280,7 @@ impl ProfileStore {
         upgrade_url_keys(&tx)?;
         db(tx.execute_batch(PROFILE_CONFIG_SCHEMA))?;
         add_text_column(&tx, "profile_config_versions", "latest_apply")?;
+        add_text_column(&tx, "profile_config_versions", "network_overrides")?;
         drafts::install_schema(&tx)?;
         crate::saved_script::install_schema(&tx)?;
         add_text_column(&tx, "profile_drafts", "credential")?;
@@ -420,28 +422,60 @@ impl ProfileStore {
         application_rules: ApplicationRules,
         running: bool,
     ) -> Result<(ProfileInputs, Vec<ProfileId>, bool), AppError> {
-        let profiles = self.read(|connection| {
+        self.generation_candidate(revision, None, overrides, application_rules, running)
+    }
+
+    pub fn preview_candidate(
+        &self,
+        id: &ProfileId,
+        revision: &ProfileRevision,
+        application_rules: ApplicationRules,
+    ) -> Result<ProfileInputs, AppError> {
+        self.generation_candidate(revision, Some(id), SettingsOverrides::default(), application_rules, true)
+            .map(|(inputs, _, _)| inputs)
+            .map_err(|error| profile_error(error, id))
+    }
+
+    fn generation_candidate(
+        &self,
+        revision: &ProfileRevision,
+        profile: Option<&ProfileId>,
+        overrides: SettingsOverrides,
+        application_rules: ApplicationRules,
+        running: bool,
+    ) -> Result<(ProfileInputs, Vec<ProfileId>, bool), AppError> {
+        let number = profile.map(profile_number).transpose()?;
+        let (profiles, overrides) = self.read(|connection| {
             let tx = db(connection.unchecked_transaction())?;
-            let (saved, _) = config_revisions(&tx)?;
+            let saved = match (profile, number) {
+                (Some(id), Some(number)) => metadata(&tx, number)?
+                    .ok_or_else(|| missing_profile(id))?.summary.draft_revision,
+                _ => config_revisions(&tx)?.0,
+            };
             if saved != *revision {
                 return Err(conflict("revision"));
             }
             let sql = format!(
-                "SELECT {CACHE_FIELDS}, p.id, p.enabled_order, e.revision AS draft_revision,
+                "SELECT {CACHE_FIELDS}, p.id, coalesce(p.enabled_order, 0) AS enabled_order, e.revision AS draft_revision,
                     e.format AS draft_format, e.content AS draft_content, e.resources AS draft_resources,
                     e.credential AS draft_credential, e.rule_provider_file AS draft_rule_provider_file,
                     p.age_credential IS NOT NULL AS has_age_key, p.effective_draft_revision
                  {PROFILE_JOIN} {EFFECTIVE_DRAFT_JOIN}
-                 WHERE p.enabled_order IS NOT NULL ORDER BY p.position, p.id"
+                 WHERE (?1 IS NULL AND p.enabled_order IS NOT NULL) OR p.id = ?1 ORDER BY p.position, p.id"
             );
-            all_rows(&tx, &sql, [], |row| {
+            let profiles = all_rows(&tx, &sql, [number], |row| {
                 Ok((
                     input_with_draft(row)?,
                     row.get::<_, bool>("has_age_key")?,
                     json_column::<Vec<ResourceRef>>(row, "draft_resources")?,
                     row.get::<_, Option<i64>>("effective_draft_revision")?,
                 ))
-            })
+            })?;
+            let saved = db(tx.query_row(
+                "SELECT network_overrides FROM subscription_settings WHERE singleton = 1",
+                [], |row| json_column::<SettingsOverrides>(row, "network_overrides"),
+            ))?;
+            Ok((profiles, saved.unwrap_or(overrides)))
         })?;
         let mut authored = Vec::new();
         let mut needs_provider_payloads = false;
@@ -593,7 +627,11 @@ impl ProfileStore {
                 return Ok(None);
             };
             let profiles = all_rows(&tx, &sql, [], input_with_draft)?;
-            self.resolve_inputs(revision, overrides, application_rules, profiles)
+            let saved = db(tx.query_row(
+                "SELECT network_overrides FROM profile_config_versions WHERE singleton = 1",
+                [], |row| json_column::<SettingsOverrides>(row, "network_overrides"),
+            ))?;
+            self.resolve_inputs(revision, saved.unwrap_or(overrides), application_rules, profiles)
                 .map(Some)
         })
     }
@@ -644,7 +682,8 @@ impl ProfileStore {
                 boot_receipt.active_source_ids.clear();
                 boot_receipt.effect = ApplyEffect::DraftOnly;
                 db(tx.execute(
-                    "UPDATE profile_config_versions SET applied_revision = saved_revision, latest_apply = ?1",
+                    "UPDATE profile_config_versions SET applied_revision = saved_revision, latest_apply = ?1,
+                      network_overrides = (SELECT network_overrides FROM subscription_settings WHERE singleton = 1)",
                     [json_encode(&boot_receipt)?],
                 ))?;
                 request.save(tx, 0, receipt)?;
@@ -988,23 +1027,52 @@ fn check_auth_origin(remote: &RemoteSubscription, url: &Url) -> Result<(), AppEr
     Ok(())
 }
 
+fn subscription_schedule(entry: &ProfileMetadata) -> Option<ProfileSubscriptionSchedule> {
+    (entry.kind == SourceKind::Remote).then(|| ProfileSubscriptionSchedule {
+        id: entry.summary.id.clone(),
+        auto_update: entry.auto_update,
+        interval_seconds: DurationSeconds(entry.interval.as_secs().to_string()),
+    })
+}
+
 fn query_profile_list(connection: &Connection) -> Result<ProfileList, AppError> {
     let sql = format!(
         "SELECT {DRAFT_FIELDS}, {PROFILE_FIELDS}
          {PROFILE_JOIN} {DRAFT_JOIN} ORDER BY p.position, p.id"
     );
     let entries = all_rows(connection, &sql, [], metadata_row)?;
+    let subscription_schedules = entries.iter()
+        .filter_map(|(entry, _, _)| subscription_schedule(entry))
+        .collect();
     let mut enabled: Vec<_> = entries
         .iter()
         .filter_map(|(entry, order, _)| order.map(|order| (order, entry.summary.id.clone())))
         .collect();
     enabled.sort_unstable_by_key(|(order, _)| *order);
+    let subscription_usage = entries
+        .iter()
+        .filter_map(|(entry, _, _)| {
+            let usage = entry.usage.filter(|_| entry.kind == SourceKind::Remote)?;
+            let quota = (usage.total > 0).then(|| SubscriptionQuota {
+                used: ByteCount((u128::from(usage.upload) + u128::from(usage.download)).to_string()),
+                total: ByteCount(usage.total.to_string()),
+            });
+            let expires_at = (usage.expire > 0).then(|| UnixSeconds(usage.expire.to_string()));
+            (quota.is_some() || expires_at.is_some()).then(|| ProfileSubscriptionUsage {
+                id: entry.summary.id.clone(),
+                quota,
+                expires_at,
+            })
+        })
+        .collect();
     Ok(ProfileList {
         profiles: entries
             .into_iter()
             .map(|(entry, _, _)| entry.summary)
             .collect(),
         enabled_ids: enabled.into_iter().map(|(_, id)| id).collect(),
+        subscription_usage,
+        subscription_schedules: Some(subscription_schedules),
     })
 }
 
@@ -1417,10 +1485,9 @@ pub(crate) fn storage_error() -> AppError {
 
 pub(crate) fn conflict(field: &'static str) -> AppError {
     AppError {
-        code: ErrorCode::VersionConflict,
         field: Some(field.into()),
         retryable: true,
-        profile_id: None,
+        ..AppError::new(ErrorCode::VersionConflict)
     }
 }
 

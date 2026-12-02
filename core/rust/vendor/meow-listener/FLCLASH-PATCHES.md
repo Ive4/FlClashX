@@ -1,7 +1,8 @@
 # FlClash listener patches
 
-Based on the crates.io meow-listener 0.28.0 package, corresponding to upstream revision
-80816302e7ad8f868fdf1619a11bf3c8121696dd, under the included MIT license.
+The manifest and license come from the crates.io meow-listener 0.28.0 package, corresponding to upstream
+revision `80816302e7ad8f868fdf1619a11bf3c8121696dd`. The source and tests follow the Core's pinned fork revision
+`53fdb6bc95ee0faa218cf77f93779067ca555ba1` under the included MIT license.
 
 UDP flows and the TProxy TCP path route through the tunnel's mutable metadata
 entry so resolved application identity reaches connection statistics. Eager
@@ -31,3 +32,7 @@ values restore on normal teardown. There is no machine-wide backup/reset, loopba
 worker. The peer's host route is mandatory when the route plan does not already include it. UDP and bounded TCP DNS
 use the current resolver; TCP framing and reloads are covered in `core/rust/tests/windows_dns.rs`. That suite also
 checks scoped rollback and offers an explicit isolated-adapter test without changing physical DNS or default routes.
+
+The Windows rewrite takeover process pins the packaged Wintun DLL beside the Core against the embedded driver,
+holds it against concurrent writes and deletion for the process lifetime, and limits the default DLL dependency
+search to System32. The startup contract is covered in `core/rust/tests/process_ipc.rs`.

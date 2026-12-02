@@ -9,6 +9,7 @@ import { IosGroupedSection } from '../components/ui/ios-grouped';
 import { IosSheet } from '../components/ui/ios-sheet';
 import { Switch } from '../components/ui/switch';
 import { errorMessage } from '../shell/errors';
+import { currentProfileId, skippedProfileIssues } from './profile-activation';
 
 export const profileListRequest = { kind: 'profiles', query: { kind: 'list' } } satisfies ReadRequest;
 
@@ -27,6 +28,7 @@ export function ProfilePicker({
   const [feedback, setFeedback] = useState<{ message: string; error?: boolean }>();
   const busy = useRef(false);
   const current = saved && (!list || saved.before === list) ? saved.list : list;
+  const activeId = currentProfileId(config);
   const revision = config?.savedRevision;
   const expected = config?.runningRevision ?? revision;
   const appliedRevision = config?.runningRevision ?? config?.latestApply?.savedRevision;
@@ -64,8 +66,11 @@ export function ProfilePicker({
       });
       if (result.kind === 'profiles' && result.reply.kind === 'apply') {
         const { receipt } = result.reply;
-        if (receipt.issues.length) {
+        if (receipt.issues.length && receipt.savedRevision !== receipt.runningRevision) {
           setFeedback({ message: errorMessage(receipt.issues[0]), error: true });
+        } else if (receipt.issues.length) {
+          setFeedback({ message: skippedProfileIssues(receipt).size ? '部分订阅未生效' : '配置已应用，有警告' });
+          onSaved?.();
         } else {
           setFeedback({ message: receipt.runningRevision === revision ? '配置已应用' : '配置将在下次连接时使用' });
           onSaved?.();
@@ -96,7 +101,7 @@ export function ProfilePicker({
               }}
             >
               <span className="ios-tile-label font-medium">{profile.label}</span>
-              {config?.runningRevision && config.primaryProfile === profile.id && <span className="ios-badge">当前使用</span>}
+              {activeId === profile.id && <span className="ios-badge">当前使用</span>}
               {current.enabledIds[0] === profile.id && <Check className="size-5 shrink-0 text-accent" aria-hidden="true" />}
             </button>
             <Switch

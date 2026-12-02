@@ -625,10 +625,9 @@ async fn remote_error_keeps_the_existing_wire_error_mapping() {
     assert_eq!(
         result.unwrap_err(),
         AppError {
-            code: ErrorCode::StaleSession,
             field: Some("proxies".into()),
             profile_id: Some(ProfileId(SOURCE.into())),
-            retryable: false,
+            ..AppError::new(ErrorCode::StaleSession)
         }
     );
     rpc.assert_finished();

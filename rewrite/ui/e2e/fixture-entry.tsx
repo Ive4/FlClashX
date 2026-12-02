@@ -5,12 +5,12 @@ import { contractError, parseEvent, parseSnapshot } from '../src/api/bridge';
 import type {
   ActiveConfig, AppSnapshot, ApplyReceipt, GroupRef, ImportItem, ImportResult, IntentDisposition, NodeRef, NodeSummary,
   EditorAction, EditorDocumentId, EditorQuery, EditorWriteReply,
-  ProfileAction, ProfileDetail, ProfileDraft, ProfileId, ProfileRevision, ProfileSummary, ProfileWriteReply, ReadReply,
+  ProfileAction, ProfileDetail, ProfileDraft, ProfileId, ProfileList, ProfileRevision, ProfileSubscriptionSchedule, ProfileSubscriptionUsage, ProfileSummary, ProfileWriteReply, ReadReply,
   RecordAction, RecordWriteReply,
   ReadRequest, RecordRow, RuntimeAction, RuntimeDelta, RuntimeState, RuntimeWriteReply, SettingsAction, SettingsState,
   SettingsWriteReply, TakeoverState, WriteReply, WriteRequest,
 } from '../src/api/generated';
-import { isEditorDocumentId, isFileGrant, isProfileId, isProfileRevision, isRestorePreviewId } from '../src/api/generated.validators';
+import { isByteCount, isDurationSeconds, isEditorDocumentId, isFileGrant, isProfileId, isProfileRevision, isRestorePreviewId } from '../src/api/generated.validators';
 import { MockAppClient } from '../src/api/mock';
 import { wellFormedProfileText } from '../src/profiles/profile-edit';
 import { App } from '../src/shell/App';
@@ -66,12 +66,39 @@ function initialSnapshot(): AppSnapshot {
     case 'diagnosticSafe': return empty;
     case 'denied': return parseSnapshot(scenarios.permissionDenied);
     case 'rollback': return parseSnapshot(scenarios.replacementFailed);
+    case 'partialApply': {
+      const { config, core } = connected.state;
+      const activeSourceIds = config.activeSourceIds.filter((id) => id !== config.primaryProfile);
+      const latestApply = {
+        ...applyReceipt(config, initialRevision(), 'reload'),
+        activeSourceIds,
+        issues: [{ ...contractError('validation_failed'), field: 'proxy-groups', profile_id: config.primaryProfile }],
+      };
+      return {
+        ...connected,
+        state: {
+          ...connected.state,
+          config: { ...config, activeSourceIds, latestApply },
+          core: { ...core, selectedNodes: core.selectedNodes.filter(({ group }) => activeSourceIds.includes(group.sourceId)) },
+        },
+      };
+    }
+    case 'portConflict':
+    case 'windowsProxyChoice': return {
+      ...disconnected,
+      capabilities: { ...disconnected.capabilities, systemProxy: true },
+    };
     case 'receiptFirst':
     case 'startOverlapsStop':
     case 'queuedStartAtStopReceipt':
+    case 'localStart':
+    case 'portConflictWithoutAlternative':
+    case 'invalidConnectionProfile':
     case 'start':
     case 'permission': return disconnected;
     case 'ambiguous': return connected;
+    case 'subscriptionUsage':
+    case 'subscriptionSchedule':
     case 'reconnect':
     case 'longLabels':
     case 'ageImport':
@@ -149,8 +176,27 @@ if (fixtureName !== 'empty') {
   }
 }
 
-function profileList() {
-  return { enabledIds, profiles: Array.from(profiles.values(), ({ summary }) => summary) };
+function initialSchedule(): ProfileSubscriptionSchedule {
+  const intervalSeconds = '86400';
+  if (!isDurationSeconds(intervalSeconds)) throw new Error('Invalid schedule fixture');
+  return { id: hongKong.group.sourceId, autoUpdate: true, intervalSeconds };
+}
+
+const subscriptionSchedule = initialSchedule();
+
+function profileList(): ProfileList {
+  const list = { enabledIds, profiles: Array.from(profiles.values(), ({ summary }) => summary) };
+  if (fixtureName === 'subscriptionSchedule') {
+    return { ...list, subscriptionSchedules: [subscriptionSchedule] };
+  }
+  if (fixtureName !== 'subscriptionUsage') return list;
+  const used = '5000000000';
+  const total = '10000000000';
+  if (!isByteCount(used) || !isByteCount(total)) throw new Error('Invalid quota fixture');
+  const expiresAt = String(Date.parse('2026-12-01T00:00:00Z') / 1000) as ProfileSubscriptionUsage['expiresAt'] & string;
+  return { ...list, subscriptionUsage: [{
+    id: hongKong.group.sourceId, quota: { used, total }, expiresAt,
+  }] };
 }
 
 function getProfile(id: ProfileId): ProfileDetail {
@@ -257,10 +303,16 @@ const records: RecordRow[] = hasRecords ? [
     { id: 'wikipedia', destination: 'wikipedia.org', node: { group: hongKong.group, name: 'DIRECT' } },
   ].map((row): RecordRow => ({
     ...row, kind: 'connection', active: fixtureName === 'diagnostics' && row.id === 'github',
-    applicationId: null, downloaded: zero, uploaded: zero, observedAt,
+    applicationId: null,
+    downloaded: zero, uploaded: zero, observedAt,
+    ...(fixtureName === 'diagnostics' && row.id === 'github' ? {
+      node: null, chains: [{ name: '东京中转' }, { name: '开发工具' }], rule: 'Domain', rulePayload: 'github.com',
+    } : {}),
   })),
   { kind: 'log', id: 'log-ready', observedAt, level: 'info', redactedMessage: '内核已就绪' },
   { kind: 'dns', id: 'dns-app', observedAt, domain: 'example.test', initiator: null, answers: ['192.0.2.4'] },
+  { kind: 'dns', id: 'dns-missing', observedAt, domain: 'missing.fixture.test', initiator: null,
+    answers: [], upstream: 'udp://192.0.2.53:53', ttlSeconds: 8 },
 ] : [];
 
 async function read(request: ReadRequest): Promise<ReadReply> {
@@ -271,6 +323,7 @@ async function read(request: ReadRequest): Promise<ReadReply> {
         kind: 'runtime',
         detail: {
           state,
+          ...(state.takeover.localListener === 'on' ? { localProxy: `127.0.0.1:${temporaryPort ?? 17950}` } : {}),
           groups: groups
             .filter(({ group }) => state.config.activeSourceIds.includes(group.sourceId))
             .map(({ group, nodes }) => ({
@@ -357,14 +410,26 @@ async function read(request: ReadRequest): Promise<ReadReply> {
           kind: 'detail', row, ...(fixtureName === 'diagnostics' && row.id === 'github' ? { network: 'udp' } : {}),
         } };
       }
-      const { feed, limit, filters } = query.query;
-      const rows = records.filter((row) => {
-        const text = row.kind === 'log' ? row.redactedMessage : row.kind === 'connection' ? row.destination : row.domain;
-        if (filters.search && !text.toLocaleLowerCase().includes(filters.search.toLocaleLowerCase())) return false;
+      const { feed, limit, filters, includeRuleOptions } = query.query;
+      const feedRows = records.filter((row) => {
         if (feed === 'active') return row.kind === 'connection' && row.active;
         return row.kind === ({ recent: 'connection', dns: 'dns', logs: 'log' } as const)[feed];
+      });
+      const ruleLabel = (row: RecordRow) => row.kind === 'connection' && row.rule
+        ? (row.rulePayload ? `${row.rule}(${row.rulePayload})` : row.rule)
+        : '';
+      const rows = feedRows.filter((row) => {
+        const text = row.kind === 'log' ? row.redactedMessage : row.kind === 'connection' ? row.destination : row.domain;
+        if (filters.search && !text.toLocaleLowerCase().includes(filters.search.toLocaleLowerCase())) return false;
+        if (filters.outbound && (row.kind !== 'connection' || row.chains?.[0]?.name !== filters.outbound)) return false;
+        if (filters.network && (row.kind !== 'connection' || (row.id === 'github' ? 'udp' : 'tcp') !== filters.network)) return false;
+        if (filters.applicationId && (row.kind !== 'connection' || row.applicationId !== filters.applicationId)) return false;
+        return !filters.rules?.length || filters.rules.includes(ruleLabel(row));
       }).slice(0, limit);
-      return { kind: 'records', reply: { kind: 'page', page: { completeness: 'complete', cursor: null, rows } } };
+      const ruleOptions = includeRuleOptions ? [...new Set(feedRows.map(ruleLabel).filter(Boolean))].sort() : undefined;
+      return { kind: 'records', reply: {
+        kind: 'page', page: { completeness: 'complete', cursor: null, rows, ...(ruleOptions && { ruleOptions }) },
+      } };
     }
     case 'settings': {
       if (fixtureName !== 'windowsShortcut') return { kind: 'settings', settings };
@@ -412,11 +477,26 @@ function started() {
 function stopped() {
   emit({ kind: 'phase', phase: { kind: 'stopping' } });
   emit({ kind: 'takeover', takeover: empty.state.takeover });
-  emit({ kind: 'applied', core: disconnected.state.core, config: disconnected.state.config });
+  const config = fixtureName === 'partialApply'
+    ? { ...disconnected.state.config, latestApply: initial.state.config.latestApply }
+    : disconnected.state.config;
+  emit({ kind: 'applied', core: disconnected.state.core, config });
   emit({ kind: 'phase', phase: { kind: 'stopped' } });
 }
 
-async function writeConnection(requestId: WriteRequest['requestId'], running: boolean): Promise<RuntimeWriteReply> {
+let temporaryPort: number | undefined;
+
+async function writeConnection(requestId: WriteRequest['requestId'], running: boolean, port?: number): Promise<RuntimeWriteReply> {
+  if (running && fixtureName === 'invalidConnectionProfile') {
+    const error = { ...contractError('validation_failed'), field: 'proxy-groups', profile_id: disconnected.state.config.primaryProfile };
+    emit({ kind: 'phase', phase: { kind: 'failed', error } });
+    throw error;
+  }
+  if (running && !port && (fixtureName === 'portConflict' || fixtureName === 'portConflictWithoutAlternative')) {
+    throw { ...contractError('port_in_use', true), field: 'mixedPort',
+      port_conflict: { port: 7890, suggestedPort: fixtureName === 'portConflict' ? 7891 : null } };
+  }
+  temporaryPort = port;
   latestRequest = requestId;
   let disposition: IntentDisposition = 'applied';
 
@@ -462,6 +542,9 @@ async function writeConnection(requestId: WriteRequest['requestId'], running: bo
     }
   } else {
     started();
+    if (fixtureName === 'localStart' || fixtureName === 'windowsProxyChoice' || port) {
+      emit({ kind: 'takeover', takeover: withTakeover({ localListener: 'on' }).state.takeover });
+    }
   }
   return { kind: 'host', receipt: { requestId, disposition } };
 }
@@ -471,6 +554,19 @@ async function writeRuntime(
   action: RuntimeAction,
 ): Promise<RuntimeWriteReply> {
   if (action.kind === 'setConnection') return writeConnection(requestId, action.running);
+  if (action.kind === 'startWithSystemProxy') {
+    const receipt = await writeConnection(requestId, true);
+    emit({ kind: 'takeover', takeover: withTakeover({ localListener: 'on', systemProxy: 'on' }).state.takeover });
+    return receipt;
+  }
+  if (action.kind === 'retryWithPort') {
+    const receipt = await writeConnection(requestId, true, action.port);
+    if (action.systemProxy) {
+      emit({ kind: 'takeover', takeover: withTakeover({ localListener: 'on', systemProxy: 'on' }).state.takeover });
+    }
+    document.documentElement.dataset.runtimeCommand = `${action.kind}:${action.port}:${action.systemProxy}`;
+    return receipt;
+  }
   const { dataset } = document.documentElement;
   dataset.runtimeCommand = action.kind;
   const { core, config } = await client.readState();
@@ -584,7 +680,16 @@ async function writeProfiles(action: ProfileAction): Promise<ProfileWriteReply> 
     case 'refresh': {
       dataset.profileTarget = action.ids[0] ?? '';
       const requested = action.ids.map(getProfile);
-      if (reportsUiErrors) return {
+      if (fixtureName === 'subscriptionUsage' && !dataset.subscriptionUsageExpired) {
+        dataset.subscriptionUsageExpired = 'true';
+        return {
+          kind: 'refresh', profiles: [],
+          issues: requested.map(({ summary }) => ({
+            ...contractError('validation_failed'), profile_id: summary.id, field: 'expire',
+          })),
+        };
+      }
+      if (reportsUiErrors || fixtureName === 'subscriptionUsage') return {
         kind: 'refresh',
         issues: action.ids.map((profile_id) => ({ ...contractError('network_unavailable', true), profile_id })),
         profiles: [],
@@ -846,8 +951,9 @@ function writeRecords(action: RecordAction): RecordWriteReply {
     return { kind: 'exportLogs', destination, rows };
   }
   if (action.kind === 'clearDns') {
-    const dns = records.findIndex((row) => row.kind === 'dns');
-    if (dns !== -1) records.splice(dns, 1);
+    for (let index = records.length - 1; index >= 0; index--) {
+      if (records[index]?.kind === 'dns') records.splice(index, 1);
+    }
     return { kind: 'dnsCleared' };
   }
   for (const [index, row] of records.entries()) {

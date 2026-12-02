@@ -6,6 +6,7 @@ mod diagnostics;
 mod editor;
 mod legacy_restore;
 mod profile_io;
+mod profile_preview;
 mod runtime_events;
 mod sidecar;
 mod subscription_proxy;
@@ -13,6 +14,8 @@ mod subscription_scheduler;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows_vault;
+#[cfg(windows)]
+mod windows_tun;
 
 pub use commands::{
     AppCommandService, ViewerReadiness, app_command_handlers, register_app_commands,

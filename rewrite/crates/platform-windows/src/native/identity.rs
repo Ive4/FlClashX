@@ -19,7 +19,11 @@ use windows_sys::Win32::{
     },
     Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER,
-        Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT},
+        Authorization::{
+            ConvertSidToStringSidW, ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS,
+            GetSecurityInfo, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SetEntriesInAclW, SetSecurityInfo,
+            TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
+        },
         DACL_SECURITY_INFORMATION, GetAce, GetTokenInformation, INHERIT_ONLY_ACE, IsWellKnownSid,
         OWNER_SECURITY_INFORMATION, PSID, RevertToSelf, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
         TokenElevation, TokenUser,
@@ -41,8 +45,9 @@ use windows_sys::Win32::{
         Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient},
         SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
         Threading::{
-            GetCurrentThread, GetProcessTimes, OpenProcess, OpenProcessToken, OpenThreadToken,
-            PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject,
+            GetCurrentProcess, GetCurrentThread, GetProcessTimes, OpenProcess, OpenProcessToken,
+            OpenThreadToken, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+            WaitForSingleObject,
         },
     },
     UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath},
@@ -75,21 +80,29 @@ pub(crate) struct Process {
 
 impl Process {
     pub(crate) fn open(pid: u32) -> io::Result<Self> {
+        let process = Self::open_with_access(pid, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE)?;
+        if process.exited()? {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(process)
+    }
+
+    pub(crate) fn inspect(pid: u32) -> io::Result<Self> {
+        Self::open_with_access(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+    }
+
+    fn open_with_access(pid: u32, access: u32) -> io::Result<Self> {
         if pid == 0 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid) };
+        let raw = unsafe { OpenProcess(access, 0, pid) };
         let handle = own_handle(raw)?;
         let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
         last_error_if_zero(unsafe {
             GetProcessTimes(raw, &mut created, &mut exited, &mut kernel, &mut user)
         })?;
         let born = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-        let process = Self { handle, pid, born };
-        if process.exited()? {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        Ok(process)
+        Ok(Self { handle, pid, born })
     }
 
     pub(crate) fn exited(&self) -> io::Result<bool> {
@@ -143,6 +156,62 @@ impl Process {
         })?;
         Ok(std::ffi::OsString::from_wide(&image[..length as usize]).into())
     }
+}
+
+pub(crate) fn allow_owner_process_inspection(owner: &str) -> io::Result<()> {
+    let owner = wide(owner);
+    let mut owner_sid = null_mut();
+    last_error_if_zero(unsafe { ConvertStringSidToSidW(owner.as_ptr(), &mut owner_sid) })?;
+    let _sid_allocation = LocalAllocation(owner_sid);
+    let process = unsafe { GetCurrentProcess() };
+    let mut current_acl = null_mut();
+    let mut descriptor = null_mut();
+    let result = unsafe {
+        GetSecurityInfo(
+            process,
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut current_acl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    let _descriptor_allocation = LocalAllocation(descriptor);
+    status(result)?;
+    if current_acl.is_null() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let access = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: PROCESS_QUERY_LIMITED_INFORMATION,
+        grfAccessMode: GRANT_ACCESS,
+        grfInheritance: 0,
+        Trustee: TRUSTEE_W {
+            TrusteeForm: TRUSTEE_IS_SID,
+            TrusteeType: TRUSTEE_IS_USER,
+            ptstrName: owner_sid.cast(),
+            ..Default::default()
+        },
+    };
+    let mut updated_acl = null_mut();
+    let result = unsafe { SetEntriesInAclW(1, &access, current_acl, &mut updated_acl) };
+    let _acl_allocation = LocalAllocation(updated_acl.cast());
+    status(result)?;
+    if updated_acl.is_null() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    status(unsafe {
+        SetSecurityInfo(
+            process,
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            updated_acl,
+            null_mut(),
+        )
+    })
 }
 
 fn own_handle(raw: HANDLE) -> io::Result<OwnedHandle> {
@@ -324,6 +393,12 @@ struct VerifiedImage {
 }
 
 impl VerifiedImage {
+    fn rewind(&self) -> Result<&File, AppError> {
+        let mut file = &self.file;
+        file.seek(SeekFrom::Start(0)).map_err(|_| signature_error())?;
+        Ok(file)
+    }
+
     fn open(path: PathBuf, pin: Option<&str>) -> Result<Self, AppError> {
         let file = OpenOptions::new()
             .read(true)
@@ -425,11 +500,17 @@ impl Bundle {
     pub(crate) fn verify_pins(&self, pins: [&OsStr; 3]) -> Result<(), AppError> {
         for (image, pin) in [&self.helper, &self.host, &self.core].into_iter().zip(pins) {
             let pin = pin.to_str().ok_or_else(signature_error)?;
-            let mut file = &image.file;
-            file.seek(SeekFrom::Start(0)).map_err(|_| signature_error())?;
-            Sha256Pin::parse(pin)?.verify(file)?;
+            Sha256Pin::parse(pin)?.verify(image.rewind()?)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn pins(&self) -> Result<[String; 3], AppError> {
+        Ok([
+            Sha256Pin::encode_reader(self.helper.rewind()?)?,
+            Sha256Pin::encode_reader(self.host.rewind()?)?,
+            Sha256Pin::encode_reader(self.core.rewind()?)?,
+        ])
     }
 
     pub(crate) fn verify_helper(&self, process: &Process) -> Result<(), AppError> {

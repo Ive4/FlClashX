@@ -1,4 +1,4 @@
-use crate::model::{ByteCount, NodeRef};
+use crate::model::{ByteCount, NodeRef, ProfileId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,8 @@ pub struct RecordsQuery {
     pub sort: RecordsSort,
     pub cursor: Option<String>,
     pub limit: u16,
+    #[serde(rename = "includeRuleOptions", skip_serializing_if = "Option::is_none")]
+    pub include_rule_options: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -28,6 +30,12 @@ pub struct RecordsFilters {
     pub search: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub application_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outbound: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<ConnectionNetwork>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub range: Option<RecordRange>,
 }
@@ -52,6 +60,8 @@ pub struct RecordsPage {
     pub cursor: Option<String>,
     pub rows: Vec<RecordRow>,
     pub completeness: FeedCompleteness,
+    #[serde(rename = "ruleOptions", skip_serializing_if = "Option::is_none")]
+    pub rule_options: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -62,11 +72,19 @@ pub enum FeedCompleteness {
     Unavailable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ConnectionNetwork {
     Tcp,
     Udp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecordRouteHop {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<ProfileId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -83,6 +101,12 @@ pub enum RecordRow {
         destination: String,
         application_id: Option<String>,
         node: Option<NodeRef>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        chains: Vec<RecordRouteHop>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rule: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        rule_payload: Option<String>,
         active: bool,
         uploaded: ByteCount,
         downloaded: ByteCount,
@@ -93,6 +117,10 @@ pub enum RecordRow {
         domain: String,
         initiator: Option<String>,
         answers: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        upstream: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ttl_seconds: Option<u32>,
     },
     Log {
         id: String,

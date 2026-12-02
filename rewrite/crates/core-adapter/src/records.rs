@@ -1,9 +1,9 @@
 use crate::{CoreRpc, RpcError};
 use flclash_contracts::{
-    model::{AppError, ByteCount, ErrorCode, ProfileRevision},
+    model::{AppError, ByteCount, ErrorCode, ProfileId, ProfileRevision},
     records::{
-        ConnectionNetwork, FeedCompleteness, RecordFeed, RecordRow, RecordsFilters, RecordsPage,
-        RecordsQuery, RecordsSort,
+        ConnectionNetwork, FeedCompleteness, RecordFeed, RecordRouteHop, RecordRow, RecordsFilters,
+        RecordsPage, RecordsQuery, RecordsSort,
     },
     runtime::{ActiveConfig, CoreSnapshot, CoreStatus},
     wire::{RecordAction, RecordWriteReply},
@@ -11,7 +11,8 @@ use flclash_contracts::{
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
-    collections::HashSet,
+    borrow::Cow,
+    collections::{BTreeSet, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     net::{IpAddr, SocketAddr},
     str::FromStr,
@@ -19,6 +20,7 @@ use std::{
 };
 
 const MAX_PAGE_ROWS: usize = 100;
+const MAX_RECENT_ROWS: usize = 256;
 static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(0);
 
 /// Record RPCs on the host's applied configuration. The host owns the lease
@@ -44,7 +46,7 @@ impl<'a> CoreRecords<'a> {
 
     pub async fn capture_dns(&self) -> Result<RecordSnapshot, AppError> {
         let (revision, reply) = self
-            .call_current("getDnsCacheObservations", Value::Null)
+            .call_current("getDnsCacheObservations", serde_json::json!({"includeCacheMetadata":true}))
             .await?;
         Ok(RecordSnapshot::decode_dns(revision.clone(), reply)?)
     }
@@ -55,7 +57,12 @@ impl<'a> CoreRecords<'a> {
         method: &'static str,
     ) -> Result<RecordSnapshot, AppError> {
         let (revision, reply) = self.call_current(method, Value::Null).await?;
-        Ok(RecordSnapshot::decode(revision.clone(), feed, reply)?)
+        Ok(RecordSnapshot::decode(
+            revision.clone(),
+            feed,
+            reply,
+            &self.config.active_source_ids,
+        )?)
     }
 
     pub async fn apply_action(&self, action: RecordAction) -> Result<RecordWriteReply, AppError> {
@@ -127,8 +134,7 @@ impl<'a> CoreRecords<'a> {
     }
 }
 
-/// One capture. The host retains it for continuation and checks its revision
-/// and lease before serving a page or detail.
+/// A capture of one feed for paging and detail lookup.
 #[derive(Debug)]
 pub struct RecordSnapshot {
     id: u64,
@@ -141,7 +147,12 @@ pub struct RecordSnapshot {
 }
 
 impl RecordSnapshot {
-    fn decode(revision: ProfileRevision, feed: RecordFeed, reply: Value) -> Result<Self, RpcError> {
+    fn decode(
+        revision: ProfileRevision,
+        feed: RecordFeed,
+        reply: Value,
+        sources: &[ProfileId],
+    ) -> Result<Self, RpcError> {
         let reply: ConnectionsReply =
             serde_json::from_value(reply).map_err(|_| RpcError::Protocol)?;
         let mut ids = HashSet::with_capacity(reply.connections.len());
@@ -155,17 +166,13 @@ impl RecordSnapshot {
         let mut rows = Vec::with_capacity(reply.connections.len());
         let mut completeness = FeedCompleteness::Complete;
         for tracker in reply.connections {
-            if let Some(row) = CapturedConnection::from_tracker(tracker)? {
+            if let Some(row) = CapturedConnection::from_tracker(tracker, sources)? {
                 rows.push(CapturedRecord::Connection(row));
             } else {
                 completeness = FeedCompleteness::Partial;
             }
         }
-        rows.sort_unstable_by(|a, b| {
-            a.observed()
-                .cmp(&b.observed())
-                .then_with(|| a.id().cmp(b.id()))
-        });
+        sort_by_time(&mut rows);
         Ok(Self {
             id: NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed),
             revision,
@@ -189,15 +196,18 @@ impl RecordSnapshot {
         for DnsCacheEntry {
             domain,
             mut answers,
+            upstream,
+            ttl_seconds,
         } in entries
         {
             let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-            if domain.is_empty() || answers.is_empty() {
+            if domain.is_empty() {
                 continue;
             }
             answers.sort_unstable();
             answers.dedup();
-            if !present.insert((domain.clone(), answers.clone())) {
+            let upstream = upstream.filter(|value| !value.trim().is_empty());
+            if !present.insert((domain.clone(), answers.clone(), upstream.clone())) {
                 continue;
             }
             rows.push(CapturedRecord::Dns {
@@ -206,6 +216,8 @@ impl RecordSnapshot {
                 observed_at: observed_at.clone(),
                 domain,
                 answers,
+                upstream,
+                ttl_seconds,
             });
         }
         Ok(Self {
@@ -225,6 +237,24 @@ impl RecordSnapshot {
 
     pub fn feed(&self) -> RecordFeed {
         self.feed
+    }
+
+    pub fn include_prior_recent(&mut self, prior: &Self) {
+        debug_assert_eq!(self.feed, RecordFeed::Recent);
+        debug_assert_eq!(prior.feed, RecordFeed::Recent);
+        let current_ids: HashSet<_> = self.rows.iter().map(CapturedRecord::id).collect();
+        let older: Vec<_> = prior
+            .rows
+            .iter()
+            .filter(|row| !current_ids.contains(row.id()))
+            .cloned()
+            .collect();
+        self.rows.extend(older);
+        sort_by_time(&mut self.rows);
+        self.rows.drain(..self.rows.len().saturating_sub(MAX_RECENT_ROWS));
+        if prior.completeness != FeedCompleteness::Complete {
+            self.completeness = FeedCompleteness::Partial;
+        }
     }
 
     pub fn owns_cursor(&self, cursor: &str) -> bool {
@@ -301,7 +331,21 @@ impl RecordSnapshot {
             cursor,
             rows,
             completeness: self.completeness,
+            rule_options: (query.include_rule_options == Some(true)).then(|| self.rule_options()),
         })
+    }
+
+    fn rule_options(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter_map(|row| match row {
+                CapturedRecord::Connection(row) => row.rule_label(),
+                CapturedRecord::Dns { .. } => None,
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(Cow::into_owned)
+            .collect()
     }
 }
 
@@ -313,13 +357,23 @@ struct DnsCacheObservations {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DnsCacheEntry {
     domain: String,
     answers: Vec<IpAddr>,
+    upstream: Option<String>,
+    ttl_seconds: Option<u32>,
 }
 
-#[derive(Debug)]
+fn sort_by_time(rows: &mut [CapturedRecord]) {
+    rows.sort_unstable_by(|a, b| {
+        a.observed()
+            .cmp(&b.observed())
+            .then_with(|| a.id().cmp(b.id()))
+    });
+}
+
+#[derive(Clone, Debug)]
 enum CapturedRecord {
     Connection(CapturedConnection),
     Dns {
@@ -328,6 +382,8 @@ enum CapturedRecord {
         observed_at: String,
         domain: String,
         answers: Vec<IpAddr>,
+        upstream: Option<String>,
+        ttl_seconds: Option<u32>,
     },
 }
 
@@ -354,6 +410,8 @@ impl CapturedRecord {
                 observed_at,
                 domain,
                 answers,
+                upstream,
+                ttl_seconds,
                 ..
             } => RecordRow::Dns {
                 id: id.clone(),
@@ -361,6 +419,8 @@ impl CapturedRecord {
                 domain: domain.clone(),
                 initiator: None,
                 answers: answers.iter().map(ToString::to_string).collect(),
+                upstream: upstream.clone(),
+                ttl_seconds: *ttl_seconds,
             },
         }
     }
@@ -380,6 +440,11 @@ struct Tracker {
     start: String,
     upload: u64,
     download: u64,
+    #[serde(default)]
+    chains: Vec<String>,
+    rule: Option<String>,
+    #[serde(rename = "rulePayload", alias = "rule-payload")]
+    rule_payload: Option<String>,
     metadata: TrackerMetadata,
 }
 
@@ -415,7 +480,7 @@ impl TrackerMetadata {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct CapturedConnection {
     id: String,
     started: Timestamp,
@@ -423,13 +488,24 @@ struct CapturedConnection {
     destination: String,
     destination_ip: Option<IpAddr>,
     application_id: Option<String>,
+    chains: Vec<RecordRouteHop>,
+    rule: Option<String>,
+    rule_payload: Option<String>,
     network: Option<ConnectionNetwork>,
     uploaded: ByteCount,
     downloaded: ByteCount,
 }
 
 impl CapturedConnection {
-    fn from_tracker(tracker: Tracker) -> Result<Option<Self>, RpcError> {
+    fn rule_label(&self) -> Option<Cow<'_, str>> {
+        let rule = self.rule.as_deref()?;
+        Some(match &self.rule_payload {
+            Some(payload) => Cow::Owned(format!("{rule}({payload})")),
+            None => Cow::Borrowed(rule),
+        })
+    }
+
+    fn from_tracker(tracker: Tracker, sources: &[ProfileId]) -> Result<Option<Self>, RpcError> {
         if tracker.id.trim().is_empty() {
             return Err(RpcError::Protocol);
         }
@@ -448,6 +524,16 @@ impl CapturedConnection {
                 .metadata
                 .process_path
                 .filter(|path| !path.trim().is_empty()),
+            chains: tracker
+                .chains
+                .into_iter()
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| route_hop(name, sources))
+                .collect(),
+            rule: tracker.rule.filter(|rule| !rule.trim().is_empty()),
+            rule_payload: tracker
+                .rule_payload
+                .filter(|payload| !payload.trim().is_empty()),
             uploaded: ByteCount(tracker.upload.to_string()),
             downloaded: ByteCount(tracker.download.to_string()),
         }))
@@ -461,6 +547,9 @@ impl CapturedConnection {
             application_id: self.application_id.clone(),
             // Tracker chain labels lack the group and source identity a NodeRef needs.
             node: None,
+            chains: self.chains.clone(),
+            rule: self.rule.clone(),
+            rule_payload: self.rule_payload.clone(),
             active,
             uploaded: self.uploaded.clone(),
             downloaded: self.downloaded.clone(),
@@ -468,10 +557,31 @@ impl CapturedConnection {
     }
 }
 
+fn route_hop(name: String, sources: &[ProfileId]) -> RecordRouteHop {
+    if let Some((id, label)) = name
+        .strip_prefix("flclash-")
+        .and_then(|name| name.split_once('-'))
+        && !label.is_empty()
+        && let Some(source_id) = sources.iter().find(|source| source.0 == id)
+    {
+        return RecordRouteHop {
+            name: label.into(),
+            source_id: Some(source_id.clone()),
+        };
+    }
+    RecordRouteHop {
+        name,
+        source_id: None,
+    }
+}
+
 #[derive(Hash)]
 struct PageFilters<'a> {
     search: Option<String>,
     application_id: Option<&'a str>,
+    outbound: Option<&'a str>,
+    rules: BTreeSet<&'a str>,
+    network: Option<ConnectionNetwork>,
     range: Option<(Timestamp, Timestamp)>,
 }
 
@@ -495,6 +605,13 @@ impl<'a> PageFilters<'a> {
                 .filter(|s| !s.is_empty())
                 .map(str::to_lowercase),
             application_id: filters.application_id.as_deref(),
+            outbound: filters
+                .outbound
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            rules: filters.rules.iter().map(String::as_str).collect(),
+            network: filters.network,
             range,
         })
     }
@@ -510,6 +627,14 @@ impl<'a> PageFilters<'a> {
             CapturedRecord::Connection(row) => {
                 self.application_id
                     .is_none_or(|id| row.application_id.as_deref() == Some(id))
+                    && self
+                        .outbound
+                        .is_none_or(|name| row.chains.first().is_some_and(|hop| hop.name == name))
+                    && (self.rules.is_empty()
+                        || row.rule_label().is_some_and(|label| self.rules.contains(label.as_ref())))
+                    && self
+                        .network
+                        .is_none_or(|network| row.network == Some(network))
                     && self.search.as_deref().is_none_or(|text| {
                         row.id.contains(text)
                             || row.destination.to_lowercase().contains(text)
@@ -520,15 +645,31 @@ impl<'a> PageFilters<'a> {
                                 .application_id
                                 .as_ref()
                                 .is_some_and(|id| id.to_lowercase().contains(text))
+                            || row
+                                .chains
+                                .iter()
+                                .any(|hop| hop.name.to_lowercase().contains(text))
+                            || row
+                                .rule
+                                .as_ref()
+                                .is_some_and(|rule| rule.to_lowercase().contains(text))
+                            || row
+                                .rule_payload
+                                .as_ref()
+                                .is_some_and(|payload| payload.to_lowercase().contains(text))
                     })
             }
             CapturedRecord::Dns {
-                domain, answers, ..
+                domain, answers, upstream, ..
             } => {
                 self.application_id.is_none()
+                    && self.outbound.is_none()
+                    && self.rules.is_empty()
+                    && self.network.is_none()
                     && self.search.as_deref().is_none_or(|text| {
                         domain.contains(text)
                             || answers.iter().any(|ip| ip.to_string().contains(text))
+                            || upstream.as_ref().is_some_and(|source| source.to_lowercase().contains(text))
                     })
             }
         }

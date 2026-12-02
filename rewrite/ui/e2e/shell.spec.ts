@@ -45,7 +45,7 @@ test.describe('after first launch', () => {
         const currentLink = mainNav.getByRole('link', { name });
         await expect(currentLink).toBeFocused();
         await page.keyboard.press('Enter');
-        const heading = name === '配置' ? /^(订阅)?配置$/ : name;
+        const heading = name === '配置' ? '配置资料库' : name;
         await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
         await expect(currentLink).toHaveAttribute('aria-current', 'page');
         await expect(currentLink).toBeFocused();
@@ -251,7 +251,7 @@ test.describe('after first launch', () => {
 
   test('does not present an arbitrary group selection as the active exit', async ({ page }) => {
     await openHome(page, 'ambiguous');
-    const nodes = page.getByRole('link', { name: /节点.*规则决定出口/ });
+    const nodes = page.getByRole('link', { name: /当前路由.*按规则分流/ });
     await expect(nodes).toBeVisible();
     await expect(nodes).not.toContainText('香港 01');
     await expect(nodes).not.toContainText('东京 02');
@@ -265,8 +265,101 @@ test.describe('after first launch', () => {
     await expect(page.getByRole('link', { name: '返回首页' })).toBeEnabled();
   });
 
+  test('starts a local connection and shows where applications can use it at the prototype size', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openHome(page, 'localStart');
+    const connection = page.getByRole('switch', { name: '连接' });
+    await expect(page.getByRole('link', { name: /当前路由.*暂无运行节点/ })).toBeInViewport();
+    await expect(connection).toHaveCSS('width', '64px');
+    await expect(connection).toHaveCSS('height', '64px');
+    await expect(connection).not.toBeChecked();
+    await connection.click();
+    await expect(connection).toBeChecked();
+    await expect(page.getByText('本地代理已开启', { exact: true })).toBeVisible();
+    await expect(page.getByText('127.0.0.1:17950', { exact: true })).toBeVisible();
+    await expect(page.getByText('在需要代理的应用中填写此地址。', { exact: true })).toBeVisible();
+    const screenshotDir = process.env.FLCLASH_E2E_SCREENSHOTS;
+    if (screenshotDir) await page.screenshot({ path: join(screenshotDir, 'home-390x844-local-proxy.png') });
+    const direct = page.getByRole('region', { name: '出站', exact: true }).getByRole('button', { name: '直连' });
+    await direct.click();
+    await expect(direct).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('link', { name: /当前路由.*直连/ })).toBeVisible();
+    await connection.click();
+    await expect(connection).not.toBeChecked();
+    await expect(page.getByText('未连接', { exact: true })).toBeVisible();
+    await expect(page.getByText('127.0.0.1:17950', { exact: true })).toHaveCount(0);
+  });
+
+  test('offers a temporary port and retries with the connection mode the user selected', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openHome(page, 'portConflict');
+    const systemProxy = page.getByRole('switch', { name: '使用 Windows 系统代理' });
+    const connection = page.getByRole('switch', { name: '连接', exact: true });
+    await page.getByRole('button', { name: /流量接管/ }).click();
+    await systemProxy.click();
+    await page.keyboard.press('Escape');
+    await connection.click();
+    await expect(page.getByRole('alert')).toContainText('本地代理端口 7890 已被占用');
+    await expect(connection).not.toBeChecked();
+    await expect(page.locator('html')).not.toHaveAttribute('data-runtime-command');
+    await expect(page.getByText('备用端口仅用于本次连接。')).toBeVisible();
+    await page.getByRole('button', { name: '改用 7891 并重试' }).click();
+    await expect(connection).toBeChecked();
+    await expect(page.getByText('系统代理已开启', { exact: true })).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-runtime-command', 'retryWithPort:7891:true');
+    await expect(page.locator('html')).not.toHaveAttribute('data-settings-command');
+  });
+
+  test('offers manual settings when no replacement port is available', async ({ page }) => {
+    await openHome(page, 'portConflictWithoutAlternative');
+    await page.getByRole('switch', { name: '连接', exact: true }).click();
+    await expect(page.getByRole('alert')).toContainText('本地代理端口 7890 已被占用');
+    await expect(page.getByRole('button', { name: /并重试/ })).toHaveCount(0);
+    await page.getByRole('link', { name: '手动设置端口' }).click();
+    await expect(page.getByRole('textbox', { name: '混合端口' })).toHaveValue('');
+    await expect(page.locator('html')).not.toHaveAttribute('data-settings-command');
+  });
+
+  test('describes the broken configuration and opens the repair page', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openHome(page, 'invalidConnectionProfile');
+    const connection = page.getByRole('switch', { name: '连接', exact: true });
+    await connection.click();
+    await expect(page.getByRole('alert')).toContainText('所选订阅的代理组无法加载');
+    await expect(connection).not.toBeChecked();
+    await page.getByRole('link', { name: '检查订阅' }).click();
+    await expect(page.getByRole('link', { name: '添加订阅' })).toBeVisible();
+  });
+
+  test('starts Windows system proxy only when the user opts in', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openHome(page, 'windowsProxyChoice');
+    const useSystemProxy = page.getByRole('switch', { name: '使用 Windows 系统代理' });
+    const connection = page.getByRole('switch', { name: '连接', exact: true });
+    const takeover = page.getByRole('button', { name: /流量接管/ });
+    await expect(useSystemProxy).toHaveCount(0);
+    await takeover.click();
+    await expect(useSystemProxy).not.toBeChecked();
+    await page.keyboard.press('Escape');
+    await expect(takeover).toBeFocused();
+    await connection.click();
+    await expect(page.getByText('本地代理已开启', { exact: true })).toBeVisible();
+    await connection.click();
+    await expect(connection).not.toBeChecked();
+
+    await takeover.click();
+    await useSystemProxy.click();
+    await page.getByRole('button', { name: '关闭', exact: true }).click();
+    await connection.click();
+    await expect(page.getByText('系统代理已开启', { exact: true })).toBeVisible();
+    await expect(takeover).toContainText('系统代理');
+    await expect(connection).toBeChecked();
+    await connection.click();
+    await expect(page.getByText('未连接', { exact: true })).toBeVisible();
+  });
+
   for (const scenario of [
-    { fixture: 'local', status: '仅本地监听', detail: '系统流量未接管', checked: false },
+    { fixture: 'local', status: '本地代理已开启', detail: '系统流量未接管', checked: true },
     { fixture: 'partial', status: '部分接管失败', detail: '系统代理接管失败', checked: true },
     { fixture: 'takeoverFailed', status: '部分接管失败', detail: '系统代理接管失败', checked: false },
   ]) {
@@ -302,6 +395,28 @@ test.describe('after first launch', () => {
     await expect(page.getByText('配置验证失败', { exact: true })).toBeVisible();
   });
 
+  test('shows the active subscription after a partial apply', async ({ page }) => {
+    await openHome(page, 'partialApply');
+    await expect(page.getByRole('switch', { name: '连接' })).toBeChecked();
+    await expect(page.getByText('部分订阅未生效', { exact: true })).toBeVisible();
+    await expect(page.getByText('当前沿用上次成功', { exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: '当前订阅，星河网络' }).click();
+    const picker = page.getByRole('dialog', { name: '切换订阅' });
+    await expect(picker.getByRole('button', { name: '青屿网络' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(picker.getByRole('button', { name: '星河网络 当前使用' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.getByRole('link', { name: '检查订阅' }).click();
+    const skipped = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '青屿网络' }) });
+    await expect(skipped.getByText('所选订阅的代理组无法加载。请检查代理组引用的节点或代理组。', { exact: true })).toBeVisible();
+    await expect(skipped.getByText('当前使用', { exact: true })).toHaveCount(0);
+    const active = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '星河网络' }) });
+    await expect(active.getByText('当前使用', { exact: true })).toBeVisible();
+    await page.goBack();
+    await page.getByRole('switch', { name: '连接' }).click();
+    await expect(page.getByText('未连接', { exact: true })).toBeVisible();
+    await expect(page.getByText('上次连接跳过了部分订阅', { exact: true })).toBeVisible();
+  });
+
   test('plain browser entry exposes an unavailable host', async ({ page }) => {
     await page.goto('/home');
     await expect(page.getByText('无法连接宿主', { exact: true })).toBeVisible();
@@ -327,10 +442,14 @@ test.describe('after first launch', () => {
   test('connected design comparison at full, short and enlarged-text sizes', async ({ page }) => {
     await page.setViewportSize(designSize);
     await openHome(page, 'connected');
-    await expect(page.getByRole('heading', { name: 'FlClash', level: 1, exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '连接摘要', level: 1, exact: true })).toBeVisible();
     await expect(page.getByText('3.6 MB/s', { exact: true })).toBeVisible();
     await expect(page.getByText('520 KB/s', { exact: true })).toBeVisible();
     await expect(page.getByText('32 ms', { exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: '出站', exact: true }).getByRole('button', { name: '规则' }))
+      .toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('region', { name: '网络概览' }).getByRole('link', { name: '生效配置 青屿网络 +1' }))
+      .toHaveAttribute('href', '/profiles?from=home');
     await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:traffic')));
     await expect(page.getByRole('img', { name: '近期下载与上传速率' })).toBeVisible();
     await expect(page.getByRole('button', { name: '当前订阅，青屿网络' })).toBeVisible();

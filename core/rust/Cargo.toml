@@ -76,7 +76,7 @@ webpki-root-certs = "1"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.60", features = ["Win32_Networking_WinSock"] }
+windows-sys = { version = "0.60", features = ["Win32_Networking_WinSock", "Win32_System_Pipes"] }
 
 [target.'cfg(not(any(target_os = "android", target_env = "ohos")))'.dependencies]
 meow-api = { version = "=0.28.0", features = ["listener-tun"] }
@@ -100,13 +100,16 @@ meow-api = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0fa
 meow-common = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
 meow-config = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
 meow-dns = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
-meow-listener = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
+meow-listener = { path = "vendor/meow-listener" }
 meow-lwip = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
 meow-proxy = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
 meow-rules = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
 meow-transport = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
 meow-trie = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
 meow-tunnel = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
+
+[patch."https://github.com/Ive4/meow-rs.git"]
+meow-listener = { path = "vendor/meow-listener" }
 
 [profile.release]
 lto = "thin"

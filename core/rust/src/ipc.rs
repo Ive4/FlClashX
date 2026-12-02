@@ -102,6 +102,28 @@ pub async fn connect(address: &str) -> Result<tokio::net::windows::named_pipe::N
     }
 }
 
+#[cfg(windows)]
+pub async fn connect_windows_tun(
+    address: &str,
+    host_pid: std::num::NonZeroU32,
+) -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+
+    let pipe = connect(address).await?;
+    let mut actual = 0;
+    // The connected client handle stays live while Windows writes the server PID.
+    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut actual) } == 0 {
+        return Err(std::io::Error::last_os_error())
+            .context("Identify the Windows TUN pipe server");
+    }
+    anyhow::ensure!(
+        actual == host_pid.get(),
+        "Unexpected Windows TUN pipe server process"
+    );
+    Ok(pipe)
+}
+
 #[cfg(unix)]
 pub async fn connect(address: &str) -> Result<tokio::net::UnixStream> {
     tokio::net::UnixStream::connect(address)

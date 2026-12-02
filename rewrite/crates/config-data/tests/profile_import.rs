@@ -811,6 +811,14 @@ fn provider_expiry_and_usage_survive_a_later_generic_failure() {
     );
     let usage = metadata.usage.unwrap();
     assert_eq!((usage.download, usage.expire), (150, 1));
+    let list = store.profile_list().unwrap();
+    let [reported] = list.subscription_usage.as_slice() else {
+        panic!("expected usage for the remote subscription");
+    };
+    assert_eq!(reported.id, id);
+    assert_eq!(reported.expires_at.as_ref().unwrap().0, "1");
+    let quota = reported.quota.as_ref().unwrap();
+    assert_eq!((quota.used.0.as_str(), quota.total.0.as_str()), ("150", "200"));
     let cache = store.cache(&id).unwrap().unwrap();
     assert_eq!(
         (cache.original, cache.hash, cache.revision),

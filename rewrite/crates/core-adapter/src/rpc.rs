@@ -37,8 +37,10 @@ impl From<RpcError> for AppError {
         };
         let code = match code.as_str() {
             "unsupported_config" => ErrorCode::UnsupportedConfig,
+            "permission_denied" => ErrorCode::PermissionDenied,
             "version_conflict" => ErrorCode::VersionConflict,
             "not_initialized" => ErrorCode::StaleSession,
+            "port_in_use" => ErrorCode::PortInUse,
             "request_error" | "request_bad_response" | "config_rollback_failed" => {
                 ErrorCode::NetworkUnavailable
             }
@@ -48,7 +50,11 @@ impl From<RpcError> for AppError {
             code,
             field: details["path"].as_str().map(str::to_owned),
             profile_id: details["profileId"].as_str().map(|id| ProfileId(id.into())),
-            retryable: code == ErrorCode::NetworkUnavailable,
+            retryable: matches!(code, ErrorCode::NetworkUnavailable | ErrorCode::PortInUse)
+                || (code == ErrorCode::PermissionDenied && details["path"] == "tun"),
+            port_conflict: (code == ErrorCode::PortInUse)
+                .then(|| serde_json::from_value(details["portConflict"].clone()).ok())
+                .flatten(),
         }
     }
 }

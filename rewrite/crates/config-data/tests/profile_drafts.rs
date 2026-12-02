@@ -6,12 +6,13 @@ use flclash_config_data::{
 use flclash_contracts::{
     config::{
         ApplicationRoute, ApplicationRules, ApplyEffect, ApplyReceipt, ConfigFormat, ImportItem,
-        ProfileDraft, ProfileInputs, ResourceKind, ResourceRef, SettingsOverrides,
+        DnsOverrides, NetworkSettings, ProfileDraft, ProfileInputs, ResourceKind, ResourceRef, SettingsOverrides, SettingsPatch,
     },
     model::{
         AppError, CredentialRef, ErrorCode, FileGrant, ProfileId, ProfileRevision, ProviderRef,
         RequestId,
     },
+    runtime::ActiveConfig,
     wire::ProfileWriteReply,
 };
 use rusqlite::{Connection, params};
@@ -36,6 +37,27 @@ const ORIGINAL: &str =
 const REFRESHED: &str = "rules: ['MATCH,REJECT']\n";
 const ENCRYPTED: &str = "age-encryption.org/v1\nopaque fixture";
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+#[test]
+fn preview_selects_the_saved_draft_of_a_disabled_source_without_mutating_apply_state() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let selected = fixture.seed_remote(&store);
+    let target = store.import(request(2), vec![ImportItem::Text { content: "mode: rule".into() }])
+        .unwrap().remove(0).profile_id.unwrap();
+    store.set_enabled(&[selected.clone()]).unwrap();
+    let old = store.detail(&target).unwrap().summary.draft_revision;
+    store.save_draft(target.clone(), old.clone(), draft("Disabled", REFRESHED)).unwrap();
+    let revision = store.detail(&target).unwrap().summary.draft_revision;
+    let before = store.profile_config_revisions().unwrap();
+    let inputs = store.preview_candidate(&target, &revision, application_rules()).unwrap();
+    assert_eq!(inputs.enabled_ids, vec![target.clone()]);
+    assert_eq!(inputs.sources[0].content, REFRESHED);
+    let stale = store.preview_candidate(&target, &old, application_rules()).err().unwrap();
+    assert_eq!(stale.code, ErrorCode::VersionConflict);
+    assert_eq!(store.profile_config_revisions().unwrap(), before);
+    assert_eq!(store.profile_list().unwrap().enabled_ids, vec![selected]);
+}
 
 type Response = Box<dyn FnOnce() -> &'static str + Send>;
 
@@ -822,6 +844,155 @@ fn stopped_apply_cannot_approve_a_checked_revision_after_a_refresh() {
         reopened.config_source(&id).unwrap().unwrap().content,
         REFRESHED
     );
+}
+
+#[test]
+fn network_overrides_are_applied_only_with_the_selected_configuration_revision() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let id = fixture.seed_remote(&store);
+    store.set_enabled(&[id.clone()]).unwrap();
+    let original = store.profile_config_revisions().unwrap().0;
+    let receipt = |saved_revision| ApplyReceipt {
+        saved_revision,
+        running_revision: None,
+        active_source_ids: vec![],
+        effect: ApplyEffect::DraftOnly,
+        issues: vec![],
+    };
+    store
+        .apply_enabled_request(request(101), &original, &receipt(original.clone()))
+        .unwrap();
+    let save = |store: &ProfileStore, request_id, overrides| {
+        let settings = store.settings().unwrap();
+        store.save_settings(
+            request(request_id),
+            &settings.revision,
+            &SettingsPatch {
+                network: Some(NetworkSettings {
+                    overrides: Some(overrides),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            ActiveConfig {
+                primary_profile: Some(id.clone()),
+                active_source_ids: vec![id.clone()],
+                saved_revision: Some(original.clone()),
+                running_revision: Some(original.clone()),
+                latest_apply: None,
+            },
+            |_| unreachable!(),
+        )
+    };
+    let overrides = SettingsOverrides {
+        mixed_port: Some(41234),
+        ipv6: Some(false),
+        dns: Some(DnsOverrides { servers: vec!["192.0.2.53".into()], hosts: vec![] }),
+        ..Default::default()
+    };
+    assert_eq!(save(&store, 102, overrides.clone()).unwrap().effect, ApplyEffect::DraftOnly);
+    let (saved, applied) = store.profile_config_revisions().unwrap();
+    assert_ne!(saved, original);
+    assert_eq!(applied, Some(original.clone()));
+    drop(store);
+
+    let reopened = fixture.open();
+    assert_eq!(reopened.settings().unwrap().network.overrides, Some(overrides.clone()));
+    assert_eq!(
+        reopened.applied_inputs(SettingsOverrides::default(), application_rules()).unwrap().unwrap().overrides,
+        SettingsOverrides::default(),
+    );
+    let (candidate, _) = reopened.stopped_apply_candidate(&saved, SettingsOverrides::default(), application_rules()).unwrap();
+    assert_eq!(candidate.overrides, overrides);
+    reopened.apply_enabled_request(request(103), &saved, &receipt(saved.clone())).unwrap();
+    drop(reopened);
+
+    let reopened = fixture.open();
+    assert_eq!(reopened.applied_inputs(SettingsOverrides::default(), application_rules()).unwrap().unwrap().overrides, overrides);
+    assert_eq!(save(&reopened, 104, SettingsOverrides::default()).unwrap().effect, ApplyEffect::DraftOnly);
+    assert_eq!(reopened.settings().unwrap().network.overrides, None);
+    assert_eq!(reopened.applied_inputs(SettingsOverrides::default(), application_rules()).unwrap().unwrap().overrides, overrides);
+    let cleared = reopened.profile_config_revisions().unwrap().0;
+    reopened.apply_enabled_request(request(105), &cleared, &receipt(cleared.clone())).unwrap();
+    assert_eq!(
+        reopened.applied_inputs(SettingsOverrides::default(), application_rules()).unwrap().unwrap().overrides,
+        SettingsOverrides::default(),
+    );
+}
+
+#[test]
+fn tun_preference_survives_reopen_and_requires_reconnect_only_while_running() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let initial = store.settings().unwrap();
+    let profile_revisions = store.profile_config_revisions().unwrap();
+    assert_eq!(initial.network.tun, None);
+
+    let stopped = ActiveConfig {
+        primary_profile: None,
+        active_source_ids: Vec::new(),
+        saved_revision: None,
+        running_revision: None,
+        latest_apply: None,
+    };
+    let patch_tun = |enabled| SettingsPatch {
+        network: Some(NetworkSettings {
+            tun: Some(enabled),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let saved = store
+        .save_settings(
+            request(106),
+            &initial.revision,
+            &patch_tun(true),
+            ActiveConfig {
+                running_revision: Some(profile_revisions.0.clone()),
+                ..stopped.clone()
+            },
+            |_| unreachable!(),
+        )
+        .unwrap();
+    assert_eq!(saved.effect, ApplyEffect::ReconnectRequired);
+    assert_ne!(saved.saved_revision, initial.revision);
+    drop(store);
+
+    let store = fixture.open();
+    let reopened = store.settings().unwrap();
+    assert_eq!(reopened.revision, saved.saved_revision);
+    assert_eq!(reopened.network.tun, Some(true));
+    let unrelated = store
+        .save_settings(
+            request(107),
+            &reopened.revision,
+            &SettingsPatch {
+                network: Some(NetworkSettings {
+                    subscription_check_certificate: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            stopped.clone(),
+            |_| unreachable!(),
+        )
+        .unwrap();
+    assert_eq!(unrelated.effect, ApplyEffect::LiveUpdate);
+    assert_eq!(store.settings().unwrap().network.tun, Some(true));
+
+    let disabled = store
+        .save_settings(
+            request(108),
+            &unrelated.saved_revision,
+            &patch_tun(false),
+            stopped,
+            |_| unreachable!(),
+        )
+        .unwrap();
+    assert_eq!(disabled.effect, ApplyEffect::DraftOnly);
+    assert_eq!(store.settings().unwrap().network.tun, Some(false));
+    assert_eq!(store.profile_config_revisions().unwrap(), profile_revisions);
 }
 
 #[test]

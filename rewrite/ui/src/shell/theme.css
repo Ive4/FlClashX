@@ -1,5 +1,6 @@
 @import "tailwindcss" source(none);
 @import '../shell/dock.css';
+@import '../components/ui/brand.css';
 @source "../";
 
 :root {
@@ -13,7 +14,7 @@
   --ios-light-card: #ffffff;
   --ios-light-secondary: #e5e5ea;
   --ios-light-separator: rgba(60, 60, 67, 0.12);
-  --ios-light-accent: #007aff;
+  --ios-light-accent: var(--fclash-blue);
   --ios-light-green: #34c759;
   --ios-light-orange: #ff9500;
   --ios-light-red: #ff3b30;
@@ -22,13 +23,13 @@
   --ios-dark-card: #1c1c1e;
   --ios-dark-secondary: #2c2c2e;
   --ios-dark-separator: rgba(84, 84, 88, 0.36);
-  --ios-dark-accent: #0a84ff;
+  --ios-dark-accent: var(--fclash-blue-dark);
   --ios-dark-green: #30d158;
   --ios-dark-orange: #ff9f0a;
   --ios-dark-red: #ff453a;
   --ios-dark-label: #f5f5f7;
   --ios-dark-muted: #a9a9b2;
-  --ios-dark-accent-label: #76b8ff;
+  --ios-dark-accent-label: var(--fclash-blue-dark);
   --ios-dark-green-label: var(--ios-green);
   --ios-dark-orange-label: var(--ios-orange);
   --ios-dark-red-label: #ff716a;
@@ -37,8 +38,8 @@
   --ios-dark-switch-off: #454549;
   --ios-dark-selected-segment: #48484a;
   --ios-dark-scrim: rgba(0, 0, 0, 0.56);
-  --ios-dark-action-fill: #0065cf;
-  --ios-dark-upload: #b4a8ff;
+  --ios-dark-action-fill: var(--fclash-blue);
+  --ios-dark-upload: #c7d0ec;
 
   --ios-background: var(--ios-light-background);
   --ios-card: var(--ios-light-card);
@@ -48,9 +49,9 @@
   --ios-green: var(--ios-light-green);
   --ios-orange: var(--ios-light-orange);
   --ios-red: var(--ios-light-red);
-  --ios-label: #111113;
+  --ios-label: var(--fclash-ink);
   --ios-muted: #5e5e68;
-  --ios-accent-label: #005fc7;
+  --ios-accent-label: var(--fclash-blue);
   --ios-green-label: #19743a;
   --ios-orange-label: #8c5100;
   --ios-red-label: #ba291f;
@@ -62,13 +63,13 @@
   --ios-selected-segment: #ffffff;
   --ios-scrim: rgba(0, 0, 0, 0.28);
   --ios-small-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
-  --ios-action-fill: #0065cf;
+  --ios-action-fill: var(--fclash-blue);
   --ios-action-text: #ffffff;
-  --ios-upload: #6553bc;
+  --ios-upload: #606f93;
 
   --ios-content-width: 720px;
   --ios-inset: clamp(16px, 4vw, 20px);
-  --ios-card-radius: 20px;
+  --ios-card-radius: 18px;
   --ios-control-radius: 12px;
   --ios-section-gap: 16px;
   --ios-hairline: 1px;
@@ -451,49 +452,6 @@ button:not(:disabled) {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ios-green) 12%, transparent);
 }
 
-.traffic-card {
-  padding: 12px 14px;
-}
-
-.traffic-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.traffic-lane + .traffic-lane {
-  border-inline-start: var(--ios-hairline) solid var(--ios-separator);
-  padding-inline-start: 12px;
-}
-
-.traffic-lane dt {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--ios-muted);
-  font-size: var(--ios-caption);
-}
-
-.traffic-rate {
-  margin-block-start: 3px;
-  font-size: clamp(1.25rem, 3.2vw, 1.625rem);
-  font-weight: 650;
-  letter-spacing: -0.04em;
-  overflow-wrap: anywhere;
-}
-
-.traffic-plots {
-  margin-block: 4px 8px;
-}
-
-.traffic-plots svg {
-  width: 100%;
-  height: 29px;
-}
-
-.traffic-up { color: var(--ios-upload); }
-.traffic-down { color: var(--ios-accent-label); }
-
 .traffic-totals {
   display: flex;
   flex-wrap: wrap;
@@ -677,6 +635,14 @@ button:not(:disabled) {
   margin-block-start: 5px;
   border-radius: 999px;
   background: var(--ios-secondary);
+  overflow: hidden;
+}
+
+.quota-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--ios-accent);
 }
 
 @keyframes ios-sheet-in {
@@ -692,4 +658,12 @@ button:not(:disabled) {
   :where(.ios-card, .ios-tile, .ios-button, .ios-icon-tile, .ios-sheet, .rounded-xl, .rounded-lg) {
     corner-shape: superellipse(1);
   }
+}
+
+.record-list .ios-list {
+  background: transparent;
+}
+
+.record-list .ios-tile {
+  padding-inline: 4px;
 }
