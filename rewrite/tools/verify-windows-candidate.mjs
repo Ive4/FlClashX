@@ -3,10 +3,34 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
-import { selectWindowsBuildTrace, verifyBuildTrace, verifyWindowsPayload } from './verify-package.mjs';
+import {
+  selectWindowsBuildTrace, verifyBuildTrace, verifyEmbeddedWintun, verifyWindowsPayload, windowsTakeoverPayload,
+} from './verify-package.mjs';
 
 const [mode, ...inputs] = process.argv.slice(2);
 const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+const installerFiles = ['uninstall.exe', ...[
+  'System.dll', 'modern-wizard.bmp', 'nsDialogs.dll', 'nsis_tauri_utils.dll', 'StartMenu.dll', 'NSISdl.dll',
+].map((name) => '$PLUGINSDIR\\' + name)];
+
+function requireX64(path) {
+  const pe = readFileSync(path);
+  const offset = pe.readUInt32LE(0x3c);
+  if (pe.readUInt32LE(offset) !== 0x4550 || pe.readUInt16LE(offset + 4) !== 0x8664) {
+    throw new Error('Expected an x64 PE image: ' + basename(path));
+  }
+}
+
+function verifyArchive(sevenZip, file, extras, extracted, hashes, payload = Object.keys(hashes)) {
+  const listing = execFileSync(sevenZip, ['l', '-slt', '-ba', file], { encoding: 'utf8' });
+  const entries = [...listing.matchAll(/^Path = (.+?)\r?$/gm)].map(([, name]) => name).sort();
+  const allowed = [...payload, ...extras].sort();
+  if (JSON.stringify(entries) !== JSON.stringify(allowed)) {
+    throw new Error('Unexpected archive entries: ' + entries.join(', '));
+  }
+  execFileSync(sevenZip, ['x', '-y', '-o' + extracted, file, ...payload]);
+  verifyWindowsPayload(extracted, hashes, payload);
+}
 
 if (mode === 'trace') {
   const [trace, starts, rootPid, parentPid] = inputs;
@@ -22,25 +46,9 @@ if (mode === 'trace') {
 } else if (mode === 'packages') {
   const [sevenZip, installer, portable, host, core, work] = inputs;
   const binaryHashes = { 'flclash-tauri.exe': digest(host), 'FlClashCore.exe': digest(core) };
-  for (const path of [host, core]) {
-    const pe = readFileSync(path);
-    const offset = pe.readUInt32LE(0x3c);
-    if (pe.readUInt32LE(offset) !== 0x4550 || pe.readUInt16LE(offset + 4) !== 0x8664) {
-      throw new Error('Expected an x64 PE executable: ' + basename(path));
-    }
-  }
-  const payload = Object.keys(binaryHashes);
-  const installerFiles = ['uninstall.exe', ...[
-    'System.dll', 'modern-wizard.bmp', 'nsDialogs.dll', 'nsis_tauri_utils.dll', 'StartMenu.dll', 'NSISdl.dll',
-  ].map((name) => '$PLUGINSDIR\\' + name)];
+  for (const path of [host, core]) requireX64(path);
   for (const [file, extras, directory] of [[installer, installerFiles, 'installer'], [portable, [], 'portable']]) {
-    const listing = execFileSync(sevenZip, ['l', '-slt', '-ba', file], { encoding: 'utf8' });
-    const entries = [...listing.matchAll(/^Path = (.+?)\r?$/gm)].map(([, name]) => name).sort();
-    const allowed = [...payload, ...extras].sort();
-    if (JSON.stringify(entries) !== JSON.stringify(allowed)) throw new Error('Unexpected archive entries: ' + entries.join(', '));
-    const extracted = join(work, directory);
-    execFileSync(sevenZip, ['x', '-y', '-o' + extracted, file, ...payload]);
-    verifyWindowsPayload(extracted, binaryHashes);
+    verifyArchive(sevenZip, file, extras, join(work, directory), binaryHashes);
   }
   const pins = new Set();
   for (const lock of ['../Cargo.lock', '../../core/rust/Cargo.lock']) {
@@ -56,6 +64,22 @@ if (mode === 'trace') {
     package: basename(installer), packageHash: digest(installer),
     portable: basename(portable), portableHash: digest(portable),
   }, null, 2));
+} else if (mode === 'takeover') {
+  const [sevenZip, installer, staged, work, payloadTrust] = inputs;
+  const binaryHashes = Object.fromEntries(windowsTakeoverPayload.map((name) => {
+    const path = join(staged, name);
+    requireX64(path);
+    return [name, digest(path)];
+  }));
+  verifyEmbeddedWintun(
+    readFileSync(join(staged, 'FlClashCore.exe')),
+    readFileSync(join(staged, 'wintun.dll')),
+  );
+  verifyArchive(sevenZip, installer, installerFiles, join(work, 'installer'), binaryHashes, windowsTakeoverPayload);
+  writeFileSync(join(dirname(installer), 'takeover-package-manifest.json'), JSON.stringify({
+    target: 'x86_64-pc-windows-msvc', installMode: 'perMachine', payloadTrust, installerSigned: false,
+    binaryHashes, package: basename(installer), packageHash: digest(installer),
+  }, null, 2));
 } else {
-  throw new Error('Expected packages or trace');
+  throw new Error('Expected packages, takeover or trace');
 }

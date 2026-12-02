@@ -244,8 +244,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 Page custom PageReinstall PageLeaveReinstall
 
 ; 5. Choose install directory page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-!insertmacro MUI_PAGE_DIRECTORY
+!ifndef FLCLASHX_TUN_PACKAGE
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+  !insertmacro MUI_PAGE_DIRECTORY
+!endif
 
 ; 6. Start menu shortcut page
 !if "${STARTMENUFOLDER}" != ""
@@ -361,6 +363,10 @@ Function .onInit
     !insertmacro MULTIUSER_INIT
   !endif
 
+  !ifdef FLCLASHX_TUN_PACKAGE
+    Call CheckTunInstallDirectory
+  !endif
+
   ; Abort downgrades if they are disabled, in the modes that skip the reinstall page choice:
   ; silent, passive and update
   !if "${ALLOWDOWNGRADES}" == "false"
@@ -399,7 +405,30 @@ Var InstalledSize
 Var InstalledFileCount
 Var InstalledDirCount
 
+!ifdef FLCLASHX_TUN_PACKAGE
+  !if "${INSTALLMODE}" != "perMachine"
+    !error "The Windows TUN installer must use perMachine mode"
+  !endif
+  Function CheckTunInstallDirectory
+    System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i.r0'
+    ${If} $0 != -1
+      IntOp $0 $0 & 0x400
+    ${Else}
+      StrCpy $0 0
+    ${EndIf}
+    ${If} $INSTDIR != "$PROGRAMFILES64\FlClashX"
+    ${OrIf} $0 != 0
+      DetailPrint "The Windows TUN installer requires the standard Program Files\FlClashX directory."
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  FunctionEnd
+!endif
+
 Section Install
+  !ifdef FLCLASHX_TUN_PACKAGE
+    Call CheckTunInstallDirectory
+  !endif
   SetOutPath $INSTDIR
 
   !ifmacrodef NSIS_HOOK_PREINSTALL

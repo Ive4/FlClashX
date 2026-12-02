@@ -3,10 +3,11 @@ import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const windowsBinaries = ['flclash-tauri.exe', 'FlClashCore.exe'];
-const windowsExecutables = new Set([...windowsBinaries.map((name) => name.toLowerCase()), 'uninstall.exe']);
+export const windowsTakeoverPayload = [...windowsBinaries, 'flclash-helper.exe', 'wintun.dll'];
 const nativeExtension = /\.(exe|dll|so|dylib|sys|ocx|node|com)$/i;
 
-export function verifyWindowsPayload(root, expectedHashes) {
+export function verifyWindowsPayload(root, expectedHashes, payload = windowsBinaries) {
+  const expected = new Set(payload.map((name) => name.toLowerCase()));
   const observed = {};
   function visit(directory, relativeDirectory = '') {
     for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -18,10 +19,11 @@ export function verifyWindowsPayload(root, expectedHashes) {
       if (entry.isDirectory()) {
         visit(path, relative + '/');
       } else if (nativeExtension.test(entry.name)) {
-        if (relativeDirectory || !windowsExecutables.has(entry.name.toLowerCase())) {
+        const name = entry.name.toLowerCase();
+        if (relativeDirectory || !(expected.has(name) || name === 'uninstall.exe')) {
           throw new Error(`unexpected_binary: ${relative}`);
         }
-        const binary = windowsBinaries.find((name) => name.toLowerCase() === entry.name.toLowerCase());
+        const binary = payload.find((binary) => binary.toLowerCase() === name);
         if (binary === undefined) continue;
         if (observed[binary] !== undefined) throw new Error(`duplicate_binary: ${relative}`);
         const digest = createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -31,10 +33,16 @@ export function verifyWindowsPayload(root, expectedHashes) {
     }
   }
   visit(root);
-  for (const binary of windowsBinaries) {
+  for (const binary of payload) {
     if (observed[binary] === undefined) throw new Error(`binary_missing: ${binary}`);
   }
   return observed;
+}
+
+export function verifyEmbeddedWintun(core, driver) {
+  if (driver.length === 0 || !core.includes(driver)) {
+    throw new Error('wintun_driver_mismatch');
+  }
 }
 
 const goExecutable = /^(?:go|gomobile)(?:\.(?:exe|cmd|bat|ps1))?$/i;

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { selectWindowsBuildTrace, verifyBuildTrace, verifyWindowsPayload } from './verify-package.mjs';
+import {
+  selectWindowsBuildTrace, verifyBuildTrace, verifyEmbeddedWintun, verifyWindowsPayload, windowsTakeoverPayload,
+} from './verify-package.mjs';
 
 const binaries = ['flclash-tauri.exe', 'FlClashCore.exe'];
 const digest = (content) => createHash('sha256').update(content).digest('hex');
@@ -29,6 +31,18 @@ test('requires the exact packaged host and single pinned Core', (t) => {
   assert.throws(() => verifyWindowsPayload(root, hashes), /binary_digest_mismatch/);
 });
 
+test('the Windows takeover helper verifies the packaged host and Core names', (t) => {
+  const { root, hashes } = fixture(t);
+  const verified = verifyWindowsPayload(root, hashes);
+  const helperIdentity = readFileSync(
+    new URL('../crates/platform-windows/src/native/identity.rs', import.meta.url),
+    'utf8',
+  );
+  const helperPayload = [...helperIdentity.matchAll(/^const (?:HOST_EXE|CORE_EXE): &str = "([^"]+)";/gm)]
+    .map((match) => match[1]);
+  assert.deepEqual(helperPayload.sort(), Object.keys(verified).sort());
+});
+
 test('rejects old cores, Go bindings and helpers from the package', (t) => {
   const { root, hashes } = fixture(t);
   for (const binary of ['FlClashCoreRust.exe', 'go_api.dll', 'FlClashHelperService.exe']) {
@@ -37,6 +51,24 @@ test('rejects old cores, Go bindings and helpers from the package', (t) => {
     assert.throws(() => verifyWindowsPayload(root, hashes), /unexpected_binary/);
     rmSync(file);
   }
+});
+
+test('a takeover installer requires the matching driver and helper beside the Core', (t) => {
+  const { root, hashes } = fixture(t);
+  const driver = Buffer.from('wintun-driver-image');
+  const core = Buffer.concat([Buffer.from('Core PE'), driver]);
+  writeFileSync(join(root, 'FlClashCore.exe'), core);
+  hashes['FlClashCore.exe'] = digest(core);
+  for (const [name, bytes] of [['wintun.dll', driver], ['flclash-helper.exe', Buffer.from('Helper PE')]]) {
+    writeFileSync(join(root, name), bytes);
+    hashes[name] = digest(bytes);
+  }
+  assert.deepEqual(verifyWindowsPayload(root, hashes, windowsTakeoverPayload), hashes);
+  assert.throws(() => verifyWindowsPayload(root, hashes), /unexpected_binary/);
+  assert.doesNotThrow(() => verifyEmbeddedWintun(core, driver));
+  assert.throws(() => verifyEmbeddedWintun(core, Buffer.alloc(driver.length, 0)), /wintun_driver_mismatch/);
+  rmSync(join(root, 'wintun.dll'));
+  assert.throws(() => verifyWindowsPayload(root, hashes, windowsTakeoverPayload), /binary_missing: wintun.dll/);
 });
 
 test('rejects Go and gomobile in the process trace', () => {
