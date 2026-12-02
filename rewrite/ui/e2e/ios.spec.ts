@@ -109,6 +109,49 @@ test('tests and selects nodes within the chosen source even when group names mat
   await expect(page.getByText('63 ms', { exact: true })).toBeVisible();
 });
 
+test('persists node display preferences and locates the actual selection at 390px', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/nodes?fixture=nodeDisplay');
+  await page.getByRole('button', { name: '代理显示设置' }).click();
+  const options = page.getByRole('dialog', { name: '代理显示设置' });
+  await options.getByLabel('布局').selectOption('expanded');
+  await options.getByLabel('排序').selectOption('delay');
+  await options.getByLabel('列表尺寸').selectOption('compact');
+  await options.getByRole('switch', { name: '隐藏无测速结果的节点' }).check();
+  await options.getByRole('button', { name: '保存' }).click();
+
+  const mainGroup = page.getByRole('region', { name: '自动选择 · 青屿网络' });
+  const secondGroup = page.getByRole('region', { name: '自动选择 · 星河网络' });
+  await expect(mainGroup.locator('.node-name-text')).toHaveText(['香港 03', '香港 02', '香港 01']);
+  await expect(secondGroup.getByRole('button', { name: /^东京 02/ })).toBeVisible();
+  await capture(page, 'proxies-expanded-390x844.png');
+
+  const source = page.getByRole('combobox', { name: '配置来源' });
+  await source.selectOption({ label: '星河网络' });
+  await expect(mainGroup).toHaveCount(0);
+  await expect(secondGroup).toBeVisible();
+  await source.selectOption({ label: '全部配置' });
+  await page.getByRole('button', { name: '搜索节点' }).click();
+  const search = page.getByRole('searchbox', { name: '搜索节点' });
+  await search.fill('香港 03');
+  const selected = mainGroup.getByRole('button', { name: /^香港 01/ });
+  await expect(selected).toHaveCount(0);
+  await page.getByRole('button', { name: '定位已选节点' }).click();
+  await expect(search).toHaveValue('');
+  await expect(selected).toBeFocused();
+  await expect(selected).toHaveAttribute('aria-pressed', 'true');
+
+  await page.getByRole('button', { name: '代理显示设置' }).click();
+  await options.getByLabel('布局').selectOption('list');
+  await options.getByRole('button', { name: '取消' }).click();
+  await expect(mainGroup).toBeVisible();
+  await page.reload();
+  await expect(mainGroup.locator('.node-name-text')).toHaveText(['香港 03', '香港 02', '香港 01']);
+  await secondGroup.getByRole('button', { name: '测速自动选择 · 星河网络' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-runtime-source', secondaryId);
+  await expect(secondGroup.getByText('63 ms', { exact: true })).toBeVisible();
+});
+
 test.describe('node shortcuts', () => {
   test.use({ hasTouch: true });
 
@@ -233,6 +276,176 @@ test('shows server-reported subscription usage and retains it after a network er
   await subscribed.getByRole('button', { name: '更新', exact: true }).click();
   await expect(subscribed.getByRole('alert')).toHaveText('网络或宿主暂不可用');
   await expect(subscribed.getByText('5 GB / 10 GB')).toBeVisible();
+});
+
+test('saves automatic update preferences per remote subscription and keeps manual updates available', async ({ page }) => {
+  await page.goto('/profiles?fixture=subscriptionSchedule');
+  const open = async () => {
+    await page.getByRole('button', { name: '更多操作，青屿网络' }).click();
+    await page.getByRole('button', { name: '自动更新设置' }).click();
+    return page.getByRole('dialog', { name: '自动更新设置' });
+  };
+  let form = await open();
+  await expect(form.getByRole('switch', { name: '自动更新' })).toBeChecked();
+  const minutes = () => form.getByRole('textbox', { name: '更新间隔（分钟）' });
+  await expect(minutes()).toHaveValue('1440');
+  await minutes().fill('45');
+  await form.getByRole('button', { name: '取消' }).click();
+  form = await open();
+  await expect(minutes()).toHaveValue('1440');
+  await form.getByRole('switch', { name: '自动更新' }).click();
+  await form.getByRole('button', { name: '保存' }).click();
+  await expect(form).toHaveCount(0);
+
+  form = await open();
+  await expect(form.getByRole('switch', { name: '自动更新' })).not.toBeChecked();
+  await form.getByRole('switch', { name: '自动更新' }).click();
+  await minutes().fill('0');
+  await form.getByRole('button', { name: '保存' }).click();
+  await expect(form.getByRole('alert')).toContainText('请输入大于 0 的整数分钟');
+  await minutes().fill('45');
+  await form.getByRole('button', { name: '保存' }).click();
+  await expect(form).toHaveCount(0);
+  form = await open();
+  await expect(minutes()).toHaveValue('45');
+  await form.getByRole('button', { name: '取消' }).click();
+  await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: '更新', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: '已更新' })).toBeVisible();
+
+  await page.getByRole('button', { name: '更多操作，星河网络' }).click();
+  await expect(page.getByRole('button', { name: '自动更新设置' })).toHaveCount(0);
+});
+
+test('edits proxy groups and members without losing related YAML or leaving references broken', async ({ page }) => {
+  await page.goto('/profiles?fixture=profileGroups');
+  await page.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('button', { name: '编辑代理组' }).click();
+  const editor = page.getByRole('dialog', { name: '编辑代理组' });
+  await editor.getByRole('button', { name: 'Office', exact: true }).click();
+  await editor.getByRole('combobox', { name: '添加成员' }).selectOption('Secondary');
+  const save = editor.getByRole('button', { name: '保存代理组' });
+  await save.click();
+  await expect(editor.getByRole('alert')).toContainText('循环引用');
+  await editor.getByRole('button', { name: '移除 Secondary' }).click();
+  await editor.getByRole('textbox', { name: '代理组名称' }).fill('Work');
+  await editor.getByRole('combobox', { name: '添加成员' }).selectOption('QA-Node');
+  await editor.getByRole('button', { name: '上移 QA-Node' }).click();
+  await save.click();
+  await expect(editor).toHaveCount(0);
+  const profile = page.getByRole('article').filter({ hasText: '青屿网络' });
+  await profile.getByRole('button', { name: '编辑', exact: true }).click();
+  const yaml = page.getByRole('dialog', { name: '编辑订阅' }).locator('textarea[name=content]');
+  await expect(yaml).toHaveValue(/# keep this comment[\s\S]*hidden: true[\s\S]*QA-Node[\s\S]*DIRECT[\s\S]*MATCH,Work/);
+  await expect(yaml).toHaveValue(/name: Secondary[\s\S]*Work/);
+});
+
+test('validates and reorders draft routing rules while preserving the rest of the source', async ({ page }) => {
+  await page.goto('/profiles?fixture=profileGroups');
+  await page.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('button', { name: '编辑规则', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: '编辑规则' });
+  const save = editor.getByRole('button', { name: '保存规则' });
+  await editor.getByRole('button', { name: '新增规则' }).click();
+  await save.click();
+  await expect(editor.getByRole('alert')).toContainText('第 2 条规则');
+  await editor.getByRole('textbox', { name: '匹配内容' }).fill('example.test');
+  await editor.getByRole('combobox', { name: '出站' }).selectOption('Office');
+  await editor.getByRole('button', { name: '上移第 2 条规则' }).click();
+  await save.click();
+  await expect(editor).toHaveCount(0);
+
+  const profile = page.getByRole('article').filter({ hasText: '青屿网络' });
+  await profile.getByRole('button', { name: '编辑', exact: true }).click();
+  const yaml = page.getByRole('dialog', { name: '编辑订阅' }).locator('textarea[name=content]');
+  await expect(yaml).toHaveValue(/# keep this comment[\s\S]*hidden: true[\s\S]*DOMAIN,example.test,Office[\s\S]*DOMAIN,existing.test,Secondary # retained rule detail[\s\S]*MATCH,Office/);
+});
+
+test('creates a named sub-rule and updates its references without allowing a cycle or a dangling reference', async ({ page }) => {
+  await page.goto('/profiles?fixture=profileSubRules');
+  const openSubRules = async () => {
+    await page.getByRole('button', { name: '更多操作，青屿网络' }).click();
+    await page.getByRole('button', { name: '编辑子规则' }).click();
+    return page.getByRole('dialog', { name: '编辑子规则' });
+  };
+  let editor = await openSubRules();
+  await editor.getByRole('button', { name: 'Inner', exact: true }).click();
+  await editor.getByRole('button', { name: '删除子规则' }).click();
+  await expect(editor.getByRole('alert')).toContainText('Outer');
+  await editor.getByRole('button', { name: '新增规则' }).click();
+  await editor.getByRole('combobox', { name: '规则类型' }).selectOption('SUB-RULE');
+  await editor.getByRole('combobox', { name: '子规则', exact: true }).selectOption('Outer');
+  await editor.getByRole('button', { name: '保存子规则' }).click();
+  await expect(editor.getByRole('alert')).toContainText('不能循环引用');
+  await editor.getByRole('button', { name: '删除规则', exact: true }).click();
+  await editor.getByRole('textbox', { name: '子规则名称' }).fill('Renamed');
+  await editor.getByRole('button', { name: '保存子规则' }).click();
+  await expect(editor).toHaveCount(0);
+
+  editor = await openSubRules();
+  await editor.getByRole('button', { name: '新增子规则' }).click();
+  await editor.getByRole('textbox', { name: '子规则名称' }).fill('Extra');
+  await editor.getByRole('button', { name: '新增规则' }).click();
+  await editor.getByRole('combobox', { name: '规则类型' }).selectOption('SUB-RULE');
+  await editor.getByRole('combobox', { name: '子规则', exact: true }).selectOption('Renamed');
+  await editor.getByRole('button', { name: '保存子规则' }).click();
+  await expect(editor).toHaveCount(0);
+
+  const profile = page.getByRole('article').filter({ hasText: '青屿网络' });
+  await profile.getByRole('button', { name: '编辑', exact: true }).click();
+  const yaml = page.getByRole('dialog', { name: '编辑订阅' }).locator('textarea[name=content]');
+  await expect(yaml).toHaveValue(/# keep this comment[\s\S]*Renamed:\n    # keep the comment on the block[\s\S]*Outer:\n    - SUB-RULE,Renamed[\s\S]*Extra:\n    - SUB-RULE,Renamed[\s\S]*^rules:\n  - SUB-RULE,Renamed/m);
+  await page.getByRole('dialog', { name: '编辑订阅' }).getByRole('button', { name: '关闭' }).click();
+
+  editor = await openSubRules();
+  await editor.getByRole('button', { name: 'Extra', exact: true }).click();
+  await editor.getByRole('button', { name: '删除子规则' }).click();
+  await expect(editor).toHaveCount(0);
+  editor = await openSubRules();
+  await expect(editor.getByRole('button', { name: 'Renamed', exact: true })).toBeVisible();
+  await expect(editor.getByRole('button', { name: 'Extra', exact: true })).toHaveCount(0);
+});
+
+test('edits rule providers and preserves rule and DNS references across a rename', async ({ page }) => {
+  await page.goto('/profiles?fixture=profileRuleProviders');
+  const openProviders = async () => {
+    await page.getByRole('button', { name: '更多操作，青屿网络' }).click();
+    await page.getByRole('button', { name: '编辑规则提供者' }).click();
+    return page.getByRole('dialog', { name: '编辑规则提供者' });
+  };
+  let editor = await openProviders();
+  await editor.getByRole('button', { name: 'News', exact: true }).click();
+  await editor.getByRole('button', { name: '删除规则提供者', exact: true }).click();
+  await editor.getByRole('button', { name: '确认删除规则提供者' }).click();
+  await expect(editor.getByRole('alert')).toContainText('仍在引用');
+  await editor.getByRole('textbox', { name: '规则提供者名称' }).fill('Local');
+  await editor.getByRole('textbox', { name: '规则内容（每行一条）' }).fill('news.test\nmore.test');
+  await editor.getByRole('button', { name: '保存规则提供者' }).click();
+  await expect(editor).toHaveCount(0);
+
+  editor = await openProviders();
+  await editor.getByRole('button', { name: 'Feed', exact: true }).click();
+  await editor.getByRole('textbox', { name: '规则地址' }).fill('ftp://example.test/file');
+  await editor.getByRole('button', { name: '保存规则提供者' }).click();
+  await expect(editor.getByRole('alert')).toContainText('HTTP');
+  await editor.getByRole('textbox', { name: '规则地址' }).fill('https://example.test/updated');
+  await editor.getByRole('textbox', { name: '更新间隔（秒，0 表示关闭）' }).fill('120');
+  await editor.getByRole('button', { name: '保存规则提供者' }).click();
+  await expect(editor).toHaveCount(0);
+
+  editor = await openProviders();
+  await editor.getByRole('button', { name: '新增规则提供者' }).click();
+  await editor.getByRole('textbox', { name: '规则提供者名称' }).fill('FromFile');
+  await editor.getByRole('combobox', { name: '来源类型' }).selectOption('file');
+  await editor.getByRole('button', { name: '保存规则提供者' }).click();
+  await expect(editor).toHaveCount(0);
+
+  const profile = page.getByRole('article').filter({ hasText: '青屿网络' });
+  await profile.getByRole('button', { name: '编辑', exact: true }).click();
+  const yaml = page.getByRole('dialog', { name: '编辑订阅' }).locator('textarea[name=content]');
+  await expect(yaml).toHaveValue(/Local:[\s\S]*news.test # retain this item comment[\s\S]*more.test/);
+  await expect(yaml).toHaveValue(/Feed:[\s\S]*https:\/\/example.test\/updated[\s\S]*interval: 120[\s\S]*User-Agent/);
+  await expect(yaml).toHaveValue(/FromFile:\n    type: file\n    behavior: ipcidr\n    format: text\n    path: \.\/rules.txt/);
+  await expect(yaml).toHaveValue(/RULE-SET,Local,REJECT[\s\S]*\(RULE-SET,Local\)[\s\S]*RULE-SET,Local,DIRECT[\s\S]*rule-set:Local:[\s\S]*fake-ip-filter: \[ rule-set:Local \]/);
 });
 
 test('opens a read-only generated configuration preview from the subscription menu', async ({ page }) => {
@@ -659,6 +872,59 @@ test('checks four pages at phone and desktop widths in both themes and long name
   expect(await main.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
 });
 
+test('opens the resource editor for the selected subscription and reads back its saved script', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(window, '__FLCLASH_VIEWER__', { value: 'resource-fixture' }));
+  await page.goto('/settings?fixture=profileResources');
+  await page.getByRole('link', { name: /^资源/ }).click();
+  const profile = page.getByRole('combobox', { name: '所属配置' });
+  const editor = page.getByRole('dialog', { name: '编辑订阅' });
+  await expect(profile.locator('option:checked')).toHaveText('青屿网络');
+  await expect(page.getByText('新闻规则', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '管理本地规则文件' }).click();
+  await expect(editor.getByLabel('本地规则 Provider 名称')).toHaveValue('新闻规则');
+  await expect(editor.getByLabel('本地规则 Provider 名称')).toBeFocused();
+  await editor.getByRole('button', { name: '关闭', exact: true }).click();
+
+  await profile.selectOption({ label: '星河网络' });
+  await expect(page.getByText('新闻规则', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '管理订阅脚本' }).click();
+  await expect(editor.getByLabel('名称', { exact: true })).toHaveValue('星河网络');
+  await editor.getByRole('button', { name: '选择并保存脚本' }).click();
+  await expect(editor.getByText('JavaScript 已保存到此订阅')).toBeVisible();
+  await editor.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(page.getByText('已保存 JavaScript', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '管理订阅脚本' }).click();
+  await editor.getByRole('button', { name: '运行已保存脚本' }).click();
+  await expect(editor.getByRole('textbox', { name: '配置内容' })).toHaveValue('mode: direct\n');
+  await editor.getByRole('button', { name: '关闭', exact: true }).click();
+  await profile.selectOption({ label: '青屿网络' });
+  await expect(page.getByText('已保存 JavaScript', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('新闻规则', { exact: true })).toBeVisible();
+});
+
+test('edits mixed port and DNS overrides through the desktop settings draft', async ({ page }) => {
+  await page.goto('/settings?fixture=connected');
+  await page.getByRole('link', { name: /网络覆写/ }).click();
+  const port = page.getByRole('textbox', { name: '混合端口' });
+  const dns = page.getByRole('textbox', { name: '上游 DNS' });
+  const hosts = page.getByRole('textbox', { name: 'Hosts' });
+  const save = page.getByRole('button', { name: '保存草稿' });
+  await port.fill('65536');
+  await expect(save).toBeDisabled();
+  await port.fill('18181');
+  await page.getByLabel('IPv6').selectOption('off');
+  await dns.fill('https://dns.example.invalid/dns-query');
+  await hosts.fill('test.example 192.0.2.10');
+  await save.click();
+  await expect(page.getByRole('status').filter({ hasText: '已保存草稿' })).toBeVisible();
+  await expect(page.getByRole('link', { name: '前往配置应用' })).toHaveAttribute('href', '/profiles');
+  await page.getByRole('link', { name: '设置', exact: true }).first().click();
+  await page.getByRole('link', { name: /网络覆写/ }).click();
+  await expect(port).toHaveValue('18181');
+  await expect(dns).toHaveValue('https://dns.example.invalid/dns-query');
+  await expect(hosts).toHaveValue('test.example 192.0.2.10');
+});
+
 test('filters and exports diagnostics through the existing records commands', async ({ page }) => {
   await page.goto('/records?fixture=diagnostics&feed=logs');
   const root = page.locator('html');
@@ -743,7 +1009,7 @@ test('keeps shared drawers within asymmetric landscape insets and above the keyb
 
 test('shows each age identity failure and retries the original import request', async ({ page }) => {
   await page.goto('/profiles/import?fixture=ageImport');
-  await page.getByRole('textbox').fill('https://one.invalid/\nhttps://two.invalid/\nhttps://three.invalid/');
+  await page.getByRole('textbox', { name: '订阅链接或配置内容' }).fill('https://one.invalid/\nhttps://two.invalid/\nhttps://three.invalid/');
   await page.getByRole('button', { name: '导入', exact: true }).click();
   await expect(page.getByText('第 1 项：配置已可用')).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(2);
@@ -758,6 +1024,108 @@ test('shows each age identity failure and retries the original import request', 
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
+test('masks a pasted age identity and retries the same import after correction', async ({ page }) => {
+  await page.goto('/profiles/import?fixture=ageImport&pasteIdentity');
+  const source = page.getByRole('textbox', { name: '订阅链接或配置内容' });
+  const label = page.getByRole('textbox', { name: '订阅名称（可选）' });
+  const identity = page.getByLabel('age 私钥（可选）');
+  const submit = page.getByRole('button', { name: '导入', exact: true });
+  await expect(identity).toHaveAttribute('type', 'password');
+  await source.fill('https://one.invalid/\nhttps://two.invalid/');
+  await identity.fill('wrong-key');
+  await submit.click();
+  await expect(page.getByRole('alert')).toContainText('一次只能导入一份配置');
+  await expect(page.locator('html')).not.toHaveAttribute('data-import-request');
+
+  await source.fill('https://one.invalid/');
+  await label.fill('我的加密订阅');
+  await submit.click();
+  await expect(page.getByRole('alert')).toContainText('检查粘贴的 age 私钥');
+  const request = await page.locator('html').getAttribute('data-import-request');
+  expect(request).toBeTruthy();
+
+  await identity.fill('AGE-SECRET-KEY-FIXTURE');
+  await page.getByRole('button', { name: '重试失败项' }).click();
+  await expect(page.getByText('第 1 项：配置已可用')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-import-request', request!);
+  await expect(identity).toHaveValue('');
+  await expect(label).toHaveValue('');
+});
+
+test('creates local proxy and custom YAML profiles from the import page', async ({ page }) => {
+  await page.goto('/profiles/import?fixture=connected');
+  await page.getByRole('link', { name: '本地代理', exact: true }).click();
+  await page.getByLabel('配置名称').fill('本地测试代理');
+  await page.getByLabel('代理地址').fill('http://proxy.test:8080/not-an-endpoint');
+  await page.getByRole('button', { name: '保存配置' }).click();
+  await expect(page.getByRole('alert')).toContainText('请输入有效的 HTTP、HTTPS 或 SOCKS5 代理地址');
+  await page.getByLabel('代理地址').fill('socks5://127.0.0.1:1080');
+  await page.getByLabel('用户名（可选）').fill('test');
+  const password = page.getByLabel('密码（可选）');
+  await expect(password).toHaveAttribute('type', 'password');
+  await password.fill('test-proxy-password');
+  await page.getByRole('button', { name: '保存配置' }).click();
+  await expect(page.getByRole('article').filter({ hasText: '本地测试代理' })).toBeVisible();
+
+  await page.getByRole('link', { name: '添加订阅' }).click();
+  await page.getByRole('link', { name: '自定义配置', exact: true }).click();
+  await page.getByLabel('配置名称').fill('自定义测试配置');
+  await page.getByLabel('YAML 配置（可选）').fill('mode: rule\nrules: ["MATCH,DIRECT"]');
+  await page.getByRole('button', { name: '保存配置' }).click();
+  await expect(page.getByRole('article').filter({ hasText: '自定义测试配置' })).toBeVisible();
+});
+
+test('imports a QR image after a cancelled picker and an unreadable image', async ({ page }) => {
+  await page.goto('/profiles/import?fixture=qrImport');
+  const button = page.getByRole('button', { name: '从二维码图片导入' });
+  await button.click();
+  await expect(page.locator('html')).toHaveAttribute('data-qr-picker', 'cancelled');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await button.click();
+  await expect(page.getByRole('alert')).toContainText('无法读取二维码');
+  await button.click();
+  await expect(page.getByText('第 1 项：配置已可用')).toBeVisible();
+  await page.getByRole('link', { name: '查看配置' }).click();
+  await expect(page.getByRole('article').filter({ hasText: 'qr-import.test' })).toBeVisible();
+});
+
+test('imports mixed links in order and groups shared nodes as one configuration', async ({ page }) => {
+  await page.goto('/profiles/import?fixture=connected');
+  await page.getByLabel('订阅链接或配置内容').fill([
+    '# copied links', 'https://first.test/subscription https://second.test/subscription',
+    'trojan://test@first-node.test:443#First node',
+    'https://last.test/subscription', 'socks5://second-node.test:1080#Second node',
+    'https://first.test/subscription',
+  ].join('\n'));
+  await page.getByRole('button', { name: '导入', exact: true }).click();
+  await expect(page.getByText(/配置已可用/)).toHaveCount(4);
+  await page.getByRole('link', { name: '查看配置' }).click();
+  const profiles = page.getByRole('article').filter({ hasText: /first\.test|second\.test|last\.test|测试配置/ });
+  await expect(profiles).toHaveText([/first\.test/, /second\.test/, /测试配置/, /last\.test/]);
+});
+
+test('exports a local backup and reaches the restore preview without an implicit restore', async ({ page }) => {
+  await page.goto('/settings/local-backup?fixture=connected&cancelBackup');
+  await page.getByRole('button', { name: '导出本地备份' }).click();
+  await expect(page.getByRole('status')).toHaveText('已取消导出');
+
+  await page.goto('/settings?fixture=connected');
+  await page.getByRole('link', { name: /^本地备份/ }).click();
+  await page.getByRole('button', { name: '导出本地备份' }).click();
+  await expect(page.getByRole('status')).toHaveText('备份已保存，包含 2 个配置。');
+  await expect(page.getByText(/配置 星河网络 已备份密文.*重新授权 age 身份/)).toBeVisible();
+  await page.getByRole('link', { name: '从本地备份恢复' }).click();
+  await page.getByRole('button', { name: '选择本地备份' }).click();
+  await expect(page.getByText('可恢复 2 个配置')).toBeVisible();
+  await expect(page.getByRole('button', { name: '确认恢复' })).toBeVisible();
+  await expect(page.getByText('已恢复 2 个配置')).toHaveCount(0);
+
+  await page.goto('/settings/local-backup?fixture=connected&omitBackupProfile');
+  await page.getByRole('button', { name: '导出本地备份' }).click();
+  await expect(page.getByRole('status')).toHaveText('备份已保存，包含 1 个配置。');
+  await expect(page.getByText(/配置 青屿网络.*已跳过/)).toBeVisible();
+});
+
 test('previews legacy age subscriptions and confirms restoration explicitly', async ({ page }) => {
   await page.goto('/settings?fixture=connected');
   await page.getByRole('link', { name: '恢复旧版订阅' }).click();
@@ -766,6 +1134,7 @@ test('previews legacy age subscriptions and confirms restoration explicitly', as
   await page.getByRole('button', { name: '选择旧版数据库' }).click();
   await expect(page.getByText('可恢复 2 个配置')).toBeVisible();
   await expect(page.getByText('配置 9007199254740993 需要重新授权 age 身份')).toBeVisible();
+  await expect(page.getByText(/在「配置」页点击该订阅的「更新」/)).toBeVisible();
   await expect(page.getByText('已恢复 2 个配置')).toHaveCount(0);
   await page.getByRole('button', { name: '确认恢复' }).click();
   await expect(page.getByText('已恢复 2 个配置')).toBeVisible();

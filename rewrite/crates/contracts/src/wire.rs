@@ -1,14 +1,15 @@
 use crate::{
     backup::{
         BackupLocation, ConflictPolicy, ExportReceipt, RestorePreview, RestoreReceipt,
-        RestoreRequest, RestoreScope,
+        RestoreRequest, RestoreScope, CloudAccountId, SnippetAccount, SnippetAuthorization, SnippetBackup, SnippetProvider,
+        SnippetSecret, SnippetUploadReceipt, WebDavAccount, WebDavAccountInput, WebDavFile,
     },
     config::{
-        ApplyReceipt, ImportItem, ImportResult, ProfileDetail, ProfileDraft, ProfileList,
-        ProfilePreview, ProfileSummary, SettingsPatch, SettingsState,
+        ApplyReceipt, ImportItem, ImportResult, LoginLaunchStatus, ProfileDetail, ProfileDraft, ProfileList,
+        ProfilePreview, ProfileResources, ProfileSubscriptionSchedule, ProfileSummary, SettingsPatch, SettingsState,
     },
     model::{
-        AppError, ErrorCode, FileGrant, GroupOrNode, Mode, NodeRef, ProfileId, ProfileRevision,
+        AppError, DurationSeconds, ErrorCode, FileGrant, GroupOrNode, GroupRef, Mode, NodeRef, ProfileId, ProfileRevision,
         RequestId, uuid_string,
     },
     records::{ConnectionNetwork, RecordRange, RecordRow, RecordsPage, RecordsQuery},
@@ -20,6 +21,7 @@ use crate::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use zeroize::{Zeroize, Zeroizing};
 
 pub use crate::model::UpdateOfferId;
 
@@ -67,6 +69,9 @@ pub enum RuntimeQuery {
 pub enum ProfileQuery {
     List {},
     Detail {
+        id: ProfileId,
+    },
+    Resources {
         id: ProfileId,
     },
     Preview {
@@ -126,7 +131,10 @@ pub enum EditorQuery {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum SettingsQuery {
+    WebDav {},
+    SnippetAccount { provider: SnippetProvider },
     Get {},
+    ApplicationGroups {},
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -172,13 +180,63 @@ pub enum RuntimeAction {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct ProfileImportSecret(String);
+
+impl ProfileImportSecret {
+    pub fn into_secret(mut self) -> Zeroizing<String> {
+        Zeroizing::new(std::mem::take(&mut self.0))
+    }
+}
+
+impl Drop for ProfileImportSecret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum SubscriptionIdentityEdit {
+    Paste { value: ProfileImportSecret },
+    File {},
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum ProfileAction {
     Import {
         items: Vec<ImportItem>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(rename = "ageIdentity", skip_serializing_if = "Option::is_none")]
+        age_identity: Option<ProfileImportSecret>,
+    },
+    ImportLocalProxy {
+        label: String,
+        address: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        username: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        password: Option<ProfileImportSecret>,
     },
     Refresh {
         ids: Vec<ProfileId>,
+    },
+    RepairSubscription {
+        id: ProfileId,
+        expected: ProfileRevision,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<ProfileImportSecret>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        identity: Option<SubscriptionIdentityEdit>,
+    },
+    SaveSubscriptionSchedule {
+        expected: ProfileSubscriptionSchedule,
+        #[serde(rename = "autoUpdate")]
+        auto_update: bool,
+        #[serde(rename = "intervalSeconds", skip_serializing_if = "Option::is_none")]
+        interval_seconds: Option<DurationSeconds>,
     },
     SaveDraft {
         id: ProfileId,
@@ -211,6 +269,14 @@ pub enum ProfileAction {
     },
     SetEnabled {
         ids: Vec<ProfileId>,
+    },
+    Reorder {
+        expected: Vec<ProfileId>,
+        ids: Vec<ProfileId>,
+    },
+    Delete {
+        id: ProfileId,
+        expected: ProfileRevision,
     },
     Apply {
         expected: ProfileRevision,
@@ -247,6 +313,9 @@ pub enum SettingsAction {
     ConfirmReconnect {
         revision: ProfileRevision,
     },
+    SetLaunchAtLogin {
+        enabled: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -271,6 +340,37 @@ pub enum BackupAction {
     },
     Export {
         destination: BackupLocation,
+        #[serde(rename = "expectedEtag", default, skip_serializing_if = "Option::is_none")]
+        expected_etag: Option<String>,
+    },
+    ExportLocal {},
+    SaveWebDav { input: WebDavAccountInput },
+    RemoveWebDav { account: CloudAccountId },
+    InspectWebDav { account: CloudAccountId },
+    ConnectSnippet {
+        provider: SnippetProvider,
+        expected: Option<CloudAccountId>,
+        token: SnippetSecret,
+    },
+    DisconnectSnippet { provider: SnippetProvider, account: CloudAccountId },
+    BeginSnippetAuthorization { provider: SnippetProvider, expected: Option<CloudAccountId> },
+    PollSnippetAuthorization { provider: SnippetProvider, authorization: RequestId },
+    OpenSnippetAuthorization { provider: SnippetProvider, authorization: RequestId },
+    CancelSnippetAuthorization { provider: SnippetProvider, authorization: RequestId },
+    ListSnippets { account: CloudAccountId },
+    UploadSnippet {
+        account: CloudAccountId,
+        target: Option<SnippetBackup>,
+        password: SnippetSecret,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        merge: bool,
+    },
+    PreviewSnippet {
+        account: CloudAccountId,
+        backup: SnippetBackup,
+        password: SnippetSecret,
+        scope: RestoreScope,
+        policy: ConflictPolicy,
     },
 }
 
@@ -281,7 +381,18 @@ pub enum NativeAction {
         capability: PermissionCapability,
     },
     ScanQr {},
+    ScanQrImage {},
     SelectFile {},
+    CopySubscriptionLink {
+        id: ProfileId,
+    },
+    ShowSubscriptionQr {
+        id: ProfileId,
+    },
+    ExportProfile {
+        id: ProfileId,
+        expected: ProfileRevision,
+    },
     SelectRuleProviderFile {
         target: crate::config::RuleProviderFileTarget,
     },
@@ -332,6 +443,14 @@ pub enum ReadReply {
     Profiles { reply: ProfileReadReply },
     Editor { reply: EditorReadReply },
     Settings { settings: SettingsState },
+    ApplicationGroups { groups: Vec<GroupRef> },
+    WebDav { account: Option<WebDavAccount> },
+    SnippetAccount {
+        provider: SnippetProvider,
+        account: Option<SnippetAccount>,
+        #[serde(rename = "browserAuthorization", default, skip_serializing_if = "std::ops::Not::not")]
+        browser_authorization: bool,
+    },
     Records { reply: RecordReadReply },
 }
 
@@ -340,6 +459,7 @@ pub enum ReadReply {
 pub enum ProfileReadReply {
     List { list: ProfileList },
     Detail { detail: ProfileDetail },
+    Resources { resources: ProfileResources },
     Preview { preview: ProfilePreview },
 }
 
@@ -425,6 +545,7 @@ pub enum WriteReply {
 pub enum SettingsWriteReply {
     Save { receipt: ApplyReceipt },
     ConfirmReconnect { receipt: ApplyReceipt },
+    SetLaunchAtLogin { status: LoginLaunchStatus },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -443,6 +564,12 @@ pub enum ProfileWriteReply {
     Refresh {
         profiles: Vec<ProfileSummary>,
         issues: Vec<AppError>,
+    },
+    RepairSubscription {
+        profile: ProfileSummary,
+    },
+    SaveSubscriptionSchedule {
+        schedule: ProfileSubscriptionSchedule,
     },
     SaveDraft {
         profile: ProfileSummary,
@@ -466,6 +593,13 @@ pub enum ProfileWriteReply {
         content: ScriptPreviewContent,
     },
     SetEnabled {
+        list: ProfileList,
+    },
+    Reorder {
+        list: ProfileList,
+    },
+    Delete {
+        id: ProfileId,
         list: ProfileList,
     },
     Apply {
@@ -515,6 +649,14 @@ pub enum BackupReply {
     Preview { preview: RestorePreview },
     Restore { receipt: RestoreReceipt },
     Export { receipt: ExportReceipt },
+    ExportCancelled {},
+    WebDavAccount { account: Option<WebDavAccount> },
+    WebDavStatus { account: CloudAccountId, file: Option<WebDavFile> },
+    SnippetAccount { provider: SnippetProvider, account: Option<SnippetAccount> },
+    SnippetAuthorization { challenge: SnippetAuthorization },
+    SnippetAuthorizationAck { authorization: RequestId },
+    Snippets { account: CloudAccountId, backups: Vec<SnippetBackup> },
+    SnippetUploaded { receipt: SnippetUploadReceipt },
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -529,6 +671,18 @@ pub enum NativeReply {
     },
     File {
         grant: Option<FileGrant>,
+    },
+    SubscriptionLinkCopied {
+        id: ProfileId,
+    },
+    SubscriptionQr {
+        id: ProfileId,
+        #[schemars(regex(pattern = "^iVBORw0KGgo[A-Za-z0-9+/]{1,131060}={0,2}$"))]
+        png: String,
+    },
+    ProfileExported {
+        id: ProfileId,
+        saved: bool,
     },
     ClearDataPrepared {
         challenge: ClearDataChallenge,

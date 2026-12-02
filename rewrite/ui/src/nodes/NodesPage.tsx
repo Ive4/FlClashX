@@ -1,5 +1,5 @@
-import { Activity, Cable, Check, Ellipsis, LoaderCircle, Search } from 'lucide-react';
-import { memo, useEffect, useRef, useState } from 'react';
+import { Activity, Cable, Check, Ellipsis, Layers3, LoaderCircle, LocateFixed, Search } from 'lucide-react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Link, useSearchParams } from 'react-router';
 
 import { contractError, newRequestId, type AppClient } from '../api/bridge';
@@ -7,13 +7,14 @@ import type {
   GroupRef, NodeGroup, NodeRef, ProfileId, ProfileRevision, ReadRequest, RuntimeAction, SessionId,
 } from '../api/generated';
 import { Button } from '../components/ui/button';
-import { IosGroupedSection, LatencyBadge } from '../components/ui/ios-grouped';
+import { IosGroupedSection, IosGroupTile, LatencyBadge } from '../components/ui/ios-grouped';
 import { IosSheet } from '../components/ui/ios-sheet';
 import { useContextPress } from '../components/ui/use-context-press';
 import { profileListRequest } from '../profiles/ProfilePicker';
 import { PageTitle } from '../shell/AppShell';
 import { errorMessage } from '../shell/errors';
 import { useAppRead } from '../shell/use-app-read';
+import { NodeDisplayOptions, readNodeDisplay, saveNodeDisplay, type NodeDisplay } from './NodeDisplayOptions';
 import './nodes.css';
 
 type NodesPageProps = {
@@ -29,6 +30,7 @@ type NodeAction = Extract<RuntimeAction, { kind: 'selectNode' | 'testDelay' }>;
 type GroupRead = { kind: 'loading' | 'ready' | 'error'; groups: NodeGroup[] };
 const detailRequest = { kind: 'runtime', query: { kind: 'detail' } } satisfies ReadRequest;
 const readInterval = 15_000;
+const nameOrder = new Intl.Collator('zh', { numeric: true });
 
 function groupKey(group: GroupRef) {
   return JSON.stringify([group.sourceId, group.name]);
@@ -50,10 +52,15 @@ function SpeedIcon({ busy }: { busy: boolean }) {
 }
 
 function NodeList({
-  entry, query, enabled, busy, measuring, error, send,
+  entry, title, sourceLabel, query, display, reveal, selectedButton, enabled, busy, measuring, error, send,
 }: {
   entry: NodeGroup;
+  title: string;
+  sourceLabel: string | undefined;
   query: string;
+  display: NodeDisplay;
+  reveal: boolean;
+  selectedButton: RefObject<HTMLButtonElement | null> | undefined;
   enabled: boolean;
   busy: boolean;
   measuring: boolean;
@@ -62,16 +69,35 @@ function NodeList({
 }) {
   const [shortcut, setShortcut] = useState<NodeRef | null>(null);
   const contextPress = useContextPress(setShortcut);
-  const samples = entry.nodes.filter(({ node }) => sameGroup(node.group, entry.group));
+  const samples = useMemo(() => entry.nodes.filter(({ node }) => sameGroup(node.group, entry.group)), [entry.nodes, entry.group]);
   const term = query.trim().toLocaleLowerCase();
-  const visible = term ? samples.filter(({ node }) => node.name.toLocaleLowerCase().includes(term)) : samples;
-  const shortcutSample = shortcut && samples.find(({ node }) => node.name === shortcut.name);
   const selectedName = entry.selected && sameGroup(entry.selected.group, entry.group) ? entry.selected.name : null;
+  const { order, hideUnmeasured } = display;
+  const visible = useMemo(() => {
+    const matching = samples.filter(({ node, delayMs }) => (
+      (!term || node.name.toLocaleLowerCase().includes(term))
+      && (!hideUnmeasured || !!delayMs || (reveal && node.name === selectedName))
+    ));
+    if (order === 'name') matching.sort((left, right) => nameOrder.compare(left.node.name, right.node.name));
+    if (order === 'delay') {
+      const unmeasured = Number.MAX_SAFE_INTEGER;
+      matching.sort((left, right) => (left.delayMs || unmeasured) - (right.delayMs || unmeasured));
+    }
+    return matching;
+  }, [samples, term, order, hideUnmeasured, reveal, selectedName]);
+  const shortcutSample = shortcut && samples.find(({ node }) => node.name === shortcut.name);
 
   return (
-    <IosGroupedSection title="节点">
+    <IosGroupedSection title={title}>
+      {display.layout === 'expanded' && <div className="ios-tile node-group-tools">
+        {title === entry.group.name && <span className="ios-tile-label ios-detail">{sourceLabel}</span>}
+        <Button variant="plain" className="ml-auto" aria-label={`测速${title}`} disabled={!enabled || busy || !samples.length}
+          onClick={() => send({ kind: 'testDelay', target: { kind: 'group', group: entry.group } })}>
+          <SpeedIcon busy={measuring} />测速
+        </Button>
+      </div>}
       {visible.length ? (
-        <ul className="ios-list">
+        <ul className="ios-list" data-density={display.density}>
           {visible.map(({ node, delayMs }) => {
             const selected = selectedName === node.name;
             return (
@@ -81,16 +107,20 @@ function NodeList({
                   type="button"
                   aria-pressed={selected}
                   disabled={!enabled || busy}
+                  ref={selected ? selectedButton : undefined}
                   {...contextPress(node)}
                   onClick={() => {
                     if (!selected) send({ kind: 'selectNode', node });
                   }}
                 >
-                  <span className="node-name font-medium">{node.name}</span>
+                  <span className="node-name font-medium">
+                    {display.icons && <span className="ios-dot" aria-hidden="true" />}
+                    <span className="node-name-text">{node.name}</span>
+                  </span>
+                  <span className="node-latency"><LatencyBadge delay={delayMs} /></span>
                   <span className="node-selected-indicator" aria-hidden="true">
                     {selected && <Check className="size-4 text-accent" />}
                   </span>
-                  <span className="node-latency"><LatencyBadge delay={delayMs} /></span>
                 </button>
                 <Button
                   variant="icon"
@@ -108,6 +138,10 @@ function NodeList({
         <IosSheet title={shortcutSample.node.name} onClose={() => setShortcut(null)}>
           {error && <p role="alert" className="mb-2 text-error">{error}</p>}
           <div className="grid gap-2">
+            <IosGroupedSection>
+              <IosGroupTile label="所属策略组" detail={entry.group.name} />
+              {sourceLabel && <IosGroupTile label="所属配置" detail={sourceLabel} />}
+            </IosGroupedSection>
             <p className="ios-tile justify-between text-muted" aria-live="polite">
               <span>延迟</span>
               <LatencyBadge delay={shortcutSample.delayMs} />
@@ -133,11 +167,22 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
   const [read, setRead] = useState<GroupRead>({ kind: 'loading', groups: [] });
   const [retryIndex, setRetryIndex] = useState(0);
   const [query, setQuery] = useState<string | null>(null);
+  const [display, setDisplay] = useState(readNodeDisplay);
+  const [displayOpen, setDisplayOpen] = useState(false);
+  const [locateCount, setLocateCount] = useState(0);
+  const [reveal, setReveal] = useState(false);
   const [operation, setOperation] = useState<NodeAction | null>(null);
   const [error, setError] = useState<{ group: string; message: string }>();
+  const selectedButton = useRef<HTMLButtonElement>(null);
   const pending = useRef(false);
   const confirmation = useRef(0);
   const canRead = enabled && ready && session !== null;
+
+  useLayoutEffect(() => {
+    if (locateCount === 0 || !selectedButton.current) return;
+    selectedButton.current.scrollIntoView({ block: 'center', behavior: 'instant' });
+    selectedButton.current.focus({ preventScroll: true });
+  }, [locateCount]);
 
   useEffect(() => {
     if (!canRead) return;
@@ -170,9 +215,13 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
 
   const requestedSource = params.get('source');
   const requestedGroup = params.get('group');
-  const active = read.groups.find(({ group }) => group.sourceId === requestedSource && group.name === requestedGroup)
-    ?? read.groups.find(({ group }) => group.sourceId === primaryId)
-    ?? read.groups[0];
+  const sourceIds = new Set(read.groups.map(({ group }) => group.sourceId));
+  const requestedScope = params.get('scope');
+  const scope = [...sourceIds].find((id) => id === requestedScope);
+  const scoped = scope ? read.groups.filter(({ group }) => group.sourceId === scope) : read.groups;
+  const active = scoped.find(({ group }) => group.sourceId === requestedSource && group.name === requestedGroup)
+    ?? scoped.find(({ group }) => group.sourceId === primaryId)
+    ?? scoped[0];
   const activeKey = active && groupKey(active.group);
   const duplicateNames = new Set<string>();
   const names = new Set<string>();
@@ -181,7 +230,7 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
     names.add(group.name);
   }
   const profiles = useAppRead(client, profileListRequest, session, {
-    enabled: canRead && duplicateNames.size > 0,
+    enabled: canRead && read.groups.length > 0,
   });
   const profileList = profiles.kind === 'success' && profiles.reply.kind === 'profiles' && profiles.reply.reply.kind === 'list'
     ? profiles.reply.reply.list.profiles
@@ -196,9 +245,35 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
   const measuring = operation?.kind === 'testDelay';
   const canWrite = canRead && read.kind === 'ready';
   const activeError = error?.group === activeKey ? error?.message : undefined;
+  const canLocate = canWrite && !!active?.selected && !operation;
+  const expanded = display.layout === 'expanded';
+
+  function sourceLabel(id: ProfileId) {
+    const label = labels.get(id);
+    return label && !repeatedLabels.has(label) ? label : `${label || '来源'} · ${id}`;
+  }
+
+  function groupTitle(group: GroupRef) {
+    return duplicateNames.has(group.name) ? `${group.name} · ${sourceLabel(group.sourceId)}` : group.name;
+  }
+
+  function selectSource(id: string) {
+    setReveal(false);
+    setParams((previous) => {
+      const next = new URLSearchParams(previous);
+      if (id) next.set('scope', id);
+      else next.delete('scope');
+      if (id && id !== active?.group.sourceId) {
+        next.delete('source');
+        next.delete('group');
+      }
+      return next;
+    }, { replace: true });
+  }
 
   function selectGroup(group: GroupRef) {
     if (activeKey === groupKey(group)) return;
+    setReveal(false);
     setParams((previous) => {
       const next = new URLSearchParams(previous);
       next.set('source', group.sourceId);
@@ -207,9 +282,16 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
     }, { replace: true });
   }
 
+  function locate() {
+    setQuery((previous) => previous === null ? null : '');
+    setReveal(true);
+    setLocateCount((previous) => previous + 1);
+  }
+
   async function send(action: NodeAction) {
     if (!canWrite || pending.current) return;
     const targetGroup = actionGroup(action);
+    if (expanded) selectGroup(targetGroup);
     pending.current = true;
     setOperation(action);
     setError(undefined);
@@ -249,41 +331,49 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
 
   return (
     <>
-      <PageTitle actions={(
+      <PageTitle back={params.get('from') === 'home' ? { to: '/home', label: '仪表盘' } : undefined} actions={(
         <>
           {active && <Button
             variant="icon"
             aria-label={query === null ? '搜索节点' : '关闭节点搜索'}
             aria-expanded={query !== null}
-            onClick={() => setQuery(query === null ? '' : null)}
+            onClick={() => {
+              setReveal(false);
+              setQuery(query === null ? '' : null);
+            }}
           ><Search className="size-5" aria-hidden="true" /></Button>}
           <Button
-            variant="outline"
+            variant="icon"
             aria-label="一键测速"
+            title="一键测速"
             aria-busy={measuring}
             disabled={!active?.nodes.length || !canWrite || pending.current}
             onClick={() => active && void send({ kind: 'testDelay', target: { kind: 'group', group: active.group } })}
           >
-            <SpeedIcon busy={measuring} />{measuring ? '测速中' : '一键测速'}
+            <SpeedIcon busy={measuring} />
+          </Button>
+          <Button variant="icon" aria-label="定位已选节点" title="定位已选节点" disabled={!canLocate} onClick={locate}>
+            <LocateFixed className="size-5" aria-hidden="true" />
+          </Button>
+          <Button variant="icon" aria-label="代理显示设置" title="代理显示设置" aria-haspopup="dialog"
+            onClick={() => setDisplayOpen(true)}>
+            <Ellipsis className="size-5" aria-hidden="true" />
           </Button>
         </>
       )}>代理</PageTitle>
       <div className="ios-stack">
-        {active && query !== null && <input
-          className="ios-field w-full"
-          type="search"
-          aria-label="搜索节点"
-          placeholder="搜索节点"
-          autoFocus
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />}
-        {read.groups.length > 0 && (
-          <div className="node-groups" role="group" aria-label="策略组">
-            {read.groups.map(({ group }) => {
+        {sourceIds.size > 1 && <label className="node-source">
+          <Layers3 className="size-4" aria-hidden="true" />
+          <span className="sr-only">配置来源</span>
+          <select className="ios-field" value={scope ?? ''} onChange={(event) => selectSource(event.target.value)}>
+            <option value="">全部配置</option>
+            {[...sourceIds].map((id) => <option key={id} value={id}>{sourceLabel(id)}</option>)}
+          </select>
+        </label>}
+        {!expanded && scoped.length > 0 && (
+          <div className="node-groups" data-layout={display.layout} role="group" aria-label="策略组">
+            {scoped.map(({ group }) => {
               const key = groupKey(group);
-              const label = labels.get(group.sourceId);
-              const source = label && !repeatedLabels.has(label) ? label : `${label || '来源'} · ${group.sourceId}`;
               return (
                 <Button
                   className="node-group-tab"
@@ -293,12 +383,20 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
                   onClick={() => selectGroup(group)}
                 >
                   <span className="block">{group.name}</span>
-                  {duplicateNames.has(group.name) && <span className="ios-detail block">{source}</span>}
+                  {duplicateNames.has(group.name) && <span className="ios-detail block">{sourceLabel(group.sourceId)}</span>}
                 </Button>
               );
             })}
           </div>
         )}
+        {active && query !== null && <label className="node-search">
+          <Search className="size-4" aria-hidden="true" />
+          <input type="search" aria-label="搜索节点" placeholder="搜索节点" autoFocus value={query}
+            onChange={(event) => {
+              setReveal(false);
+              setQuery(event.target.value);
+            }} />
+        </label>}
         {read.kind === 'error' && canRead && (
           <IosGroupedSection>
             <p role="alert" className="ios-tile text-error">无法读取代理组。</p>
@@ -310,16 +408,18 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
         {!canRead && active && <p className="ios-detail" role="status">宿主暂不可用，显示上次读取的节点。</p>}
         {activeError && <p role="alert" className="text-error">{activeError}</p>}
         {active ? (
-          <NodeList
-            key={activeKey}
-            entry={active}
-            query={query ?? ''}
-            enabled={canWrite}
-            busy={operation !== null}
-            measuring={measuring}
-            error={activeError}
-            send={(action) => void send(action)}
-          />
+          (expanded ? scoped : [active]).map((entry) => {
+            const key = groupKey(entry.group);
+            const current = key === activeKey;
+            const measured = operation?.kind === 'testDelay' && sameGroup(actionGroup(operation), entry.group);
+            return <NodeList key={key} entry={entry}
+              title={expanded ? groupTitle(entry.group) : '节点'} sourceLabel={sourceLabel(entry.group.sourceId)}
+              query={query ?? ''} display={display} reveal={current && reveal}
+              selectedButton={current ? selectedButton : undefined}
+              enabled={canWrite} busy={operation !== null} measuring={measured}
+              error={error?.group === key ? error?.message : undefined}
+              send={(action) => void send(action)} />;
+          })
         ) : read.kind !== 'error' && (
           <IosGroupedSection>
             <div className="ios-tile">
@@ -332,6 +432,12 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
           </IosGroupedSection>
         )}
       </div>
+      {displayOpen && <NodeDisplayOptions value={display} onSave={(next) => {
+        saveNodeDisplay(next);
+        setDisplay(next);
+        setReveal(false);
+        setDisplayOpen(false);
+      }} onClose={() => setDisplayOpen(false)} />}
     </>
   );
 }

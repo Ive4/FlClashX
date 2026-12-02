@@ -308,6 +308,8 @@ pub(super) fn background() -> BackgroundHost {
                 managed_per_app_vpn: false,
                 android_package_lists: false,
                 qr_image_import: false,
+                subscription_link_copy: false,
+                subscription_qr_share: false,
                 qr_camera_import: false,
                 background_controls: true,
             },

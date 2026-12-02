@@ -1,9 +1,9 @@
 use flclash::{core::Core, ipc};
 use meow_common::{ConnType, Metadata};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
-use tokio::time::{timeout, Duration};
+use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;
 
 async fn request(core: &Core, method: &str, arguments: Value) -> Value {
@@ -76,11 +76,14 @@ rules: ['MATCH,REJECT']
             ],
             "test-url":format!("http://{address}/generate_204"),
             "application-routes":[{
-                "name":"app","rule":"AND,((IN-TYPE,TUN),(PROCESS-NAME,browser.exe)),app",
+                "name":"flclash-app-0","rule":"AND,((IN-TYPE,TUN),(PROCESS-NAME,browser.exe)),flclash-app-0",
                 "sources":[{"id":"7","group":"exit","keyword":"HK"},{"id":"0007","group":"exit"}]
             },{
                 "name":"unmatched","rule":"AND,((IN-TYPE,TUN),(PROCESS-NAME,other.exe)),unmatched",
                 "sources":[{"id":"7","group":"missing"}]
+            },{
+                "name":"forced-direct","rule":"PROCESS-NAME,direct.exe,forced-direct",
+                "builtin":"DIRECT","sources":[]
             }]
         }}),
     )
@@ -91,7 +94,7 @@ rules: ['MATCH,REJECT']
         .as_array()
         .unwrap()
         .iter()
-        .find(|group| group["name"] == "app")
+        .find(|group| group["name"] == "flclash-app-0")
         .unwrap();
     assert_eq!(
         app["app-route-source-ids"],
@@ -106,6 +109,16 @@ rules: ['MATCH,REJECT']
     )
     .await;
     assert!(setup.get("error").is_none(), "{setup}");
+    let snapshot = request(&core, "getConfigSnapshot", Value::Null).await;
+    let selected = snapshot["result"]["observation"]["selectedNodes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(selected.len(), 2, "{snapshot}");
+    assert!(
+        selected
+            .iter()
+            .all(|node| node["group"]["sourceId"] == "0007" || node["group"]["sourceId"] == "7")
+    );
 
     let engine = core.active().unwrap();
     let tunnel = engine.state.tunnel.inner();
@@ -117,7 +130,15 @@ rules: ['MATCH,REJECT']
         ..Default::default()
     };
     let target = tunnel.resolve_proxy(&metadata).await.unwrap();
-    assert_eq!(target.adapter.name(), "app");
+    assert_eq!(target.adapter.name(), "flclash-app-0");
+    let direct = Metadata {
+        process: "direct.exe".into(),
+        ..metadata.clone()
+    };
+    assert_eq!(
+        tunnel.resolve_proxy(&direct).await.unwrap().adapter.name(),
+        "DIRECT"
+    );
     let fixture = async {
         loop {
             let (socket, _) = preferred.accept().await.unwrap();

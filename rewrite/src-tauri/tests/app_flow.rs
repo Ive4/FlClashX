@@ -18,6 +18,8 @@ mod subscription_proxy;
 mod subscription_scheduler;
 #[path = "app_flow/subscription_tls.rs"]
 mod subscription_tls;
+#[path = "app_flow/webdav.rs"]
+mod webdav;
 
 use std::{
     io::{ErrorKind, Read, Write},
@@ -151,6 +153,11 @@ fn subscription_user_agent_replays_saves_and_reaches_each_download_after_reopen(
         json!({"kind":"save","expected":revision,"patch":{"network":{"tun":true},"appearance":{}}});
     assert_eq!(
         write(&window, 926, "settings", unsupported).unwrap_err()["code"],
+        "unsupported_config"
+    );
+    assert_eq!(
+        write(&window, 929, "settings", json!({"kind":"confirmReconnect","revision":revision}))
+            .unwrap_err()["code"],
         "unsupported_config"
     );
     let future = json!((revision.as_str().unwrap().parse::<u64>().unwrap() + 1).to_string());
@@ -583,9 +590,95 @@ const HYBRID_IDENTITY: &str = include_str!("../../../core/rust/tests/fixtures/ag
 
 static AGE_FIXTURE_LISTENER: Mutex<()> = Mutex::new(());
 
+#[test]
+fn pasted_age_identity_can_retry_a_named_subscription_and_import_a_hybrid_file() {
+    use std::io::{BufRead, BufReader};
+
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("hybrid.age");
+    std::fs::write(&path, HYBRID).unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path,
+        selections: Default::default(),
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/subscription", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            assert!(BufReader::new(&stream)
+                .lines()
+                .map(Result::unwrap)
+                .any(|line| line.is_empty()));
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", CLASSIC.len()).unwrap();
+            stream.write_all(CLASSIC).unwrap();
+        }
+    });
+    let (_app, window, service) = profile_window(home.path(), dialogs);
+    let import = |key: &str| json!({
+        "kind":"import", "items":[{"kind":"url","url":url}],
+        "label":"加密订阅", "ageIdentity":key,
+    });
+    let failed = write(&window, 810, "profiles", import("incorrect fixture key")).unwrap();
+    assert_eq!(failed["reply"]["results"][0]["kind"], "failed");
+    assert_eq!(failed["reply"]["results"][0]["error"]["field"], "ageCredential");
+    let imported = write(&window, 810, "profiles", import(CLASSIC_IDENTITY.trim())).unwrap();
+    server.join().unwrap();
+    assert_eq!(write(&window, 810, "profiles", import("receipt replay")).unwrap(), imported);
+
+    let file = write(&window, 811, "native", json!({"kind":"selectFile"})).unwrap();
+    let hybrid = write(&window, 812, "profiles", json!({
+        "kind":"import", "items":[{"kind":"file","grant":file["reply"]["grant"]}],
+        "ageIdentity":HYBRID_IDENTITY.trim(),
+    })).unwrap();
+
+    let db = rusqlite::Connection::open(home.path().join("profiles.sqlite3")).unwrap();
+    let mut credentials = db.prepare("SELECT credential FROM profile_cache WHERE credential IS NOT NULL").unwrap();
+    let credentials: Vec<TestSecret> = credentials.query_map([], |row| row.get::<_, String>(0)).unwrap()
+        .map(|reference| {
+            let reference: CredentialRef = serde_json::from_str(&reference.unwrap()).unwrap();
+            let entry = keyring::Entry::new("FlClashX.Profile", &reference.0.to_string()).unwrap();
+            TestSecret { reference, entry }
+        }).collect();
+    assert_eq!(credentials.len(), 2);
+    assert_eq!(imported["reply"]["results"][0]["profile"]["label"], "加密订阅");
+    assert_eq!(hybrid["reply"]["results"][0]["kind"], "imported");
+    for reply in [failed, imported, hybrid] {
+        assert!(!reply.to_string().contains("AGE-SECRET-KEY-"));
+    }
+    block_on(service.shutdown()).unwrap();
+}
+
 struct TestSecret {
     reference: CredentialRef,
     entry: keyring::Entry,
+}
+
+#[test]
+fn creates_local_proxy_and_custom_profiles_through_the_bridge() {
+    let home = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().into(),
+        selections: Default::default(),
+    });
+    let (_app, window, service) = profile_window(home.path(), dialogs);
+    let local_proxy = |address: &str| json!({
+        "kind":"importLocalProxy", "label":"本地代理", "address":address,
+    });
+    let invalid = write(&window, 813, "profiles", local_proxy("http://proxy.test:8080/path"))
+        .unwrap_err();
+    assert_eq!(invalid["field"], "address");
+    let proxy = write(&window, 813, "profiles", local_proxy("socks5://[::1]:1080")).unwrap();
+    assert_eq!(proxy["reply"]["results"][0]["profile"]["label"], "本地代理");
+    let custom = write(&window, 814, "profiles", json!({
+        "kind":"import", "items":[{"kind":"draft","draft":{
+            "label":"自定义配置", "format":"yaml", "content":"mode: rule\nrules: [\"MATCH,DIRECT\"]", "resources":[],
+        }}],
+    })).unwrap();
+    assert_eq!(custom["reply"]["results"][0]["profile"]["label"], "自定义配置");
+    let listed = read(&window, "profiles", json!({"kind":"list"})).unwrap();
+    assert_eq!(listed["reply"]["list"]["profiles"].as_array().unwrap().len(), 2);
+    block_on(service.shutdown()).unwrap();
 }
 
 impl TestSecret {
@@ -624,6 +717,10 @@ struct TestDialogs {
 impl flclash_tauri::ProfileDialogs for TestDialogs {
     fn select_profile_file(&self) -> Option<PathBuf> {
         Some(self.path.clone())
+    }
+
+    fn select_backup_export(&self) -> Option<PathBuf> {
+        (self.path.extension().and_then(|ext| ext.to_str()) == Some("zip")).then(|| self.path.clone())
     }
 
     fn select_identity(&self, index: usize) -> Result<ImportIdentity, SourceAccessError> {
@@ -712,6 +809,56 @@ fn service_window(service: Arc<DesktopService>) -> (
         .build()
         .unwrap();
     (app, window, service)
+}
+
+#[test]
+#[ignore = "changes current-user WinINet settings in the isolated Windows QA guest"]
+fn windows_system_proxy_requires_opt_in_and_restores_wininet() {
+    use flclash_platform_windows::{ProxyOs, WinInetProxy};
+    use flclash_tauri::{HomeAdmission, LockedHome};
+
+    assert_eq!(std::env::var("COMPUTERNAME").as_deref(), Ok("FLCLASHX-QA"));
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = reservation.local_addr().unwrap();
+    std::fs::write(
+        home.path().join("profile.yaml"),
+        format!("mixed-port: {}\nrules: ['MATCH,DIRECT']\n", proxy.port()),
+    ).unwrap();
+    let mut wininet = WinInetProxy;
+    let before = wininet.read().unwrap();
+    let HomeAdmission::Owned(owner) = LockedHome::acquire(home.path()).unwrap() else {
+        panic!("test home is already owned");
+    };
+    let service = Arc::new(block_on(async { DesktopService::open_native(core, owner, false).await }).unwrap());
+    let (_app, window, service) = service_window(service);
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    drop(reservation);
+    let exercise = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let snapshot = || block_on(service.snapshot()).unwrap();
+        let start = |id, action| write(&window, id, "runtime", action).unwrap();
+        assert!(snapshot().capabilities.system_proxy);
+        start(710, json!({"kind":"setConnection","running":true}));
+        assert_eq!(snapshot().state.takeover.system_proxy, flclash_contracts::runtime::TakeoverStatus::Off);
+        assert_eq!(wininet.read().unwrap(), before);
+        start(711, json!({"kind":"setConnection","running":false}));
+
+        start(712, json!({"kind":"startWithSystemProxy"}));
+        assert_eq!(snapshot().state.takeover.system_proxy, flclash_contracts::runtime::TakeoverStatus::On);
+        let settings = wininet.read().unwrap();
+        assert_eq!(settings.server, proxy.to_string());
+        assert_ne!(settings.flags & 0x02, 0);
+        drop(tunnel(settings.server.parse().unwrap(), target));
+        start(713, json!({"kind":"setConnection","running":false}));
+        assert_eq!(wininet.read().unwrap(), before);
+    }));
+    let stopped = block_on(service.shutdown());
+    echo.abort();
+    assert_eq!(wininet.read().unwrap(), before);
+    exercise.unwrap();
+    stopped.unwrap();
 }
 
 fn legacy_database(dir: &std::path::Path) -> PathBuf {
@@ -1036,8 +1183,12 @@ fn legacy_restore_rejects_replaced_grants_archives_and_unsupported_options() {
     );
     unknown["scope"]["settings"] = json!(false);
     unknown["source"] = json!({"kind":"cloudAccount","accountId":Uuid::new_v4()});
+    let unavailable_account = write(&window, 915, "backup", unknown.clone()).unwrap_err();
+    assert_eq!(unavailable_account["code"], "version_conflict");
+    assert_eq!(unavailable_account["field"], "webDavAccount");
+    unknown["policy"] = json!("replaceExisting");
     assert_eq!(
-        write(&window, 915, "backup", unknown).unwrap_err()["code"],
+        write(&window, 920, "backup", unknown).unwrap_err()["code"],
         "unsupported_config"
     );
     block_on(service.shutdown()).unwrap();
@@ -2000,7 +2151,14 @@ fn recent_connections_preserve_counts_and_snapshot_pagination_over_core_ipc() {
 
     drop(reservation);
     connection(700, true);
-    let first = tunnel(proxy, target);
+    let runtime = || read(&window, "runtime", json!({"kind":"detail"})).unwrap();
+    let reported_proxy = runtime()["detail"]["localProxy"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(reported_proxy, proxy);
+    let first = tunnel(reported_proxy, target);
     let second = tunnel(proxy, target);
     let active = page(&window, Value::Null, 2).unwrap();
     let active = active["rows"].as_array().unwrap();
@@ -2078,11 +2236,54 @@ fn recent_connections_preserve_counts_and_snapshot_pagination_over_core_ipc() {
     assert!(refreshed.iter().any(|row| row["id"] == third_id));
     assert_eq!(std::fs::read_to_string(profile).unwrap(), yaml);
 
-    connection(705, false);
+    let unread = tunnel(proxy, target);
+    let unread_id = page(&window, Value::Null, 1).unwrap()["rows"][0]["id"].clone();
+    close(705, &unread_id).unwrap();
+    drop(unread);
+    let still_active = tunnel(proxy, target);
+
+    connection(706, false);
+    assert!(runtime()["detail"].get("localProxy").is_none());
+    assert_eq!(page(&window, Value::Null, 10).unwrap()["rows"], json!([]));
+    let stopped = recent(Value::Null, &search, 2).unwrap();
+    let stopped_cursor = stopped["cursor"].clone();
+    assert!(stopped_cursor.is_string());
+    let remaining = recent(stopped_cursor, &search, 10).unwrap();
+    let archived: Vec<_> = stopped["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(remaining["rows"].as_array().unwrap())
+        .collect();
+    assert!(archived.len() >= 4);
+    assert!(archived.iter().any(|row| row["id"] == unread_id));
+    assert!(archived.iter().all(|row| row["active"] == false));
+    let detail = read(&window, "records", json!({"kind":"detail","id":unread_id})).unwrap();
+    assert_eq!(detail["reply"]["row"]["active"], false);
+    assert_eq!(detail["reply"]["row"]["destination"], search);
     assert_eq!(
         recent(cursor, &search, 1).unwrap_err()["code"],
         "stale_session"
     );
+    drop(still_active);
+
+    connection(707, true);
+    assert_eq!(
+        recent(Value::Null, &search, 10).unwrap()["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        archived.len()
+    );
+    let after_restart = tunnel(proxy, target);
+    let after_restart_id = page(&window, Value::Null, 1).unwrap()["rows"][0]["id"].clone();
+    close(708, &after_restart_id).unwrap();
+    drop(after_restart);
+    connection(709, false);
+    let restarted = recent(Value::Null, &search, 10).unwrap();
+    let rows = restarted["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), archived.len() + 1);
+    assert!(rows.iter().any(|row| row["id"] == after_restart_id));
     block_on(service.shutdown()).unwrap();
     echo.abort();
 }
@@ -2318,6 +2519,274 @@ fn tunnel(proxy: SocketAddr, target: SocketAddr) -> TcpStream {
     stream
 }
 
+#[test]
+#[ignore = "requires the verified Core sidecar"]
+fn outbound_mode_changes_new_traffic_without_replacing_the_connection() {
+    use std::io::{BufRead, BufReader};
+    use tokio::io::AsyncBufReadExt;
+
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = reservation.local_addr().unwrap();
+    let upstream = block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let upstream_port = upstream.local_addr().unwrap().port();
+    let global_relay = spawn(async move {
+        let (stream, _) = upstream.accept().await.unwrap();
+        let mut stream = tokio::io::BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("CONNECT "));
+        while line != "\r\n" {
+            line.clear();
+            assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+        }
+        stream.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.unwrap();
+        line.clear();
+        stream.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("GET "));
+        stream.write_all(b"HTTP/1.1 203 Non-Authoritative Information\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+    });
+    let profile = home.path().join("profile.yaml");
+    let yaml = format!(
+        "mixed-port: {}\nmode: rule\nproxies: [{{name: Fixture, type: http, server: 127.0.0.1, port: {upstream_port}}}]\nrules: ['MATCH,REJECT']\n",
+        proxy.port(),
+    );
+    std::fs::write(&profile, &yaml).unwrap();
+    let dialogs = Arc::new(TestDialogs { path: profile.clone(), selections: Default::default() });
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    let status = || {
+        let mut stream = TcpStream::connect_timeout(&proxy, WAIT).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        write!(stream, "GET http://{target}/ HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n").unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        line
+    };
+    let snapshot = || block_on(service.snapshot()).unwrap();
+    let change = |id, mode| {
+        let reply = write(&window, id, "runtime", json!({"kind":"setMode","mode":mode})).unwrap();
+        assert_eq!(reply["reply"]["reply"], json!({"kind":"modeSet","mode":mode}));
+        let observed = snapshot();
+        assert_eq!(serde_json::to_value(observed.state.core.mode).unwrap(), mode);
+        observed
+    };
+
+    drop(reservation);
+    write(&window, 730, "runtime", json!({"kind":"setConnection","running":true})).unwrap();
+    let before = snapshot();
+    assert!(!status().starts_with("HTTP/1.1 204"));
+    assert_eq!(change(731, "direct").state.config, before.state.config);
+    assert!(status().starts_with("HTTP/1.1 204"));
+    let mut established = tunnel(proxy, target);
+    assert_eq!(change(732, "global").state.config, before.state.config);
+    assert!(status().starts_with("HTTP/1.1 203"));
+    block_on(global_relay).unwrap();
+    assert_eq!(change(733, "rule").state.config, before.state.config);
+    assert!(!status().starts_with("HTTP/1.1 204"));
+    established.write_all(b"stay").unwrap();
+    let mut response = [0; 4];
+    established.read_exact(&mut response).unwrap();
+    assert_eq!(&response, b"stay");
+    drop(established);
+    assert_eq!(change(734, "direct").state.config, before.state.config);
+    write(&window, 735, "runtime", json!({"kind":"setConnection","running":false})).unwrap();
+    write(&window, 736, "runtime", json!({"kind":"setConnection","running":true})).unwrap();
+    assert_eq!(serde_json::to_value(snapshot().state.core.mode).unwrap(), "rule");
+    assert!(!status().starts_with("HTTP/1.1 204"));
+    assert_eq!(std::fs::read_to_string(profile).unwrap(), yaml);
+
+    block_on(service.shutdown()).unwrap();
+    echo.abort();
+}
+
+#[test]
+#[ignore = "requires the verified Core sidecar"]
+fn desktop_application_routes_use_the_applied_source_across_reopen() {
+    use std::io::{BufRead, BufReader};
+
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = reservation.local_addr().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().join("unused-profile"),
+        selections: Default::default(),
+    });
+    let (app, window, service) =
+        profile_window_with_core(home.path(), core.clone(), dialogs.clone());
+    let daily = format!(
+        "mixed-port: {}\nmode: rule\nfind-process-mode: off\nproxy-groups: [{{name: Communications, type: select, proxies: [REJECT]}}]\nrules: ['MATCH,REJECT']",
+        proxy.port()
+    );
+    let work = "proxy-groups: [{name: Communications, type: select, proxies: [DIRECT]}]";
+    let imported = write(
+        &window,
+        880,
+        "profiles",
+        json!({"kind":"import","items":[
+            {"kind":"text","content":daily},{"kind":"text","content":work},
+        ]}),
+    )
+    .unwrap();
+    let daily = &imported["reply"]["results"][0]["profile"]["id"];
+    let work = &imported["reply"]["results"][1]["profile"]["id"];
+    assert!(daily.is_string() && work.is_string(), "{imported}");
+    write(&window, 881, "profiles", json!({"kind":"setEnabled","ids":[daily,work]})).unwrap();
+    let groups = read(&window, "settings", json!({"kind":"applicationGroups"})).unwrap();
+    assert_eq!(groups["groups"], json!([
+        {"sourceId":daily,"name":"Communications"},{"sourceId":work,"name":"Communications"},
+    ]));
+    let process = std::env::current_exe().unwrap();
+    let application = json!({"kind":"desktopProgram","applicationId":process.file_name().unwrap().to_string_lossy()});
+    let rules = |route| json!({"defaultRoute":{"kind":"profile"},"rules":[{"application":application,"route":route}]});
+    let named_source = rules(json!({
+        "kind":"group","fallback":"reject","target":{"kind":"manual","candidate":{
+            "group":{"sourceId":work,"name":"Communications"},"nodeNameFilter":null
+        }}
+    }));
+    let saved = |window: &_, id, rules| {
+        let settings = read(window, "settings", json!({"kind":"get"})).unwrap();
+        let saved = write(window, id, "settings", json!({
+            "kind":"save","expected":settings["settings"]["revision"],"patch":{"applicationRules":rules},
+        }))
+        .unwrap();
+        assert_eq!(saved["reply"]["receipt"]["effect"], "draftOnly");
+    };
+    saved(&window, 882, named_source);
+    let configured = block_on(service.snapshot()).unwrap().state.config;
+    let revision = configured.saved_revision.unwrap();
+    write(&window, 883, "profiles", json!({"kind":"apply","revision":revision,"expected":revision})).unwrap();
+
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    let status = || {
+        let mut stream = TcpStream::connect_timeout(&proxy, WAIT).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        write!(stream, "GET http://{target}/ HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n").unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        line
+    };
+    drop(reservation);
+    write(&window, 884, "runtime", json!({"kind":"setConnection","running":true})).unwrap();
+    assert!(status().starts_with("HTTP/1.1 204"));
+    let reject = rules(json!({"kind":"reject"}));
+    saved(&window, 885, reject.clone());
+    let pending = block_on(service.snapshot()).unwrap().state.config;
+    assert_eq!(pending.running_revision, Some(revision.clone()));
+    assert_ne!(pending.saved_revision, pending.running_revision);
+    assert!(status().starts_with("HTTP/1.1 204"));
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    assert_eq!(
+        read(&window, "settings", json!({"kind":"get"})).unwrap()["settings"]["applicationRules"],
+        reject
+    );
+    write(&window, 886, "runtime", json!({"kind":"setConnection","running":true})).unwrap();
+    assert!(status().starts_with("HTTP/1.1 204"));
+    let reopened = block_on(service.snapshot()).unwrap().state.config;
+    assert_eq!(reopened.running_revision.as_ref(), Some(&revision));
+    write(
+        &window, 887, "profiles",
+        json!({"kind":"apply","revision":reopened.saved_revision,"expected":reopened.running_revision}),
+    )
+    .unwrap();
+    assert!(!status().starts_with("HTTP/1.1 204"));
+    block_on(service.shutdown()).unwrap();
+    echo.abort();
+}
+
+#[test]
+#[ignore = "requires the verified Core sidecar"]
+fn network_overrides_change_the_live_listener_and_hosts_only_after_apply() {
+    use std::io::{BufRead, BufReader};
+
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let old_reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let new_reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let old_listener = old_reservation.local_addr().unwrap();
+    let new_listener = new_reservation.local_addr().unwrap();
+    let (dns, dns_task) = dns_records::dns_fixture();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().join("unused-profile"),
+        selections: Default::default(),
+    });
+    let (app, window, service) =
+        profile_window_with_core(home.path(), core.clone(), dialogs.clone());
+    let base = format!(
+        "mixed-port: {}\ndns: {{enable: true, enhanced-mode: redir-host, use-hosts: true, use-system-hosts: false, nameserver: [127.0.0.1]}}\nrules: ['MATCH,DIRECT']",
+        old_listener.port()
+    );
+    let imported = write(&window, 921, "profiles", json!({"kind":"import","items":[
+        {"kind":"text", "content":base}
+    ]})).unwrap();
+    let id = &imported["reply"]["results"][0]["profile"]["id"];
+    write(&window, 922, "profiles", json!({"kind":"setEnabled","ids":[id]})).unwrap();
+    let initial = block_on(service.snapshot()).unwrap().state.config.saved_revision.unwrap();
+    write(&window, 923, "profiles", json!({"kind":"apply","revision":initial,"expected":initial})).unwrap();
+    drop(old_reservation);
+    write(&window, 924, "runtime", json!({"kind":"setConnection","running":true})).unwrap();
+
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    let status = |proxy, authority: &str| {
+        let mut stream = TcpStream::connect_timeout(&proxy, WAIT).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        write!(stream, "GET http://{authority}/ HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n").unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        line
+    };
+    assert!(status(old_listener, &target.to_string()).starts_with("HTTP/1.1 204"));
+
+    let settings = read(&window, "settings", json!({"kind":"get"})).unwrap();
+    let save = |id, overrides| write(&window, id, "settings", json!({
+        "kind":"save", "expected":settings["settings"]["revision"],
+        "patch":{"network":{"overrides":overrides}},
+    }));
+    let invalid = save(925, json!({"mixedPort":0})).unwrap_err();
+    assert_eq!(invalid["field"], "overrides.mixedPort");
+    let overrides = json!({
+        "mixedPort": new_listener.port(), "ipv6": false,
+        "dns": {"servers":[dns.to_string()],"hosts":[{"domain":"rewrite-network.test","addresses":["127.0.0.1"]}]}
+    });
+    assert_eq!(save(926, overrides.clone()).unwrap()["reply"]["receipt"]["effect"], "draftOnly");
+    let saved = read(&window, "settings", json!({"kind":"get"})).unwrap();
+    assert_eq!(saved["settings"]["network"]["overrides"], overrides);
+    let pending = block_on(service.snapshot()).unwrap().state.config;
+    assert_eq!(pending.running_revision.as_ref(), Some(&initial));
+    assert_ne!(pending.saved_revision, pending.running_revision);
+    drop(new_reservation);
+    assert!(TcpStream::connect_timeout(&new_listener, WAIT).is_err());
+    assert!(status(old_listener, &target.to_string()).starts_with("HTTP/1.1 204"));
+    write(&window, 927, "profiles", json!({
+        "kind":"apply","revision":pending.saved_revision,"expected":pending.running_revision,
+    })).unwrap();
+    assert!(TcpStream::connect_timeout(&old_listener, WAIT).is_err());
+    let hostname = format!("rewrite-network.test:{}", target.port());
+    let upstream_hostname = format!("dns-fixture.test:{}", target.port());
+    assert!(status(new_listener, &hostname).starts_with("HTTP/1.1 204"));
+    assert!(status(new_listener, &upstream_hostname).starts_with("HTTP/1.1 204"));
+    block_on(service.shutdown()).unwrap();
+    window.destroy().unwrap();
+    drop((window, app, service));
+
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    write(&window, 928, "runtime", json!({"kind":"setConnection","running":true})).unwrap();
+    assert!(status(new_listener, &hostname).starts_with("HTTP/1.1 204"));
+    assert!(status(new_listener, &upstream_hostname).starts_with("HTTP/1.1 204"));
+    block_on(service.shutdown()).unwrap();
+    echo.abort();
+    dns_task.abort();
+}
+
 fn peer(probe_started: mpsc::Sender<()>) -> (SocketAddr, tauri::async_runtime::JoinHandle<()>) {
     let listener = block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let address = listener.local_addr().unwrap();
@@ -2435,6 +2904,232 @@ fn verify_background_reattach(service: &DesktopService, proxy: SocketAddr, targe
     let mut echo = [0; 13];
     stream.read_exact(&mut echo).unwrap();
     assert_eq!(&echo, b"still-running");
+}
+
+#[test]
+fn startup_settings_persist_without_starting_an_empty_host() {
+    let home = tempfile::tempdir().unwrap();
+    let executable = home.path().join("unused-core");
+    let open = |safe_mode| Arc::new(
+        block_on(async { DesktopService::open(executable.clone(), home.path().into(), safe_mode) }).unwrap(),
+    );
+    let (app, window, service) = service_window(open(false));
+    let initial = read(&window, "settings", json!({"kind":"get"})).unwrap();
+    assert_eq!(initial["settings"]["desktop"]["autoConnect"], false);
+    assert!(initial["settings"].get("loginLaunchStatus").is_none());
+    assert_eq!(
+        write(&window, 7004, "settings", json!({
+            "kind":"setLaunchAtLogin","enabled":true,
+        })).unwrap_err()["code"],
+        "unsupported_config",
+    );
+    assert_eq!(
+        write(&window, 7004, "settings", json!({
+            "kind":"setLaunchAtLogin","enabled":false,
+        })).unwrap_err()["code"],
+        "validation_failed",
+    );
+    assert!(!service.starts_hidden());
+    assert!(service.admit_startup_connection().unwrap().is_none());
+    write(&window, 7001, "settings", json!({
+        "kind":"save","expected":initial["settings"]["revision"],"patch":{"desktop":{
+            "autoConnect":true,
+        }},
+    })).unwrap();
+    if cfg!(any(windows, target_os = "macos")) {
+        let current = read(&window, "settings", json!({"kind":"get"})).unwrap();
+        assert_eq!(current["settings"]["desktop"]["runInBackground"], true);
+        assert_eq!(current["settings"]["desktop"]["silentStart"], false);
+        write(&window, 7002, "settings", json!({
+            "kind":"save","expected":current["settings"]["revision"],"patch":{"desktop":{
+                "runInBackground":false,
+                "silentStart":true,
+            }},
+        })).unwrap();
+        assert!(!service.keeps_running_on_close());
+        assert!(!service.starts_hidden());
+    } else {
+        let current = read(&window, "settings", json!({"kind":"get"})).unwrap();
+        assert!(current["settings"]["desktop"].get("silentStart").is_none());
+        let error = write(&window, 7002, "settings", json!({
+            "kind":"save","expected":current["settings"]["revision"],
+            "patch":{"desktop":{"silentStart":true}},
+        })).unwrap_err();
+        assert_eq!(error["code"], "unsupported_config");
+    }
+    assert!(service.admit_startup_connection().unwrap().is_none());
+    block_on(service.shutdown()).unwrap();
+    drop((window, app, service));
+
+    let (app, window, service) = service_window(open(false));
+    let saved = read(&window, "settings", json!({"kind":"get"})).unwrap();
+    assert_eq!(saved["settings"]["desktop"]["autoConnect"], true);
+    if cfg!(any(windows, target_os = "macos")) {
+        assert_eq!(saved["settings"]["desktop"]["runInBackground"], false);
+        assert_eq!(saved["settings"]["desktop"]["silentStart"], true);
+        assert!(!service.keeps_running_on_close());
+        assert!(service.starts_hidden());
+    }
+    assert!(service.admit_startup_connection().unwrap().is_none());
+    block_on(service.shutdown()).unwrap();
+    drop((window, app, service));
+
+    let safe = open(true);
+    assert!(!safe.starts_hidden());
+    assert!(safe.admit_startup_connection().unwrap().is_none());
+    block_on(safe.shutdown()).unwrap();
+}
+
+#[test]
+#[ignore = "requires the verified R1.2 Core sidecar"]
+fn startup_settings_connect_local_proxy_once_after_reopening() {
+    let executable = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = listener.local_addr().unwrap();
+    std::fs::write(home.path().join("profile.yaml"), format!(
+        "mixed-port: {}\ndns: {{enable: false}}\nrules: ['MATCH,DIRECT']\n", proxy.port(),
+    )).unwrap();
+    let open = |safe_mode| Arc::new(
+        block_on(async { DesktopService::open(executable.clone(), home.path().into(), safe_mode) }).unwrap(),
+    );
+    let (app, window, service) = service_window(open(false));
+    assert!(service.admit_startup_connection().unwrap().is_none());
+    let settings = read(&window, "settings", json!({"kind":"get"})).unwrap();
+    write(&window, 7003, "settings", json!({
+        "kind":"save","expected":settings["settings"]["revision"],"patch":{"desktop":{"autoConnect":true}},
+    })).unwrap();
+    block_on(service.shutdown()).unwrap();
+    drop((window, app, service));
+
+    let safe = open(true);
+    assert!(safe.admit_startup_connection().unwrap().is_none());
+    block_on(safe.shutdown()).unwrap();
+    drop(safe);
+    drop(listener);
+
+    let (app, window, service) = service_window(open(false));
+    let ticket = service.admit_startup_connection().unwrap().expect("enabled on startup");
+    assert!(service.admit_startup_connection().unwrap().is_none());
+    block_on(ticket).unwrap();
+    let state = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    assert_eq!(state["state"]["phase"]["kind"], "running");
+    assert_eq!(state["state"]["takeover"]["localListener"], "on");
+    assert_eq!(state["state"]["takeover"]["systemProxy"], "off");
+    let (probe, _) = mpsc::channel();
+    let (target, _) = peer(probe);
+    let mut stream = tunnel(proxy, target);
+    stream.write_all(b"startup").unwrap();
+    let mut result = [0; 7];
+    stream.read_exact(&mut result).unwrap();
+    assert_eq!(&result, b"startup");
+    block_on(service.shutdown()).unwrap();
+    drop((window, app, service));
+}
+
+#[test]
+#[ignore = "requires the verified R1.2 Core sidecar"]
+fn invalid_startup_profile_can_be_replaced_without_reopening_the_app() {
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("profile.yaml"),
+        "proxy-groups: [{name: exit, type: select, proxies: [missing]}]\n",
+    )
+    .unwrap();
+    let service = Arc::new(
+        block_on(async { DesktopService::open(core, home.path().into(), false) }).unwrap(),
+    );
+    let (_app, window, service) = service_window(service);
+    let snapshot = || invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    let start = json!({"kind":"setConnection","running":true});
+    let error = write(&window, 7250, "runtime", start.clone()).unwrap_err();
+    assert_eq!(error["code"], "validation_failed", "{error}");
+    assert_eq!(error["field"], "proxy-groups", "{error}");
+    assert_eq!(error["profile_id"], "1", "{error}");
+    assert_eq!(snapshot()["state"]["phase"]["error"], error);
+
+    let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = reserved.local_addr().unwrap();
+    let content = format!("mixed-port: {}\nrules: ['MATCH,DIRECT']\n", proxy.port());
+    let imported = write(
+        &window,
+        7251,
+        "profiles",
+        json!({"kind":"import","items":[{"kind":"text","content":content}]}),
+    )
+    .unwrap();
+    let id = &imported["reply"]["results"][0]["profile"]["id"];
+    assert!(id.is_string(), "{imported}");
+    write(&window, 7252, "profiles", json!({"kind":"setEnabled","ids":[id]})).unwrap();
+    let revision = snapshot()["state"]["config"]["savedRevision"].clone();
+    write(
+        &window,
+        7253,
+        "profiles",
+        json!({"kind":"apply","expected":revision,"revision":revision}),
+    )
+    .unwrap();
+    drop(reserved);
+    write(&window, 7254, "runtime", start).unwrap();
+    assert_eq!(snapshot()["state"]["phase"]["kind"], "running");
+    assert_eq!(snapshot()["state"]["config"]["runningRevision"], revision);
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    drop(tunnel(proxy, target));
+    echo.abort();
+    block_on(service.shutdown()).unwrap();
+}
+
+#[test]
+#[ignore = "requires the verified R1.2 Core sidecar"]
+fn occupied_proxy_port_retries_with_a_temporary_listener() {
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let original = occupied.local_addr().unwrap();
+    std::fs::write(home.path().join("profile.yaml"), format!(
+        "mixed-port: {}\ndns: {{enable: false}}\nrules: ['MATCH,DIRECT']\n", original.port(),
+    )).unwrap();
+    let service = Arc::new(
+        block_on(async { DesktopService::open(core, home.path().into(), false) }).unwrap(),
+    );
+    let (_app, window, service) = service_window(service);
+    let settings = || read(&window, "settings", json!({"kind":"get"})).unwrap();
+    let initial_settings = settings();
+    let start = json!({"kind":"setConnection","running":true});
+    let error = write(&window, 7200, "runtime", start.clone()).unwrap_err();
+    assert_eq!(error["code"], "port_in_use");
+    assert_eq!(error["port_conflict"]["port"], original.port());
+    let suggestion = |error: &Value| {
+        u16::try_from(error["port_conflict"]["suggestedPort"].as_u64().unwrap()).unwrap()
+    };
+    let retry = |id, port| write(&window, id, "runtime", json!({
+        "kind":"retryWithPort","port":port,"systemProxy":false,
+    }));
+    let first = suggestion(&error);
+    assert_eq!(retry(7201, original.port()).unwrap_err()["code"], "version_conflict");
+    let new_occupant = TcpListener::bind((original.ip(), first)).unwrap();
+    let retry_error = retry(7202, first).unwrap_err();
+    assert_eq!(retry_error["code"], "port_in_use");
+    assert_eq!(retry_error["port_conflict"]["port"], first);
+    let second = suggestion(&retry_error);
+    retry(7203, second).unwrap();
+    let runtime = || read(&window, "runtime", json!({"kind":"detail"})).unwrap();
+    let temporary = SocketAddr::new(original.ip(), second);
+    assert_eq!(runtime()["detail"]["localProxy"], temporary.to_string());
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    drop(tunnel(temporary, target));
+    echo.abort();
+    assert_eq!(settings(), initial_settings);
+
+    write(&window, 7204, "runtime", json!({"kind":"setConnection","running":false})).unwrap();
+    assert!(TcpStream::connect(temporary).is_err());
+    drop((occupied, new_occupant));
+    write(&window, 7205, "runtime", start).unwrap();
+    assert_eq!(runtime()["detail"]["localProxy"], original.to_string());
+    block_on(service.shutdown()).unwrap();
 }
 
 #[test]
@@ -2636,138 +3331,4 @@ fn real_core_stays_owned_by_the_composed_host() {
     assert!(TcpStream::connect_timeout(&proxy, WAIT).is_err());
     publisher.abort();
     echo.abort();
-}
-
-#[test]
-#[ignore = "requires the verified Core sidecar"]
-fn outbound_mode_changes_new_traffic_without_replacing_the_connection() {
-    use std::io::{BufRead, BufReader};
-    use tokio::io::AsyncBufReadExt;
-
-    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
-    let home = tempfile::tempdir().unwrap();
-    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
-    let proxy = reservation.local_addr().unwrap();
-    let upstream = block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
-    let upstream_port = upstream.local_addr().unwrap().port();
-    let global_relay = spawn(async move {
-        let (stream, _) = upstream.accept().await.unwrap();
-        let mut stream = tokio::io::BufReader::new(stream);
-        let mut line = String::new();
-        stream.read_line(&mut line).await.unwrap();
-        assert!(line.starts_with("CONNECT "));
-        while line != "\r\n" {
-            line.clear();
-            assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
-        }
-        stream.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.unwrap();
-        line.clear();
-        stream.read_line(&mut line).await.unwrap();
-        assert!(line.starts_with("GET "));
-        stream.write_all(b"HTTP/1.1 203 Non-Authoritative Information\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
-    });
-    let profile = home.path().join("profile.yaml");
-    let yaml = format!(
-        "mixed-port: {}\nmode: rule\nproxies: [{{name: Fixture, type: http, server: 127.0.0.1, port: {upstream_port}}}]\nrules: ['MATCH,REJECT']\n",
-        proxy.port(),
-    );
-    std::fs::write(&profile, &yaml).unwrap();
-    let dialogs = Arc::new(TestDialogs { path: profile.clone(), selections: Default::default() });
-    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
-    let (probe, _) = mpsc::channel();
-    let (target, echo) = peer(probe);
-    let status = || {
-        let mut stream = TcpStream::connect_timeout(&proxy, WAIT).unwrap();
-        stream.set_read_timeout(Some(WAIT)).unwrap();
-        write!(stream, "GET http://{target}/ HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n").unwrap();
-        let mut line = String::new();
-        BufReader::new(stream).read_line(&mut line).unwrap();
-        line
-    };
-    let snapshot = || block_on(service.snapshot()).unwrap();
-    let change = |id, mode| {
-        let reply = write(&window, id, "runtime", json!({"kind":"setMode","mode":mode})).unwrap();
-        assert_eq!(reply["reply"]["reply"], json!({"kind":"modeSet","mode":mode}));
-        let observed = snapshot();
-        assert_eq!(serde_json::to_value(observed.state.core.mode).unwrap(), mode);
-        observed
-    };
-
-    drop(reservation);
-    write(&window, 730, "runtime", json!({"kind":"setConnection","running":true})).unwrap();
-    let before = snapshot();
-    assert!(!status().starts_with("HTTP/1.1 204"));
-    assert_eq!(change(731, "direct").state.config, before.state.config);
-    assert!(status().starts_with("HTTP/1.1 204"));
-    let mut established = tunnel(proxy, target);
-    assert_eq!(change(732, "global").state.config, before.state.config);
-    assert!(status().starts_with("HTTP/1.1 203"));
-    block_on(global_relay).unwrap();
-    assert_eq!(change(733, "rule").state.config, before.state.config);
-    assert!(!status().starts_with("HTTP/1.1 204"));
-    established.write_all(b"stay").unwrap();
-    let mut response = [0; 4];
-    established.read_exact(&mut response).unwrap();
-    assert_eq!(&response, b"stay");
-    drop(established);
-    assert_eq!(change(734, "direct").state.config, before.state.config);
-    write(&window, 735, "runtime", json!({"kind":"setConnection","running":false})).unwrap();
-    write(&window, 736, "runtime", json!({"kind":"setConnection","running":true})).unwrap();
-    assert_eq!(serde_json::to_value(snapshot().state.core.mode).unwrap(), "rule");
-    assert!(!status().starts_with("HTTP/1.1 204"));
-    assert_eq!(std::fs::read_to_string(profile).unwrap(), yaml);
-
-    block_on(service.shutdown()).unwrap();
-    echo.abort();
-}
-
-#[test]
-#[ignore = "requires the verified R1.2 Core sidecar"]
-fn occupied_proxy_port_retries_with_a_temporary_listener() {
-    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
-    let home = tempfile::tempdir().unwrap();
-    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
-    let original = occupied.local_addr().unwrap();
-    std::fs::write(home.path().join("profile.yaml"), format!(
-        "mixed-port: {}\ndns: {{enable: false}}\nrules: ['MATCH,DIRECT']\n", original.port(),
-    )).unwrap();
-    let service = Arc::new(
-        block_on(async { DesktopService::open(core, home.path().into(), false) }).unwrap(),
-    );
-    let (_app, window, service) = service_window(service);
-    let settings = || read(&window, "settings", json!({"kind":"get"})).unwrap();
-    let initial_settings = settings();
-    let start = json!({"kind":"setConnection","running":true});
-    let error = write(&window, 7200, "runtime", start.clone()).unwrap_err();
-    assert_eq!(error["code"], "port_in_use");
-    assert_eq!(error["port_conflict"]["port"], original.port());
-    let suggestion = |error: &Value| {
-        u16::try_from(error["port_conflict"]["suggestedPort"].as_u64().unwrap()).unwrap()
-    };
-    let retry = |id, port| write(&window, id, "runtime", json!({
-        "kind":"retryWithPort","port":port,"systemProxy":false,
-    }));
-    let first = suggestion(&error);
-    assert_eq!(retry(7201, original.port()).unwrap_err()["code"], "version_conflict");
-    let new_occupant = TcpListener::bind((original.ip(), first)).unwrap();
-    let retry_error = retry(7202, first).unwrap_err();
-    assert_eq!(retry_error["code"], "port_in_use");
-    assert_eq!(retry_error["port_conflict"]["port"], first);
-    let second = suggestion(&retry_error);
-    retry(7203, second).unwrap();
-    let runtime = || read(&window, "runtime", json!({"kind":"detail"})).unwrap();
-    let temporary = SocketAddr::new(original.ip(), second);
-    assert_eq!(runtime()["detail"]["localProxy"], temporary.to_string());
-    let (probe, _) = mpsc::channel();
-    let (target, echo) = peer(probe);
-    drop(tunnel(temporary, target));
-    echo.abort();
-    assert_eq!(settings(), initial_settings);
-
-    write(&window, 7204, "runtime", json!({"kind":"setConnection","running":false})).unwrap();
-    assert!(TcpStream::connect(temporary).is_err());
-    drop((occupied, new_occupant));
-    write(&window, 7205, "runtime", start).unwrap();
-    assert_eq!(runtime()["detail"]["localProxy"], original.to_string());
-    block_on(service.shutdown()).unwrap();
 }

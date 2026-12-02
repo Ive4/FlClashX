@@ -19,6 +19,8 @@ use flclash_contracts::model::{AppError, ErrorCode};
 #[cfg(windows)]
 pub use native::dns::session_adapter_id;
 #[cfg(windows)]
+pub use native::login::WindowsLoginItem;
+#[cfg(windows)]
 pub use native::proxy::WinInetProxy;
 pub use pac::PacServer;
 pub use reconcile::{WindowsTakeover, WindowsTargets};

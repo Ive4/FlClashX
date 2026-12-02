@@ -54,7 +54,15 @@ enum SourceFormat {
 struct ApplicationRoute {
     name: String,
     rule: String,
+    builtin: Option<RouteBuiltin>,
     sources: Vec<RouteSource>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum RouteBuiltin {
+    Direct,
+    Reject,
 }
 
 #[derive(Deserialize)]
@@ -180,6 +188,16 @@ impl Base {
                 None => source
                     .read()
                     .and_then(|mut input| {
+                        if self.rewrite {
+                            input.retain(|key, value| {
+                                !matches!(key.as_str(), "name" | "profile-name") || !value.is_string()
+                            });
+                            if let Some(profile) = input.get_mut("profile").and_then(Value::as_object_mut) {
+                                profile.retain(|key, value| {
+                                    !matches!(key.as_str(), "name" | "title") || !value.is_string()
+                                });
+                            }
+                        }
                         let names = scope_source(
                             &mut input,
                             id,
@@ -278,6 +296,18 @@ impl Base {
         for route in &self.application_routes {
             if route.name.is_empty() {
                 return Err(anyhow::anyhow!("Application route name is empty").into());
+            }
+            if let Some(builtin) = &route.builtin {
+                let proxy = match builtin {
+                    RouteBuiltin::Direct => "DIRECT",
+                    RouteBuiltin::Reject => "REJECT",
+                };
+                let targets = SourceNames {
+                    outbounds: HashMap::from([(route.name.clone(), proxy.to_owned())]),
+                    ..SourceNames::default()
+                };
+                rules.push(json!(rewrite_rule(&route.rule, &targets)));
+                continue;
             }
             let mut name = route.name.clone();
             while !used.insert(name.clone()) {
@@ -664,6 +694,7 @@ fn rewrite_rule(rule: &str, names: &SourceNames) -> String {
     parts[target] = lookup(targets, parts[target]);
     match kind.as_str() {
         "MATCH" => parts[..=target].join(","),
+        "SUB-RULE" if target == 1 => parts.join(","),
         "RULE-SET" => {
             parts[1] = lookup(&names.rule_providers, parts[1]);
             parts.join(",")
@@ -1064,6 +1095,7 @@ sub-rules:
   sub: ["RULE-SET,site,exit", "MATCH,DIRECT"]
 rules:
   - "SUB-RULE,(NETWORK,TCP),sub"
+  - "SUB-RULE,sub"
   - "AND,((RULE-SET,site),(NETWORK,TCP)),exit"
   - "MATCH,exit"
   - "DOMAIN,unreachable.example,DIRECT"
@@ -1098,6 +1130,7 @@ dns:
             document["rules"],
             json!([
                 "SUB-RULE,(NETWORK,TCP),flclash-17-sub",
+                "SUB-RULE,flclash-17-sub",
                 "AND,((RULE-SET,flclash-17-site),(NETWORK,TCP)),flclash-17-exit",
                 "DOMAIN,second.example,flclash-42-exit",
                 "MATCH,flclash-17-exit"
@@ -1190,6 +1223,20 @@ proxy-providers:
         let provider = &reply["document"]["proxy-providers"]["flclash-0007-flclash-0007-feed"];
 
         assert_eq!(provider["source-name-prefix"], "flclash-0007-");
+    }
+
+    #[test]
+    fn display_names_do_not_enter_the_compiled_rules() {
+        let yaml = "name: 港湾\nprofile-name: fallback\nprofile:\n  name: alternate\n  title: title\n  store-selected: true\nrules: ['MATCH,DIRECT']";
+        let base = json!({"sources":[{"id":"7","yaml":yaml}]});
+        for offline in [false, true] {
+            let reply = build_rewrite(&base, offline).unwrap();
+            let document = &reply["document"];
+            assert!(document.get("name").is_none());
+            assert!(document.get("profile-name").is_none());
+            assert_eq!(document["profile"], json!({"store-selected":true}));
+            assert_eq!(document["rules"], json!(["MATCH,DIRECT"]));
+        }
     }
 
     #[test]

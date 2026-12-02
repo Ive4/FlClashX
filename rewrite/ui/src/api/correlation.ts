@@ -12,7 +12,16 @@ import type {
 export function matchesReadReply(request: ReadRequest, reply: ReadReply): boolean {
   switch (request.kind) {
     case 'runtime': return reply.kind === 'runtime';
-    case 'settings': return reply.kind === 'settings';
+    case 'settings': {
+      switch (request.query.kind) {
+        case 'get': return reply.kind === 'settings';
+        case 'applicationGroups': return reply.kind === 'applicationGroups';
+        case 'webDav': return reply.kind === 'webDav';
+        case 'snippetAccount': return reply.kind === 'snippetAccount'
+          && reply.provider === request.query.provider
+          && (reply.account === null || reply.account.provider === request.query.provider);
+      }
+    }
     case 'profiles': {
       if (reply.kind !== 'profiles') return false;
       const { query } = request;
@@ -20,6 +29,7 @@ export function matchesReadReply(request: ReadRequest, reply: ReadReply): boolea
       switch (query.kind) {
         case 'list': return result.kind === 'list';
         case 'detail': return result.kind === 'detail' && result.detail.summary.id === query.id;
+        case 'resources': return result.kind === 'resources' && result.resources.id === query.id;
         case 'preview': return result.kind === 'preview'
           && result.preview.id === query.id
           && result.preview.revision === query.revision;
@@ -96,10 +106,15 @@ export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boo
       const result = reply.reply;
       switch (action.kind) {
         case 'import': return result.kind === 'import' && result.results.length === action.items.length;
+        case 'importLocalProxy': return result.kind === 'import' && result.results.length === 1;
         case 'refresh': return result.kind === 'refresh'
           && (!action.ids.length || (result.profiles.every(({ id }) => action.ids.includes(id))
             && result.issues.every(({ profile_id }) => profile_id === null || action.ids.includes(profile_id))));
         case 'saveDraft': return result.kind === 'saveDraft' && result.profile.id === action.id;
+        case 'repairSubscription': return result.kind === 'repairSubscription' && result.profile.id === action.id;
+        case 'saveSubscriptionSchedule': return result.kind === 'saveSubscriptionSchedule'
+          && result.schedule.id === action.expected.id && result.schedule.autoUpdate === action.autoUpdate
+          && result.schedule.intervalSeconds === (action.intervalSeconds ?? action.expected.intervalSeconds);
         case 'saveRuleProviderFile': return result.kind === 'saveDraft' && result.profile.id === action.target.id;
         case 'previewScript': return result.kind === 'previewScript'
           && result.id === action.id && result.expected === action.expected;
@@ -111,6 +126,10 @@ export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boo
         case 'setEnabled': return result.kind === 'setEnabled'
           && result.list.enabledIds.length === action.ids.length
           && result.list.enabledIds.every((id, index) => id === action.ids[index]);
+        case 'reorder': return result.kind === 'reorder' && result.list.profiles.length === action.ids.length
+          && result.list.profiles.every(({ id }, index) => id === action.ids[index]);
+        case 'delete': return result.kind === 'delete' && result.id === action.id
+          && !result.list.profiles.some(({ id }) => id === action.id) && !result.list.enabledIds.includes(action.id);
         case 'apply': return result.kind === 'apply' && result.receipt.savedRevision === action.revision;
       }
     }
@@ -121,6 +140,9 @@ export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boo
         case 'save': return reply.reply.kind === 'save';
         case 'confirmReconnect': return reply.reply.kind === 'confirmReconnect'
           && reply.reply.receipt.savedRevision === action.revision;
+        case 'setLaunchAtLogin': return reply.reply.kind === 'setLaunchAtLogin' && (action.enabled
+          ? reply.reply.status.kind === 'registered' || reply.reply.status.kind === 'requiresApproval'
+          : reply.reply.status.kind === 'disabled');
       }
     }
     case 'editor': {
@@ -150,13 +172,38 @@ export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boo
       const { action } = requestAction;
       const result = reply.reply;
       switch (action.kind) {
-        case 'preview': return result.kind === 'preview'
+        case 'preview':
+        case 'previewSnippet': return result.kind === 'preview'
           && result.preview.policy === action.policy
           && sameScope(result.preview.scope, action.scope);
         case 'restore': return result.kind === 'restore'
           && result.receipt.previewId === action.request.previewId;
         case 'export': return result.kind === 'export'
           && sameDestination(result.receipt.destination, action.destination);
+        case 'exportLocal': return result.kind === 'exportCancelled'
+          || (result.kind === 'export' && result.receipt.destination.kind === 'localFile');
+        case 'saveWebDav': return result.kind === 'webDavAccount'
+          && String(result.account?.id) === String(requestId);
+        case 'removeWebDav': return result.kind === 'webDavAccount' && result.account === null;
+        case 'inspectWebDav': return result.kind === 'webDavStatus' && result.account === action.account;
+        case 'connectSnippet': return result.kind === 'snippetAccount'
+          && result.provider === action.provider && result.account?.provider === action.provider
+          && String(result.account.id) === String(requestId);
+        case 'disconnectSnippet': return result.kind === 'snippetAccount'
+          && result.provider === action.provider && result.account === null;
+        case 'beginSnippetAuthorization': return result.kind === 'snippetAuthorization'
+          && result.challenge.provider === action.provider && result.challenge.id === requestId;
+        case 'pollSnippetAuthorization': return result.kind === 'snippetAuthorization'
+          ? result.challenge.provider === action.provider && result.challenge.id === action.authorization
+          : result.kind === 'snippetAccount' && result.provider === action.provider
+            && result.account?.provider === action.provider && String(result.account.id) === String(requestId);
+        case 'openSnippetAuthorization':
+        case 'cancelSnippetAuthorization': return result.kind === 'snippetAuthorizationAck'
+          && result.authorization === action.authorization;
+        case 'listSnippets': return result.kind === 'snippets' && result.account === action.account;
+        case 'uploadSnippet': return result.kind === 'snippetUploaded'
+          && result.receipt.account === action.account
+          && (action.target === null || result.receipt.backup.id === action.target.id);
       }
     }
     case 'native': {
@@ -166,7 +213,11 @@ export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boo
       switch (action.kind) {
         case 'openPermission': return result.kind === 'permission'
           && result.capability === action.capability;
-        case 'scanQr': return result.kind === 'qr';
+        case 'scanQr':
+        case 'scanQrImage': return result.kind === 'qr';
+        case 'copySubscriptionLink': return result.kind === 'subscriptionLinkCopied' && result.id === action.id;
+        case 'showSubscriptionQr': return result.kind === 'subscriptionQr' && result.id === action.id;
+        case 'exportProfile': return result.kind === 'profileExported' && result.id === action.id;
         case 'selectFile':
         case 'selectRuleProviderFile':
         case 'selectScriptFile': return result.kind === 'file';

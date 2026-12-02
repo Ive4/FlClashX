@@ -73,6 +73,11 @@ For `flutter run` or a direct `flutter build`, supply the public values using
 two keys in your ignored `env.json` and use `--dart-define-from-file=env.json`.
 Run local host builds only with `--dart-define=SAFE_MODE=true`.
 
+For the Tauri desktop build, set the same public environment variables before
+running `npm --prefix rewrite run build:desktop`. Each provider shows the
+browser option when its configuration is present at compile time. Token entry
+works in builds without those variables.
+
 The service generates independent random browser state and device secrets,
 checks callback state once, expires sessions after ten minutes, limits pending
 sessions and upstream exchanges, and releases a token only to the initiating

@@ -5,18 +5,20 @@ import { contractError, parseEvent, parseSnapshot } from '../src/api/bridge';
 import type {
   ActiveConfig, AppSnapshot, ApplyReceipt, GroupRef, ImportItem, ImportResult, IntentDisposition, NodeRef, NodeSummary,
   EditorAction, EditorDocumentId, EditorQuery, EditorWriteReply,
-  ProfileAction, ProfileDetail, ProfileDraft, ProfileId, ProfileList, ProfileRevision, ProfileSubscriptionSchedule, ProfileSubscriptionUsage, ProfileSummary, ProfileWriteReply, ReadReply,
+  ProfileAction, ProfileDetail, ProfileDraft, ProfileId, ProfileList, ProfileRevision, ProfileSubscriptionSchedule,
+  ProfileSubscriptionUsage, ProfileSummary, ProfileWriteReply, ReadReply,
   RecordAction, RecordWriteReply,
   ReadRequest, RecordRow, RuntimeAction, RuntimeDelta, RuntimeState, RuntimeWriteReply, SettingsAction, SettingsState,
-  SettingsWriteReply, TakeoverState, WriteReply, WriteRequest,
+  SettingsWriteReply, SnippetAccount, SnippetAuthorization, SnippetBackup, SnippetProvider, TakeoverState, WebDavAccount, WriteReply, WriteRequest,
 } from '../src/api/generated';
-import { isByteCount, isDurationSeconds, isEditorDocumentId, isFileGrant, isProfileId, isProfileRevision, isRestorePreviewId } from '../src/api/generated.validators';
+import { isByteCount, isCloudAccountId, isDurationSeconds, isEditorDocumentId, isFileGrant, isProfileId, isProfileRevision, isRestorePreviewId } from '../src/api/generated.validators';
 import { MockAppClient } from '../src/api/mock';
 import { wellFormedProfileText } from '../src/profiles/profile-edit';
 import { App } from '../src/shell/App';
 import '../src/shell/theme.css';
 
 const fixtureName = new URLSearchParams(window.location.search).get('fixture');
+const applicationRouting = fixtureName === 'applicationRouting';
 const legacyAppearance = fixtureName === 'legacyAppearance';
 const receiptFirst = fixtureName === 'receiptFirst' || fixtureName === 'startOverlapsStop'
   || fixtureName === 'failedWithTakeover' || fixtureName === 'queuedStartAtStopReceipt'
@@ -97,10 +99,25 @@ function initialSnapshot(): AppSnapshot {
     case 'start':
     case 'permission': return disconnected;
     case 'ambiguous': return connected;
-    case 'subscriptionUsage':
-    case 'subscriptionSchedule':
+    case 'applicationRouting': return {
+      ...connected,
+      capabilities: { ...connected.capabilities, desktopAppRoutes: true },
+    };
+    case 'qrImport': return {
+      ...connected,
+      capabilities: { ...connected.capabilities, qrImageImport: true },
+    };
+    case 'profileTransfer': return {
+      ...connected,
+      capabilities: { ...connected.capabilities, subscriptionLinkCopy: true, subscriptionQrShare: true },
+    };
     case 'reconnect':
     case 'longLabels':
+    case 'subscriptionUsage':
+    case 'profileGroups':
+    case 'profileSubRules':
+    case 'profileRuleProviders':
+    case 'subscriptionSchedule':
     case 'ageImport':
     case 'filePending':
     case 'editorPending':
@@ -112,6 +129,11 @@ function initialSnapshot(): AppSnapshot {
     case 'windowsShortcut':
     case 'stopAfterSuspend':
     case 'legacyAppearance':
+    case 'nodeDisplay':
+    case 'profileResources':
+    case 'snippetAuthorization':
+    case 'snippetAuthorizationExpired':
+    case 'desktopWindowNoBackground':
     case 'connected': return {
       ...connected,
       state: {
@@ -162,15 +184,36 @@ let enabledIds: ProfileId[] = [];
 if (fixtureName !== 'empty') {
   for (const { sourceId, label } of [
     { sourceId: hongKong.group.sourceId, label: fixtureName === 'longLabels'
-      ? `青屿网络${'LongSubscriptionName'.repeat(12)}` : '青屿网络' },
-    { sourceId: tokyo.group.sourceId, label: '星河网络' },
+      ? `青屿网络${'LongSubscriptionName'.repeat(12)}` : applicationRouting ? '日常网络' : '青屿网络' },
+    { sourceId: tokyo.group.sourceId, label: applicationRouting ? '工作网络' : '星河网络' },
   ]) {
     let content = 'mode: rule\n';
+    if (fixtureName === 'profileGroups' && sourceId === hongKong.group.sourceId) {
+      content = '# keep this comment\nmode: rule\nproxies:\n  - name: QA-Node\n    type: socks5\n    server: 127.0.0.1\n    port: 1080\n'
+        + 'proxy-groups:\n  - name: Office\n    type: select\n    hidden: true\n    proxies: [DIRECT]\n'
+        + '  - name: Secondary\n    type: select\n    proxies: [Office]\nrules:\n'
+        + '  - DOMAIN,existing.test,Secondary # retained rule detail\n  - MATCH,Office\n';
+    }
+    if (fixtureName === 'profileSubRules' && sourceId === hongKong.group.sourceId) {
+      content = '# keep this comment\nmode: rule\nsub-rules:\n  Inner: # keep the comment on the block\n'
+        + '    - DST-PORT,41863,REJECT\n  Outer:\n    - SUB-RULE,Inner\nrules:\n  - SUB-RULE,Inner\n  - SUB-RULE,Outer\n  - MATCH,DIRECT\n';
+    }
+    if (fixtureName === 'profileRuleProviders' && sourceId === hongKong.group.sourceId) {
+      content = '# provider draft\nmode: rule\nrule-providers:\n  News:\n    type: inline\n    behavior: domain\n'
+        + '    payload:\n      - news.test # retain this item comment\n'
+        + '  Feed:\n    type: http\n    behavior: domain\n    url: https://example.test/feed\n    interval: 600\n    header: {User-Agent: [QA fixtures]}\n'
+        + 'sub-rules:\n  Secondary:\n    - RULE-SET,News,REJECT\n'
+        + 'rules:\n  - AND,((RULE-SET,News),(NETWORK,TCP)),DIRECT\n  - RULE-SET,News,DIRECT\n  - MATCH,REJECT\n'
+        + 'dns:\n  nameserver-policy:\n    rule-set:News: [1.1.1.1]\n  fake-ip-filter: [rule-set:News]\n';
+    }
     if (fixtureName === 'editorLarge' && sourceId === hongKong.group.sourceId) {
       const line = '# ' + 'x'.repeat(61);
       content = (line + '\n').repeat(65_535) + line + '😃\r\nname: [old]';
     }
     const draft: ProfileDraft = { label, format: 'yaml', content, resources: [] };
+    if (fixtureName === 'profileResources' && sourceId === hongKong.group.sourceId) {
+      draft.resources.push({ kind: 'ruleProvider', provider: { sourceId, name: '新闻规则' } });
+    }
     profiles.set(sourceId, profileDetail(sourceId, draft, initialRevision()));
     enabledIds.push(sourceId);
   }
@@ -182,11 +225,11 @@ function initialSchedule(): ProfileSubscriptionSchedule {
   return { id: hongKong.group.sourceId, autoUpdate: true, intervalSeconds };
 }
 
-const subscriptionSchedule = initialSchedule();
+let subscriptionSchedule = initialSchedule();
 
 function profileList(): ProfileList {
   const list = { enabledIds, profiles: Array.from(profiles.values(), ({ summary }) => summary) };
-  if (fixtureName === 'subscriptionSchedule') {
+  if (fixtureName === 'subscriptionSchedule' || fixtureName === 'profileTransfer') {
     return { ...list, subscriptionSchedules: [subscriptionSchedule] };
   }
   if (fixtureName !== 'subscriptionUsage') return list;
@@ -260,10 +303,33 @@ function matchingBracket(text: string, offset: number): number | null {
   return null;
 }
 
+let webDavAccount: WebDavAccount | null = null;
+let webDavVersion = 0;
+const snippetAccounts: Record<SnippetProvider, SnippetAccount | null> = { github: null, gitee: null };
+const remoteSnippets: Record<SnippetProvider, SnippetBackup[]> = { github: [], gitee: [] };
+let snippetWrites = 0;
+const browserAuthorization = fixtureName === 'snippetAuthorization' || fixtureName === 'snippetAuthorizationExpired';
+let pendingSnippetAuthorization: { challenge: SnippetAuthorization; opened: boolean } | undefined;
 let settings: SettingsState = {
   appearance: legacyAppearance ? {} : { theme: 'system' },
-  applicationRules: { defaultRoute: { kind: 'profile' }, rules: [] },
-  desktop: { runInBackground: true },
+  applicationRules: {
+    defaultRoute: { kind: 'profile' },
+    rules: applicationRouting ? [
+      { application: { kind: 'desktopProgram', applicationId: 'Safari' }, route: { kind: 'profile' } },
+      { application: { kind: 'desktopProgram', applicationId: '企业微信' }, route: { kind: 'direct' } },
+      {
+        application: { kind: 'desktopProgram', applicationId: 'Telegram' },
+        route: { kind: 'group', target: { kind: 'manual', candidate: {
+          group: { sourceId: tokyo.group.sourceId, name: '通讯组' }, nodeNameFilter: null,
+        } }, fallback: 'reject' },
+      },
+    ] : [],
+  },
+  desktop: {
+    autoConnect: false,
+    ...(fixtureName === 'desktopWindowNoBackground' ? {} : { runInBackground: true, silentStart: false }),
+  },
+  ...(fixtureName === 'desktopWindowNoBackground' ? {} : { loginLaunchStatus: { kind: 'disabled' } }),
   network: {
     subscriptionUserAgent: { kind: 'default' }, subscriptionCheckCertificate: true,
     systemProxy: initial.state.takeover.systemProxy === 'on', tun: initial.state.takeover.tun === 'on',
@@ -277,9 +343,9 @@ const groups: { group: GroupRef; nodes: NodeSummary[] }[] = [
   {
     group: hongKong.group,
     nodes: [
-      { node: hongKong, delayMs: 32 },
+      { node: hongKong, delayMs: fixtureName === 'nodeDisplay' ? 310 : 32 },
       { node: { ...hongKong, name: '香港 02' }, delayMs: 180 },
-      { node: { ...hongKong, name: '香港 03' }, delayMs: 360 },
+      { node: { ...hongKong, name: '香港 03' }, delayMs: fixtureName === 'nodeDisplay' ? 90 : 360 },
       { node: { ...hongKong, name: '香港 04' }, delayMs: 0 },
     ],
   },
@@ -294,7 +360,8 @@ function sameNode(left: NodeRef, right: NodeRef): boolean {
   return left.name === right.name && sameGroup(left.group, right.group);
 }
 
-const hasRecords = fixtureName === 'connected' || fixtureName === 'reconnect' || fixtureName === 'diagnostics' || reportsUiErrors;
+const hasRecords = fixtureName === 'connected' || fixtureName === 'reconnect' || fixtureName === 'diagnostics'
+  || reportsUiErrors || applicationRouting;
 const observedAt = '2026-11-30T02:38:00Z';
 const records: RecordRow[] = hasRecords ? [
   ...[
@@ -303,7 +370,7 @@ const records: RecordRow[] = hasRecords ? [
     { id: 'wikipedia', destination: 'wikipedia.org', node: { group: hongKong.group, name: 'DIRECT' } },
   ].map((row): RecordRow => ({
     ...row, kind: 'connection', active: fixtureName === 'diagnostics' && row.id === 'github',
-    applicationId: null,
+    applicationId: applicationRouting ? row.id === 'github' ? 'Notes.exe' : 'Safari' : null,
     downloaded: zero, uploaded: zero, observedAt,
     ...(fixtureName === 'diagnostics' && row.id === 'github' ? {
       node: null, chains: [{ name: '东京中转' }, { name: '开发工具' }], rule: 'Domain', rulePayload: 'github.com',
@@ -340,6 +407,10 @@ async function read(request: ReadRequest): Promise<ReadReply> {
       if (query.kind === 'list') return { kind: 'profiles', reply: { kind: 'list', list: profileList() } };
       const detail = getProfile(query.id);
       if (query.kind === 'detail') return { kind: 'profiles', reply: { kind: 'detail', detail } };
+      if (query.kind === 'resources') return { kind: 'profiles', reply: { kind: 'resources', resources: {
+        id: query.id, files: detail.draft.resources,
+        ...(detail.savedScriptRevision && { savedScriptRevision: detail.savedScriptRevision }),
+      } } };
       if (query.revision !== detail.summary.draftRevision) throw contractError('version_conflict', true);
       return {
         kind: 'profiles',
@@ -432,6 +503,14 @@ async function read(request: ReadRequest): Promise<ReadReply> {
       } };
     }
     case 'settings': {
+      if (request.query.kind === 'webDav') return { kind: 'webDav', account: webDavAccount };
+      if (request.query.kind === 'snippetAccount') {
+        const { provider } = request.query;
+        return { kind: 'snippetAccount', provider, account: snippetAccounts[provider], browserAuthorization };
+      }
+      if (request.query.kind === 'applicationGroups') {
+        return { kind: 'applicationGroups', groups: enabledIds.map((sourceId) => ({ sourceId, name: '通讯组' })) };
+      }
       if (fixtureName !== 'windowsShortcut') return { kind: 'settings', settings };
       if (holdSettingsRead) {
         holdSettingsRead = false;
@@ -677,6 +756,16 @@ async function writeProfiles(action: ProfileAction): Promise<ProfileWriteReply> 
   switch (action.kind) {
     case 'import':
       return { kind: 'import', results: action.items.map(importProfile) };
+    case 'importLocalProxy': {
+      const endpoint = URL.parse(action.address.includes('://') ? action.address : `http://${action.address}`);
+      if (!endpoint || !['http:', 'https:', 'socks5:'].includes(endpoint.protocol)
+        || (endpoint.pathname && endpoint.pathname !== '/')) {
+        return { kind: 'import', results: [{ kind: 'failed', error: { ...contractError('validation_failed'), field: 'address' } }] };
+      }
+      return { kind: 'import', results: [importProfile({
+        kind: 'draft', draft: { label: action.label, format: 'yaml', content: 'mode: rule\n', resources: [] },
+      })] };
+    }
     case 'refresh': {
       dataset.profileTarget = action.ids[0] ?? '';
       const requested = action.ids.map(getProfile);
@@ -709,6 +798,27 @@ async function writeProfiles(action: ProfileAction): Promise<ProfileWriteReply> 
       const updated = { ...profile, ...profileDetail(action.id, action.draft, nextRevision()) };
       profiles.set(action.id, updated);
       return { kind: 'saveDraft', profile: updated.summary };
+    }
+    case 'saveSubscriptionSchedule': {
+      const { expected, autoUpdate, intervalSeconds } = action;
+      if (fixtureName !== 'subscriptionSchedule' || expected.id !== subscriptionSchedule.id) {
+        throw contractError('unsupported_config');
+      }
+      if (expected.autoUpdate !== subscriptionSchedule.autoUpdate || expected.intervalSeconds !== subscriptionSchedule.intervalSeconds) {
+        throw { ...contractError('version_conflict'), field: 'subscriptionSchedule' };
+      }
+      subscriptionSchedule = { ...expected, autoUpdate, intervalSeconds: intervalSeconds ?? expected.intervalSeconds };
+      return { kind: 'saveSubscriptionSchedule', schedule: subscriptionSchedule };
+    }
+    case 'repairSubscription': {
+      const detail = getProfile(action.id);
+      if (action.expected !== detail.summary.draftRevision) throw contractError('version_conflict', true);
+      if (action.identity?.kind === 'paste' && action.identity.value !== 'AGE-SECRET-KEY-ACCEPTED') {
+        throw { ...contractError('permission_denied'), field: 'ageCredential' };
+      }
+      if (!action.url && !action.identity) throw contractError('validation_failed');
+      dataset.repairedSubscription = action.id;
+      return { kind: 'repairSubscription', profile: detail.summary };
     }
     case 'saveRuleProviderFile': throw contractError('permission_denied');
     case 'saveScript': {
@@ -757,15 +867,38 @@ async function writeProfiles(action: ProfileAction): Promise<ProfileWriteReply> 
       emit({ kind: 'applied', config: { ...config, savedRevision: nextRevision() }, core });
       return { kind: 'setEnabled', list: profileList() };
     }
+    case 'reorder': {
+      if (profiles.size !== action.expected.length
+        || [...profiles.keys()].some((id, index) => action.expected[index] !== id)) {
+        throw contractError('version_conflict', true);
+      }
+      if (new Set(action.ids).size !== profiles.size || action.ids.length !== profiles.size
+        || action.ids.some((id) => !profiles.has(id))) throw contractError('validation_failed');
+      const ordered = action.ids.map((id) => [id, getProfile(id)] as const);
+      profiles.clear();
+      for (const [id, profile] of ordered) profiles.set(id, profile);
+      return { kind: 'reorder', list: profileList() };
+    }
+    case 'delete': {
+      if (getProfile(action.id).summary.draftRevision !== action.expected) throw contractError('version_conflict', true);
+      profiles.delete(action.id);
+      enabledIds = enabledIds.filter((id) => id !== action.id);
+      return { kind: 'delete', id: action.id, list: profileList() };
+    }
     case 'apply': {
       const state = await client.readState();
       const { config } = state;
       if (action.revision !== config.savedRevision || action.expected !== (config.runningRevision ?? config.savedRevision)) {
         throw contractError('version_conflict', true);
       }
-      if (state.core.status === 'ready') throw contractError('unsupported_config');
+      if (state.core.status === 'ready' && !applicationRouting) throw contractError('unsupported_config');
       if (!enabledIds.length) throw contractError('validation_failed');
       const receipt = applyReceipt(config, action.revision, 'draftOnly');
+      if (applicationRouting && state.core.status === 'ready') {
+        receipt.effect = 'reload';
+        receipt.runningRevision = action.revision;
+        receipt.activeSourceIds = [...enabledIds];
+      }
       publishApply(state, receipt, enabledIds[0] ?? null);
       return { kind: 'apply', receipt };
     }
@@ -789,6 +922,14 @@ function publishNetwork(state: RuntimeState, receipt: ApplyReceipt) {
 
 async function writeSettings(action: SettingsAction): Promise<SettingsWriteReply> {
   document.documentElement.dataset.settingsCommand = action.kind;
+  if (action.kind === 'setLaunchAtLogin') {
+    if (!settings.loginLaunchStatus) throw contractError('unsupported_config');
+    const status: NonNullable<SettingsState['loginLaunchStatus']> = {
+      kind: action.enabled ? 'registered' : 'disabled',
+    };
+    settings = { ...settings, loginLaunchStatus: status };
+    return { kind: 'setLaunchAtLogin', status };
+  }
   const state = await client.readState();
   if (action.kind === 'confirmReconnect') {
     if (!pendingReconnect || pendingReconnect.savedRevision !== action.revision) {
@@ -809,6 +950,10 @@ async function writeSettings(action: SettingsAction): Promise<SettingsWriteReply
     if (holdsSettings) document.documentElement.dataset.settingsSave = 'conflict';
     throw contractError('version_conflict', true);
   }
+  if (applicationRouting && patch.applicationRules?.rules.some(({ application }) =>
+    application.kind === 'desktopProgram' && application.applicationId === 'blocked.exe')) {
+    throw contractError('permission_denied');
+  }
   if (holdsSettings && shortcut === 'Ctrl+Shift+F8') {
     throw { ...contractError('permission_denied'), field: 'toggleConnectionShortcut' };
   }
@@ -818,6 +963,7 @@ async function writeSettings(action: SettingsAction): Promise<SettingsWriteReply
   const writesNetwork = typeof patch.network?.tun === 'boolean' || typeof patch.network?.systemProxy === 'boolean';
   const revision = nextRevision();
   settings = {
+    ...settings,
     revision,
     appearance: { ...settings.appearance, ...patch.appearance },
     applicationRules: patch.applicationRules ?? settings.applicationRules,
@@ -829,6 +975,11 @@ async function writeSettings(action: SettingsAction): Promise<SettingsWriteReply
   if (holdsSettings) {
     holdSettingsRead = shortcut === 'Ctrl+Shift+F9';
     document.documentElement.dataset.settingsSave = 'saved';
+  }
+  if (patch.applicationRules || patch.network?.overrides) {
+    receipt.effect = 'draftOnly';
+    emit({ kind: 'applied', config: { ...state.config, savedRevision: nextRevision() }, core: state.core });
+    return { kind: 'save', receipt };
   }
   if (!writesNetwork) return { kind: 'save', receipt };
   if (state.core.status !== 'ready') {
@@ -851,6 +1002,130 @@ async function writeSettings(action: SettingsAction): Promise<SettingsWriteReply
 async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
   switch (action.kind) {
     case 'backup': {
+      const cloud = action.action;
+      if (cloud.kind === 'beginSnippetAuthorization') {
+        if (!browserAuthorization) throw contractError('unsupported_config');
+        const challenge = { id: requestId, provider: cloud.provider, retryAfterMs: 100,
+          userCode: cloud.provider === 'github' ? 'TEST-1234' : '' };
+        pendingSnippetAuthorization = { challenge, opened: false };
+        return { kind: 'backup', reply: { kind: 'snippetAuthorization', challenge } };
+      }
+      if (cloud.kind === 'openSnippetAuthorization' || cloud.kind === 'pollSnippetAuthorization'
+        || cloud.kind === 'cancelSnippetAuthorization') {
+        const pending = pendingSnippetAuthorization;
+        const ack = { kind: 'backup', reply: { kind: 'snippetAuthorizationAck', authorization: cloud.authorization } } satisfies WriteReply;
+        if (cloud.kind === 'cancelSnippetAuthorization') {
+          if (pending?.challenge.id === cloud.authorization) pendingSnippetAuthorization = undefined;
+          document.documentElement.dataset.snippetAuthorizationCancelled = '1';
+          return ack;
+        }
+        if (pending?.challenge.id !== cloud.authorization) throw contractError('stale_session');
+        if (cloud.kind === 'openSnippetAuthorization') {
+          pending.opened = true;
+          return ack;
+        }
+        if (!pending.opened) return { kind: 'backup', reply: { kind: 'snippetAuthorization', challenge: { ...pending.challenge } } };
+        if (fixtureName === 'snippetAuthorizationExpired') {
+          throw { ...contractError('permission_denied'), field: 'snippetAuthorizationExpired' };
+        }
+        const id = String(requestId);
+        if (!isCloudAccountId(id)) throw contractError('validation_failed');
+        const account = { id, provider: cloud.provider, login: 'browser-fixture-account' };
+        snippetAccounts[cloud.provider] = account;
+        pendingSnippetAuthorization = undefined;
+        return { kind: 'backup', reply: { kind: 'snippetAccount', provider: cloud.provider, account } };
+      }
+      if (cloud.kind === 'connectSnippet') {
+        const id = String(requestId);
+        if (!isCloudAccountId(id) || cloud.token !== 'test-provider-token') {
+          throw { ...contractError('permission_denied'), field: 'snippetAuthentication' };
+        }
+        if (cloud.expected !== (snippetAccounts[cloud.provider]?.id ?? null)) throw contractError('version_conflict');
+        const account = { id, provider: cloud.provider, login: 'fixture-account' };
+        snippetAccounts[cloud.provider] = account;
+        return { kind: 'backup', reply: { kind: 'snippetAccount', provider: cloud.provider, account } };
+      }
+      if (cloud.kind === 'disconnectSnippet') {
+        if (cloud.account !== snippetAccounts[cloud.provider]?.id) throw contractError('version_conflict');
+        snippetAccounts[cloud.provider] = null;
+        return { kind: 'backup', reply: { kind: 'snippetAccount', provider: cloud.provider, account: null } };
+      }
+      if (cloud.kind === 'listSnippets' || cloud.kind === 'uploadSnippet' || cloud.kind === 'previewSnippet') {
+        const snippetAccount = Object.values(snippetAccounts).find((value) => value?.id === cloud.account);
+        if (!snippetAccount) throw contractError('version_conflict');
+        const backups = remoteSnippets[snippetAccount.provider];
+        if (cloud.kind === 'listSnippets') return {
+          kind: 'backup', reply: { kind: 'snippets', account: cloud.account, backups },
+        };
+        if (cloud.password !== 'fixture backup password') {
+          throw { ...contractError('validation_failed'), field: 'snippetDecryption' };
+        }
+        const target = cloud.kind === 'uploadSnippet' ? cloud.target : cloud.backup;
+        if (target && !backups.some(({ id, updatedAt }) => target.id === id && target.updatedAt === updatedAt)) {
+          throw { ...contractError('version_conflict'), field: 'snippetBackupChanged' };
+        }
+        if (cloud.kind === 'uploadSnippet') {
+          ++snippetWrites;
+          const backup = { id: target?.id ?? `archive${snippetWrites}`,
+            updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, snippetWrites)).toISOString() };
+          remoteSnippets[snippetAccount.provider] = [backup, ...backups.filter(({ id }) => backup.id !== id)];
+          document.documentElement.dataset.snippetWrites = String(snippetWrites);
+          if (cloud.merge && target) document.documentElement.dataset.snippetMerged = target.id;
+          return { kind: 'backup', reply: { kind: 'snippetUploaded', receipt: {
+            account: cloud.account, backup, writtenProfiles: profiles.size, issues: [],
+          } } };
+        }
+      }
+      if (action.action.kind === 'saveWebDav') {
+        const { input } = action.action;
+        if ((input.expected ?? null) !== (webDavAccount?.id ?? null)) {
+          throw contractError('version_conflict');
+        }
+        const id = String(requestId);
+        if (!isCloudAccountId(id)) throw contractError('validation_failed');
+        webDavAccount = { id, baseUrl: input.baseUrl, fileName: input.fileName, username: input.username,
+          hasPassword: input.password == null ? webDavAccount?.hasPassword ?? false : !!input.password };
+        return { kind: 'backup', reply: { kind: 'webDavAccount', account: webDavAccount } };
+      }
+      if (action.action.kind === 'removeWebDav') {
+        if (action.action.account !== webDavAccount?.id) throw contractError('version_conflict');
+        webDavAccount = null;
+        return { kind: 'backup', reply: { kind: 'webDavAccount', account: null } };
+      }
+      if (action.action.kind === 'inspectWebDav') {
+        if (action.action.account !== webDavAccount?.id) throw contractError('version_conflict');
+        const file = webDavVersion ? { etag: `"${webDavVersion}"` } : null;
+        return { kind: 'backup', reply: { kind: 'webDavStatus', account: action.action.account, file } };
+      }
+      if (action.action.kind === 'export' && action.action.destination.kind === 'cloudAccount') {
+        if (action.action.destination.accountId !== webDavAccount?.id) throw contractError('version_conflict');
+        if ((action.action.expectedEtag ?? null) !== (webDavVersion ? `"${webDavVersion}"` : null)) {
+          throw { ...contractError('version_conflict'), field: 'webDavBackupChanged' };
+        }
+        document.documentElement.dataset.webDavUploads = String(++webDavVersion);
+        return { kind: 'backup', reply: { kind: 'export', receipt: {
+          writtenProfiles: profiles.size, destination: action.action.destination,
+        } } };
+      }
+      if (action.action.kind === 'exportLocal') {
+        const options = new URLSearchParams(location.search);
+        if (options.has('cancelBackup')) {
+          return { kind: 'backup', reply: { kind: 'exportCancelled' } };
+        }
+        const grant = '3a13cc57-91c5-4fc3-b56c-74ebb6c7910b';
+        if (!isFileGrant(grant)) throw new Error('Invalid backup destination fixture');
+        const omit = options.has('omitBackupProfile');
+        const issues = omit ? [{
+          ...contractError('unsupported_config'), field: 'backupProfileOmitted', profile_id: hongKong.group.sourceId,
+        }] : [{
+          ...contractError('permission_denied'), field: 'backupAgeIdentity', profile_id: tokyo.group.sourceId,
+        }];
+        return { kind: 'backup', reply: { kind: 'export', receipt: {
+          writtenProfiles: profiles.size - Number(omit),
+          destination: { kind: 'localFile', grant },
+          issues,
+        } } };
+      }
       const previewId = '43e2c7ba-de31-4a35-935e-0272b91be083';
       if (!isRestorePreviewId(previewId)) throw new Error('Invalid restore fixture');
       const ids = [hongKong.group.sourceId, tokyo.group.sourceId];
@@ -858,7 +1133,9 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       const presetIssue = { ...contractError('unsupported_config'), field: 'legacyUserAgentPresetsInvalid' };
       const tlsConsent = { ...contractError('permission_denied'), field: 'legacyCertificateConsent' };
       const themeIssue = (field: string) => ({ ...contractError('unsupported_config'), field });
-      if (action.action.kind === 'preview' && action.action.source.kind === 'localFile') {
+      if (action.action.kind === 'previewSnippet' || (action.action.kind === 'preview'
+        && (action.action.source.kind === 'localFile'
+          || (webDavVersion > 0 && action.action.source.accountId === webDavAccount?.id)))) {
         const { scope, policy } = action.action;
         const settingsIssues = legacyAppearance
           ? [themeIssue(settings.appearance.theme ? 'legacyThemeExisting' : 'legacyThemeAvailable')]
@@ -892,7 +1169,37 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       throw contractError('unsupported_config');
     }
     case 'native':
-      if (action.action.kind === 'selectScriptFile' && (fixtureName === 'scriptPreview' || fixtureName === 'scriptPending')) {
+      if (fixtureName === 'profileTransfer' && action.action.kind === 'showSubscriptionQr') {
+        const { id } = action.action;
+        if (id !== subscriptionSchedule.id) throw contractError('validation_failed');
+        if (new URLSearchParams(location.search).has('longQrLink')) {
+          throw { ...contractError('validation_failed'), field: 'subscriptionQrSize' };
+        }
+        const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3iYAAAAASUVORK5CYII=';
+        return { kind: 'native', reply: { kind: 'subscriptionQr', id, png } };
+      }
+      if (fixtureName === 'profileTransfer' && action.action.kind === 'copySubscriptionLink') {
+        const { id } = action.action;
+        document.documentElement.dataset.copiedProfile = id;
+        return { kind: 'native', reply: { kind: 'subscriptionLinkCopied', id } };
+      }
+      if (fixtureName === 'profileTransfer' && action.action.kind === 'exportProfile') {
+        const { id, expected } = action.action;
+        if (getProfile(id).summary.draftRevision !== expected) throw contractError('version_conflict', true);
+        const dataset = document.documentElement.dataset;
+        const saved = dataset.exportedProfile === 'cancelled';
+        dataset.exportedProfile = saved ? id : 'cancelled';
+        return { kind: 'native', reply: { kind: 'profileExported', id, saved } };
+      }
+      if (action.action.kind === 'scanQrImage' && fixtureName === 'qrImport') {
+        const dataset = document.documentElement.dataset;
+        const last = dataset.qrPicker;
+        dataset.qrPicker = last === undefined ? 'cancelled' : last === 'cancelled' ? 'invalid' : 'selected';
+        if (dataset.qrPicker === 'invalid') throw { ...contractError('validation_failed'), field: 'qrImage' };
+        return { kind: 'native', reply: { kind: 'qr', content: last ? 'https://qr-import.test/subscription' : null } };
+      }
+      if (action.action.kind === 'selectScriptFile' &&
+        (fixtureName === 'scriptPreview' || fixtureName === 'scriptPending' || fixtureName === 'profileResources')) {
         const grant = crypto.randomUUID();
         if (!isFileGrant(grant)) throw new Error('Invalid script grant fixture');
         scriptGrants.set(grant, action.action.saveFor ?? null);
@@ -912,14 +1219,17 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       return { kind: 'runtime', reply: await writeRuntime(requestId, action.action) };
     case 'profiles':
       if (action.action.kind === 'import' && fixtureName === 'ageImport') {
+        const { ageIdentity, items, label } = action.action;
         const dataset = document.documentElement.dataset;
         const retry = dataset.importRequest === requestId;
         dataset.importRequest = requestId;
-        const profile = getProfile(hongKong.group.sourceId).summary;
-        return { kind: 'profiles', reply: { kind: 'import', results: action.action.items.map((_, index) =>
-          index === 0 || retry ? { kind: 'imported', profile } :
+        const detail = getProfile(hongKong.group.sourceId);
+        const profile = label ? { ...detail.summary, label } : detail.summary;
+        const pastedKey = new URLSearchParams(location.search).has('pasteIdentity');
+        return { kind: 'profiles', reply: { kind: 'import', results: items.map((_, index) =>
+          (pastedKey ? ageIdentity === 'AGE-SECRET-KEY-FIXTURE' : index === 0 || retry) ? { kind: 'imported', profile } :
             { kind: 'failed', error: {
-              ...contractError(index === 1 ? 'validation_failed' : 'permission_denied'),
+              ...contractError(!pastedKey && index === 1 ? 'validation_failed' : 'permission_denied'),
               field: 'ageCredential',
             } }) } };
       }

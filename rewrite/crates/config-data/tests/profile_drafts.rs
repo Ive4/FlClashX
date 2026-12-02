@@ -6,7 +6,8 @@ use flclash_config_data::{
 use flclash_contracts::{
     config::{
         ApplicationRoute, ApplicationRules, ApplyEffect, ApplyReceipt, ConfigFormat, ImportItem,
-        DnsOverrides, NetworkSettings, ProfileDraft, ProfileInputs, ResourceKind, ResourceRef, SettingsOverrides, SettingsPatch,
+        DnsOverrides, NetworkSettings, ProfileDraft, ProfileInputs, ResourceKind, ResourceRef,
+        SettingsOverrides, SettingsPatch,
     },
     model::{
         AppError, CredentialRef, ErrorCode, FileGrant, ProfileId, ProfileRevision, ProviderRef,
@@ -50,10 +51,10 @@ fn preview_selects_the_saved_draft_of_a_disabled_source_without_mutating_apply_s
     store.save_draft(target.clone(), old.clone(), draft("Disabled", REFRESHED)).unwrap();
     let revision = store.detail(&target).unwrap().summary.draft_revision;
     let before = store.profile_config_revisions().unwrap();
-    let inputs = store.preview_candidate(&target, &revision, application_rules()).unwrap();
+    let inputs = store.preview_candidate(&target, &revision).unwrap();
     assert_eq!(inputs.enabled_ids, vec![target.clone()]);
     assert_eq!(inputs.sources[0].content, REFRESHED);
-    let stale = store.preview_candidate(&target, &old, application_rules()).err().unwrap();
+    let stale = store.preview_candidate(&target, &old).err().unwrap();
     assert_eq!(stale.code, ErrorCode::VersionConflict);
     assert_eq!(store.profile_config_revisions().unwrap(), before);
     assert_eq!(store.profile_list().unwrap().enabled_ids, vec![selected]);
@@ -84,6 +85,7 @@ impl ProfileIo for FixtureIo {
             body: Box::new(Cursor::new(respond().as_bytes())),
             disposition: None,
             subscription_userinfo: None,
+            profile_title: None,
         })
     }
 
@@ -794,7 +796,7 @@ fn stopped_apply_cannot_approve_a_checked_revision_after_a_refresh() {
         .unwrap();
     let saved = store.profile_config_revisions().unwrap().0;
     let (candidate, authored) = store
-        .stopped_apply_candidate(&saved, SettingsOverrides::default(), application_rules())
+        .stopped_apply_candidate(&saved, SettingsOverrides::default())
         .unwrap();
     assert_eq!(authored, std::slice::from_ref(&id));
     assert_eq!(candidate.sources[0].revision, draft_revision);
@@ -823,11 +825,7 @@ fn stopped_apply_cannot_approve_a_checked_revision_after_a_refresh() {
     assert_ne!(refreshed, saved);
     receipt.saved_revision = refreshed.clone();
     let (checked, _) = store
-        .stopped_apply_candidate(
-            &refreshed,
-            SettingsOverrides::default(),
-            application_rules(),
-        )
+        .stopped_apply_candidate(&refreshed, SettingsOverrides::default())
         .unwrap();
     assert_eq!(checked.sources, candidate.sources);
     store
@@ -836,7 +834,7 @@ fn stopped_apply_cannot_approve_a_checked_revision_after_a_refresh() {
     drop(store);
     let reopened = fixture.open();
     let applied = reopened
-        .applied_inputs(SettingsOverrides::default(), application_rules())
+        .applied_inputs(SettingsOverrides::default())
         .unwrap()
         .unwrap();
     assert_eq!(applied.sources, candidate.sources);
@@ -844,6 +842,55 @@ fn stopped_apply_cannot_approve_a_checked_revision_after_a_refresh() {
         reopened.config_source(&id).unwrap().unwrap().content,
         REFRESHED
     );
+}
+
+#[test]
+fn subscription_list_writes_preserve_selection_and_invalidate_a_removed_applied_source() {
+    let fixture = Fixture::new();
+    let store = fixture.open();
+    let first = fixture.seed_remote(&store);
+    let second = store
+        .register_remote("Second", RemoteSubscription::new("https://second.example.invalid/config".into()))
+        .unwrap().id;
+    let selected = [first.clone(), second.clone()];
+    let ordered = [second.clone(), first.clone()];
+    store.set_enabled(&selected).unwrap();
+
+    let reorder = store.reorder_request(request(100), &selected, &ordered).unwrap();
+    let ProfileWriteReply::Reorder { list } = &reorder else { panic!("expected reordered list") };
+    assert!(list.profiles.iter().map(|profile| &profile.id).eq(&ordered));
+    assert_eq!(list.enabled_ids, selected);
+    let error = store.reorder_request(request(101), &selected, &ordered).unwrap_err();
+    assert_eq!(error.code, ErrorCode::VersionConflict);
+    let saved = store.profile_config_revisions().unwrap().0;
+    let receipt = ApplyReceipt {
+        saved_revision: saved.clone(),
+        effect: ApplyEffect::DraftOnly,
+        running_revision: None,
+        active_source_ids: Vec::new(),
+        issues: Vec::new(),
+    };
+    store.apply_enabled_request(request(102), &saved, &receipt).unwrap();
+    assert_eq!(store.profile_boot_state().unwrap().1.unwrap().0, first);
+
+    let expected = &list.profiles[1].draft_revision;
+    let stale = store.delete_request(request(103), first.clone(), &revision("999")).unwrap_err();
+    assert_eq!(stale.code, ErrorCode::VersionConflict);
+    assert_eq!(store.profile_boot_state().unwrap().1.unwrap().0, first);
+    let deleted = store.delete_request(request(104), first.clone(), expected).unwrap();
+    let (ProfileWriteReply::Delete { id, list }, true) = &deleted else {
+        panic!("expected prepared configuration to be invalidated")
+    };
+    assert_eq!(id, &first);
+    assert_eq!(list.enabled_ids, [second.clone()]);
+    assert!(list.profiles.iter().map(|profile| &profile.id).eq([&second]));
+
+    drop(store);
+    let reopened = fixture.open();
+    assert!(reopened.profile_boot_state().unwrap().1.is_none());
+    assert!(reopened.applied_inputs(SettingsOverrides::default()).unwrap().is_none());
+    assert_eq!(reopened.delete_request(request(104), first, expected).unwrap(), deleted);
+    assert_eq!(reopened.reorder_request(request(100), &selected, &ordered).unwrap(), reorder);
 }
 
 #[test]
@@ -900,23 +947,23 @@ fn network_overrides_are_applied_only_with_the_selected_configuration_revision()
     let reopened = fixture.open();
     assert_eq!(reopened.settings().unwrap().network.overrides, Some(overrides.clone()));
     assert_eq!(
-        reopened.applied_inputs(SettingsOverrides::default(), application_rules()).unwrap().unwrap().overrides,
+        reopened.applied_inputs(SettingsOverrides::default()).unwrap().unwrap().overrides,
         SettingsOverrides::default(),
     );
-    let (candidate, _) = reopened.stopped_apply_candidate(&saved, SettingsOverrides::default(), application_rules()).unwrap();
+    let (candidate, _) = reopened.stopped_apply_candidate(&saved, SettingsOverrides::default()).unwrap();
     assert_eq!(candidate.overrides, overrides);
     reopened.apply_enabled_request(request(103), &saved, &receipt(saved.clone())).unwrap();
     drop(reopened);
 
     let reopened = fixture.open();
-    assert_eq!(reopened.applied_inputs(SettingsOverrides::default(), application_rules()).unwrap().unwrap().overrides, overrides);
+    assert_eq!(reopened.applied_inputs(SettingsOverrides::default()).unwrap().unwrap().overrides, overrides);
     assert_eq!(save(&reopened, 104, SettingsOverrides::default()).unwrap().effect, ApplyEffect::DraftOnly);
     assert_eq!(reopened.settings().unwrap().network.overrides, None);
-    assert_eq!(reopened.applied_inputs(SettingsOverrides::default(), application_rules()).unwrap().unwrap().overrides, overrides);
+    assert_eq!(reopened.applied_inputs(SettingsOverrides::default()).unwrap().unwrap().overrides, overrides);
     let cleared = reopened.profile_config_revisions().unwrap().0;
     reopened.apply_enabled_request(request(105), &cleared, &receipt(cleared.clone())).unwrap();
     assert_eq!(
-        reopened.applied_inputs(SettingsOverrides::default(), application_rules()).unwrap().unwrap().overrides,
+        reopened.applied_inputs(SettingsOverrides::default()).unwrap().unwrap().overrides,
         SettingsOverrides::default(),
     );
 }
@@ -1038,12 +1085,12 @@ fn an_upgraded_draft_with_a_pruned_editor_seed_requires_confirmation() {
         Some(receipt)
     );
     let old_inputs = upgraded
-        .applied_inputs(SettingsOverrides::default(), application_rules())
+        .applied_inputs(SettingsOverrides::default())
         .unwrap()
         .unwrap();
     assert_eq!(old_inputs.sources[0].content, ORIGINAL);
     let error = upgraded
-        .stopped_apply_candidate(&saved, SettingsOverrides::default(), application_rules())
+        .stopped_apply_candidate(&saved, SettingsOverrides::default())
         .err()
         .unwrap();
     assert_error(
@@ -1071,11 +1118,7 @@ fn an_upgraded_draft_with_a_pruned_editor_seed_requires_confirmation() {
     assert_ne!(confirmed, saved);
     assert_eq!(applied, Some(approved));
     let (candidate, authored) = upgraded
-        .stopped_apply_candidate(
-            &confirmed,
-            SettingsOverrides::default(),
-            application_rules(),
-        )
+        .stopped_apply_candidate(&confirmed, SettingsOverrides::default())
         .unwrap();
     assert_eq!(candidate.sources[0].content, edited);
     assert_eq!(authored, [id]);
@@ -1129,7 +1172,7 @@ fn protected_proxy_template_can_be_saved_without_resolving_its_password() {
     store.set_enabled(std::slice::from_ref(&id)).unwrap();
     let revision = store.profile_config_revisions().unwrap().0;
     let error = store
-        .stopped_apply_candidate(&revision, SettingsOverrides::default(), application_rules())
+        .stopped_apply_candidate(&revision, SettingsOverrides::default())
         .err()
         .unwrap();
     assert_error(error, ErrorCode::UnsupportedConfig, "password", &id, false);
@@ -1157,6 +1200,9 @@ fn encrypted_cache_stays_opaque_to_the_editor() {
     let detail = store.detail(&id).unwrap();
     assert!(detail.draft.content.is_empty());
     assert_eq!(detail.issues.len(), 1);
+    let (_, extension, bytes) = store.export_profile(&id, &detail.summary.draft_revision).unwrap();
+    assert_eq!(extension, "age");
+    assert_eq!(bytes.as_slice(), ENCRYPTED.as_bytes());
     assert_error(
         detail.issues[0].clone(),
         ErrorCode::PermissionDenied,
@@ -1172,7 +1218,11 @@ fn encrypted_cache_stays_opaque_to_the_editor() {
         )
         .unwrap();
     assert_eq!(fixture.io.credential_reads.load(Ordering::Relaxed), 1);
-    assert_eq!(store.detail(&id).unwrap().draft.content, "rules: []\n");
+    let detail = store.detail(&id).unwrap();
+    assert_eq!(detail.draft.content, "rules: []\n");
+    let (label, extension, bytes) = store.export_profile(&id, &detail.summary.draft_revision).unwrap();
+    assert_eq!((label.as_str(), extension, bytes.as_slice()), ("Separate", "yaml", b"rules: []\n".as_slice()));
+    assert_eq!(fixture.io.credential_reads.load(Ordering::Relaxed), 1);
     assert_eq!(
         store.cache(&id).unwrap().unwrap().original,
         ENCRYPTED.as_bytes()
@@ -1181,7 +1231,7 @@ fn encrypted_cache_stays_opaque_to_the_editor() {
     store.set_enabled(std::slice::from_ref(&id)).unwrap();
     let revision = store.profile_config_revisions().unwrap().0;
     let error = store
-        .stopped_apply_candidate(&revision, SettingsOverrides::default(), application_rules())
+        .stopped_apply_candidate(&revision, SettingsOverrides::default())
         .err()
         .unwrap();
     assert_error(

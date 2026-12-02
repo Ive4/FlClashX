@@ -1,6 +1,6 @@
 use crate::sniffer::SnifferRuntime;
 use base64::Engine;
-use meow_common::{with_dial_timeout, AuthConfig, ConnType, Metadata, Network};
+use meow_common::{conn_notes::ConnNotes, with_dial_timeout, AuthConfig, ConnType, Metadata, Network};
 use meow_tunnel::{
     copy_bidirectional_buf_tracked, route_inbound_tcp, MatchedRule, ResolvedTarget, Tunnel,
     RELAY_BUF_SIZE,
@@ -211,7 +211,10 @@ async fn handle_http_inner(
         // path re-emits them to the remote before the bidirectional copy.
         let inner = tunnel.inner();
         route_inbound_tcp(inner, stream, metadata, &leftover).await;
-    } else {
+        return Ok(());
+    }
+
+    let forward_plain_http = async {
         // Plain HTTP proxy (GET/POST/etc via proxy)
         let url = target;
         let (host, port) = parse_url_host_port(url);
@@ -379,9 +382,9 @@ async fn handle_http_inner(
             .await
             .unwrap_or(Ok(()))?;
         // _guard drops here, removing the entry from Statistics.
-    }
-
-    Ok(())
+        Ok(())
+    };
+    ConnNotes::scope(tunnel.inner().connection_notes(), forward_plain_http).await
 }
 
 /// Locate `b"\r\n\r\n"` in `buf` and return the index of the first `\r`.

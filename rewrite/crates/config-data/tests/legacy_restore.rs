@@ -84,6 +84,7 @@ impl ProfileIo for FixtureIo {
             body: Box::new(Cursor::new(bytes)),
             disposition: None,
             subscription_userinfo: None,
+            profile_title: None,
         })
     }
 
@@ -404,6 +405,226 @@ fn missing_key_keeps_ciphertext_and_existing_manual_refresh_recovers() {
         receipt
     );
     assert!(store.metadata(&id).unwrap().last_error.is_none());
+}
+
+#[test]
+fn local_backup_preserves_encrypted_subscriptions_without_shipping_identity_or_basic_credentials() {
+    let (legacy, db) = Legacy::new();
+    legacy.classic(&db);
+    legacy.hybrid(&db, Some(HYBRID_KEY));
+    drop(db);
+    let origin = tempdir().unwrap();
+    let origin_io = Arc::new(FixtureIo::default());
+    let source = store(&origin.path().join("profiles.sqlite3"), &origin_io);
+    source
+        .migrate_legacy_age_profiles(request(140), &legacy.stage())
+        .unwrap();
+
+    let mut export = Cursor::new(Vec::new());
+    let (written, issues) = source.write_local_backup(&mut export).unwrap();
+    assert_eq!(written, 1);
+    assert!(issues.iter().any(
+        |issue| issue.field.as_deref() == Some("backupProfileOmitted")
+            && issue.profile_id.as_ref() == Some(&id(CLASSIC_ID))
+    ));
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue.field.as_deref() == Some("backupAgeIdentity")
+                && issue.profile_id.as_ref() == Some(&id(HYBRID_ID)))
+    );
+    let bytes = export.into_inner();
+    for secret in [
+        CLASSIC_KEY.trim(),
+        HYBRID_KEY.trim(),
+        "legacy-password",
+        "mixed-port: 17890",
+    ] {
+        assert!(
+            !bytes
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes())
+        );
+    }
+    for reference in origin_io.0.lock().unwrap().entries.keys() {
+        let token = reference.0.to_string();
+        assert!(
+            !bytes
+                .windows(token.len())
+                .any(|window| window == token.as_bytes())
+        );
+    }
+    let archive = LegacyArchive::read(Cursor::new(bytes)).unwrap();
+    assert_eq!(
+        fs::read(
+            archive
+                .directory()
+                .join("profiles")
+                .join(format!("{HYBRID_ID}.yaml"))
+        )
+        .unwrap(),
+        HYBRID,
+    );
+    let staged = LegacyAgeMigration::stage_archive(&archive, codec()).unwrap();
+    let preview = staged.preview();
+    assert_eq!(preview.profiles.len(), 1);
+    assert!(preview.profiles[0].needs_age_identity);
+
+    let destination = tempdir().unwrap();
+    let destination_io = Arc::new(FixtureIo::default());
+    let restored = store(
+        &destination.path().join("profiles.sqlite3"),
+        &destination_io,
+    );
+    let revision = restored.profile_config_revisions().unwrap().0;
+    let restore = RestoreRequest {
+        preview_id: RestorePreviewId(request(141).0),
+        policy: ConflictPolicy::KeepExisting,
+        scope: RestoreScope {
+            profiles: true,
+            settings: false,
+            application_rules: false,
+        },
+        application_rule_sync_mode: ApplicationRuleSyncMode::LocalOnly,
+        allow_unverified_subscription_tls: false,
+    };
+    let receipt = restored
+        .restore_legacy_age_profiles(request(142), &restore, &staged, Some(&revision), None)
+        .unwrap();
+    let id = id(HYBRID_ID);
+    assert_eq!(receipt.restored_profile_ids, [id.clone()]);
+    assert!(
+        receipt
+            .issues
+            .iter()
+            .any(|issue| issue.field.as_deref() == Some("ageCredential"))
+    );
+    assert!(destination_io.0.lock().unwrap().entries.is_empty());
+    assert_eq!(restored.cache(&id).unwrap().unwrap().original, HYBRID);
+    assert_eq!(
+        restored
+            .write_local_backup(Cursor::new(Vec::new()))
+            .unwrap()
+            .0,
+        1
+    );
+
+    let key = |_: usize| Ok(ImportIdentity::New(Zeroizing::new(HYBRID_KEY.into())));
+    let refresh = restored
+        .refresh_request_selecting_identity(request(143), vec![id.clone()], Some(&key))
+        .unwrap();
+    assert_eq!(refresh[0].status, RefreshStatus::Updated);
+    assert!(
+        restored
+            .config_source(&id)
+            .unwrap()
+            .unwrap()
+            .content
+            .contains("mixed-port: 17890")
+    );
+}
+
+#[test]
+fn snippet_envelope_accepts_existing_ciphertext_and_rejects_a_wrong_password() {
+    use flclash_profile_codec::backup_envelope::{decrypt, encrypt};
+
+    let old = br#"{"app":"FlClashX","schema":2,"compression":"tar+xz","cipher":"AES-256-GCM","kdf":"PBKDF2-SHA256","iterations":600000,"salt":"MlA5KNxNMyJBA+t0hrcAKg==","nonce":"ZN4RZpyWQ3Xad4zo","mac":"mjwHnpj5V8dEBQGfRLzODw==","ciphertext":"EXDrQJJqdRc2LRvmlzIRki92PLWnNDJfZqxB+8n5DbhB9zc="}"#;
+    let plain = b"legacy backup compatibility fixture";
+    let password = "local test fixture password";
+    assert_eq!(decrypt(old, password).unwrap(), plain);
+    assert_eq!(decrypt(old, "wrong fixture password"), Err("decryption"));
+    let encrypted = encrypt(plain, password).unwrap();
+    assert_eq!(decrypt(&encrypted, password).unwrap(), plain);
+    assert_ne!(encrypted, encrypt(plain, password).unwrap());
+}
+
+#[test]
+fn snippet_backup_writes_a_legacy_tar_xz_and_preserves_encrypted_subscriptions() {
+    let (legacy, db) = Legacy::new();
+    legacy.classic(&db);
+    legacy.hybrid(&db, Some(HYBRID_KEY));
+    drop(db);
+    let origin = tempdir().unwrap();
+    let io = Arc::new(FixtureIo::default());
+    let source = store(&origin.path().join("profiles.sqlite3"), &io);
+    source
+        .migrate_legacy_age_profiles(request(144), &legacy.stage())
+        .unwrap();
+
+    let mut bytes = Vec::new();
+    let (written, issues) = source.write_snippet_backup(&mut bytes).unwrap();
+    assert_eq!(written, 1);
+    assert!(bytes.starts_with(b"\xfd7zXZ\0"));
+    assert!(issues.iter().any(|issue| issue.field.as_deref() == Some("backupAgeIdentity")));
+    let archive = LegacyArchive::read(Cursor::new(bytes)).unwrap();
+    let database = Connection::open(archive.directory().join("database.sqlite")).unwrap();
+    let (version, extend_type, selected_map, subscription_info): (i64, String, String, String) = database
+        .query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version), extend_type, selected_map, subscription_info
+             FROM profiles WHERE id = ?1",
+            [HYBRID_ID],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (version, extend_type.as_str(), selected_map.as_str()),
+        (23, "standard", "{}"),
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&subscription_info).unwrap(),
+        serde_json::json!({"upload":5,"download":10,"total":100,"expire":0}),
+    );
+    drop(database);
+    let staged = LegacyAgeMigration::stage_archive(&archive, codec()).unwrap();
+    let preview = staged.preview();
+    assert_eq!(preview.profiles.len(), 1);
+    assert!(preview.profiles[0].needs_age_identity);
+    assert_eq!(
+        fs::read(archive.directory().join("profiles").join(format!("{HYBRID_ID}.yaml"))).unwrap(),
+        HYBRID,
+    );
+}
+
+#[test]
+fn snippet_accounts_are_independent_and_store_credentials_in_the_vault() {
+    use flclash_contracts::backup::SnippetProvider::{Gitee, Github};
+
+    let home = tempdir().unwrap();
+    let io = Arc::new(FixtureIo::default());
+    let path = home.path().join("profiles.sqlite3");
+    let db = store(&path, &io);
+    let github = db
+        .save_snippet_account(request(153), Github, None, 42, "github-user".into(), "github-fixture-token")
+        .unwrap();
+    let gitee = db
+        .save_snippet_account(request(154), Gitee, None, 77, "gitee-user".into(), "gitee-fixture-token")
+        .unwrap();
+    assert_eq!(db.snippet_account(Github).unwrap(), Some(github.clone()));
+    assert_eq!(db.snippet_account(Gitee).unwrap(), Some(gitee.clone()));
+    drop(db);
+    let sqlite = fs::read(&path).unwrap();
+    for token in ["github-fixture-token", "gitee-fixture-token"] {
+        assert!(!sqlite.windows(token.len()).any(|bytes| bytes == token.as_bytes()));
+    }
+    let db = store(&path, &io);
+    let (_, owner, token) = db.snippet_connection(&github.id).unwrap();
+    assert_eq!((owner, token.as_str()), (42, "github-fixture-token"));
+    assert_eq!(
+        db.remove_snippet_account(request(155), Gitee, &github.id).unwrap_err().code,
+        ErrorCode::VersionConflict,
+    );
+    let replacement = db
+        .save_snippet_account(request(156), Github, Some(github.id.clone()), 42,
+            "github-user".into(), "github-replaced-fixture-token")
+        .unwrap();
+    assert_eq!(db.snippet_connection(&github.id).unwrap_err().code, ErrorCode::VersionConflict);
+    db.remove_snippet_account(request(157), Github, &replacement.id).unwrap();
+    db.remove_snippet_account(request(157), Github, &replacement.id).unwrap();
+    assert_eq!(db.snippet_account(Github).unwrap(), None);
+    db.update_snippet_token(&gitee.id, "gitee-refreshed-fixture-token").unwrap();
+    assert_eq!(db.snippet_connection(&gitee.id).unwrap().2.as_str(), "gitee-refreshed-fixture-token");
+    assert_eq!(db.snippet_account(Gitee).unwrap(), Some(gitee));
+    assert_eq!(io.0.lock().unwrap().entries.len(), 1);
 }
 
 #[test]

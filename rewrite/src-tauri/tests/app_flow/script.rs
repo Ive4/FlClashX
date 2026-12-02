@@ -101,6 +101,13 @@ fn script_snapshot_is_explicit_revision_fenced_and_durable() {
     let script_revision = &saved["reply"]["scriptRevision"];
     assert_eq!(detail(&window)["savedScriptRevision"], *script_revision);
     assert_eq!(detail(&window)["draft"], original["draft"]);
+    let resources = |window: &WebviewWindow<MockRuntime>| {
+        read(window, "profiles", json!({"kind":"resources","id":id})).unwrap()["reply"]["resources"]
+            .clone()
+    };
+    assert_eq!(resources(&window), json!({
+        "id": id, "files": [], "savedScriptRevision": script_revision,
+    }));
     block_on(service.shutdown()).unwrap();
     window.destroy().unwrap();
     drop((window, app, service));
@@ -109,6 +116,7 @@ fn script_snapshot_is_explicit_revision_fenced_and_durable() {
     let (_app, window, service) = profile_window(home.path(), dialogs);
     assert_eq!(write(&window, 955, "profiles", request).unwrap(), saved);
     assert_eq!(detail(&window)["savedScriptRevision"], *script_revision);
+    assert_eq!(resources(&window)["savedScriptRevision"], *script_revision);
     let run = json!({"kind":"previewSavedScript","id":id,"expected":expected,"scriptRevision":script_revision,"content":yaml});
     assert_eq!(
         write(&window, 956, "profiles", run.clone()).unwrap_err()["field"],

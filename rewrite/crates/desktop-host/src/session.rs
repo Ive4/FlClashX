@@ -714,6 +714,14 @@ impl DesktopHost {
     }
 
     pub fn publish_saved_profile_revision(&self, revision: ProfileRevision) {
+        self.publish_profile_revision(revision, false);
+    }
+
+    pub fn invalidate_applied_profile_revision(&self, revision: ProfileRevision) {
+        self.publish_profile_revision(revision, true);
+    }
+
+    fn publish_profile_revision(&self, revision: ProfileRevision, invalidated: bool) {
         let shared = self.shared();
         let mut state = shared.state();
         let mut config = state.snapshot.state.config.clone();
@@ -725,6 +733,12 @@ impl DesktopHost {
             return;
         }
         config.saved_revision = Some(revision);
+        if invalidated {
+            config.latest_apply = None;
+            if config.running_revision.is_none() {
+                config.primary_profile = None;
+            }
+        }
         let core = state.snapshot.state.core.clone();
         state.publish(
             &shared.events,

@@ -97,6 +97,47 @@ pub struct LocalProxy {
     pub password: Option<String>,
 }
 
+impl LocalProxy {
+    pub fn from_address(
+        label: String,
+        address: &str,
+        username: Option<String>,
+    ) -> Result<Self, AppError> {
+        let address = address.trim();
+        let address = if address.contains("://") {
+            Cow::Borrowed(address)
+        } else {
+            Cow::Owned(format!("http://{address}"))
+        };
+        let url = Url::parse(&address).map_err(|_| invalid("address"))?;
+        let kind = match url.scheme() {
+            "http" => LocalProxyKind::Http,
+            "https" => LocalProxyKind::Https,
+            "socks5" => LocalProxyKind::Socks5,
+            _ => return Err(invalid("address")),
+        };
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || !matches!(url.path(), "" | "/")
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(invalid("address"));
+        }
+        Ok(Self {
+            label,
+            kind,
+            host: url.host_str().ok_or_else(|| invalid("address"))?.into(),
+            port: url
+                .port_or_known_default()
+                .filter(|port| *port != 0)
+                .ok_or_else(|| invalid("address"))?,
+            username,
+            password: None,
+        })
+    }
+}
+
 enum ImportSource<'a> {
     Remote(RemoteSubscription),
     Share(Cow<'a, str>),
@@ -128,9 +169,14 @@ impl ProfileStore {
         &self,
         id: RequestId,
         items: Vec<ImportItem>,
+        label: Option<String>,
         select: &dyn Fn(usize) -> Result<ImportIdentity, SourceAccessError>,
     ) -> Result<Vec<ImportOutcome>, AppError> {
-        let options = vec![ImportOptions::default(); items.len().min(MAX_BATCH_ITEMS)];
+        if label.is_some() && items.len() != 1 {
+            return Err(invalid("label"));
+        }
+        let option = ImportOptions { label, ..ImportOptions::default() };
+        let options = vec![option; items.len().min(MAX_BATCH_ITEMS)];
         self.import_batch(id, items, options, Some(select))
     }
 
@@ -273,16 +319,18 @@ impl ProfileStore {
                     };
                     error.app_error("fileGrant")
                 })?;
-                let label =
-                    file_label(&file.display_name).unwrap_or_else(|| "Local profile".into());
                 let bytes = bounded_read(file.body, SourceAccessError::Invalid, "fileGrant")?;
                 let cache = validate(bytes, None, false, vec![])?;
+                let label = cache.suggested_label.clone()
+                    .or_else(|| file_label(&file.display_name))
+                    .unwrap_or_else(|| "Local profile".into());
                 (label, SourceKind::Local, cache)
             }
             ImportSource::Item(ImportItem::Text { content }) => {
                 check_size(content.len())?;
                 let cache = validate(content.as_bytes().to_vec(), None, false, vec![])?;
-                ("Clipboard".into(), SourceKind::Local, cache)
+                let label = cache.suggested_label.clone().unwrap_or_else(|| "Clipboard".into());
+                (label, SourceKind::Local, cache)
             }
             ImportSource::Item(ImportItem::Draft { draft }) => {
                 check_size(draft.content.len())?;
@@ -410,20 +458,7 @@ fn import_source<'a>(
         }
         _ => return Ok(ImportSource::Item(item)),
     };
-    check_size(text.len())?;
-    let text = if is_deep_link(text) {
-        let deep_link = Url::parse(text).map_err(|_| invalid("url"))?;
-        if deep_link.host_str() != Some("install-config") {
-            return Err(invalid("url"));
-        }
-        let target = deep_link
-            .query_pairs()
-            .find_map(|(key, value)| (key == "url").then_some(value))
-            .ok_or_else(|| invalid("url"))?;
-        Cow::Owned(target.trim().to_owned())
-    } else {
-        Cow::Borrowed(text)
-    };
+    let text = unwrap_subscription_link(text)?;
     match link_scheme(&text).map(str::to_ascii_lowercase).as_deref() {
         Some("http" | "https" | "ftp") => {
             let mut remote = RemoteSubscription::new(remote_url(&text)?.into());
@@ -432,6 +467,23 @@ fn import_source<'a>(
         }
         Some("clash" | "clashmeta" | "flclash") | None => Err(invalid("url")),
         Some(_) => Ok(ImportSource::Share(text)),
+    }
+}
+
+pub(crate) fn unwrap_subscription_link(text: &str) -> Result<Cow<'_, str>, AppError> {
+    check_size(text.len())?;
+    if is_deep_link(text) {
+        let deep_link = Url::parse(text).map_err(|_| invalid("url"))?;
+        if deep_link.host_str() != Some("install-config") {
+            return Err(invalid("url"));
+        }
+        let target = deep_link
+            .query_pairs()
+            .find_map(|(key, value)| (key == "url").then_some(value))
+            .ok_or_else(|| invalid("url"))?;
+        Ok(Cow::Owned(target.trim().to_owned()))
+    } else {
+        Ok(Cow::Borrowed(text))
     }
 }
 

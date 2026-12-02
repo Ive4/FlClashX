@@ -1,11 +1,64 @@
+.node-source,
+.node-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.node-source > svg,
+.node-search > svg {
+  flex: none;
+  color: var(--ios-muted);
+}
+
+.node-source .ios-field {
+  width: auto;
+  min-inline-size: 0;
+  max-inline-size: calc(100% - 24px);
+}
+
+.node-search {
+  min-block-size: var(--ios-hit);
+  padding-inline: 12px;
+  border-radius: var(--ios-control-radius);
+  corner-shape: squircle;
+  background: var(--ios-secondary);
+}
+
+.node-search:focus-within {
+  outline: 2px solid var(--ios-accent);
+}
+
+.node-search input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  background: transparent;
+  outline: none;
+}
+
 .node-groups {
   display: flex;
-  gap: 8px;
+  gap: 4px;
   max-inline-size: 100%;
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  padding: 3px 3px 6px;
-  scroll-padding-inline: 3px;
+  padding: 4px;
+  scroll-padding-inline: 4px;
+  border-radius: var(--ios-card-radius);
+  corner-shape: squircle;
+  background: var(--ios-card);
+}
+
+.node-groups[data-layout="list"] {
+  flex-direction: column;
+}
+
+.node-groups[data-layout="list"] .node-group-tab {
+  flex-flow: row wrap;
+  max-inline-size: 100%;
+  align-items: baseline;
+  justify-content: space-between;
 }
 
 .node-groups .node-group-tab {
@@ -34,9 +87,23 @@
 .node-row .node-option {
   display: grid;
   flex: 1;
-  grid-template-columns: minmax(0, 1fr) 18px minmax(0, max-content);
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content) 18px;
   column-gap: 8px;
+  min-block-size: max(54px, var(--ios-hit));
   padding-inline-end: 4px;
+}
+
+.node-group-tools {
+  background: color-mix(in srgb, var(--ios-secondary) 38%, var(--ios-card));
+}
+
+[data-density="compact"] .node-option {
+  min-block-size: var(--ios-hit);
+  padding-block: 4px;
+}
+
+.node-option[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--ios-accent) 7%, var(--ios-card));
 }
 
 .node-option[aria-pressed="true"] .node-name {
@@ -48,6 +115,18 @@
 }
 
 .node-name {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.node-name .ios-dot {
+  flex: none;
+}
+
+.node-name-text {
+  min-inline-size: 0;
   overflow-wrap: anywhere;
 }
 

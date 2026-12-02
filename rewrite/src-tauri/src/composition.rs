@@ -1,34 +1,43 @@
 use std::{
-    collections::VecDeque,
+    cell::RefCell,
+    collections::{HashSet, VecDeque},
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, Weak},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
 use async_trait::async_trait;
 use flclash_config_data::{
-    ImportOptions, ProfileCodec, ProfileStore, RefreshOutcome, RuleProviderFileRequest,
+    ImportIdentity, ImportOptions, LegacyAgeMigration, LegacyArchive, LocalProxy, ProfileCodec, ProfileStore,
+    RefreshOutcome, RuleProviderFileRequest, SourceAccessError, SubscriptionIdentityChange,
+    SubscriptionRepair, merge_snippet_backups,
 };
 use flclash_contracts::{
+    backup::{BackupLocation, CloudAccountId, ConflictPolicy, ExportReceipt, RestoreScope, SnippetAuthorization, SnippetProvider, SnippetUploadReceipt},
     config::{
-        ApplicationRoute, ApplicationRules, ApplyReceipt, ConfigFormat, ConfigSource,
-        ConnectionShortcutStatus, ImportItem, ProfileInputs, ApplyEffect,
+        ApplicationRules, ApplyEffect, ApplyReceipt, ConfigFormat, ConfigSource,
+        ConnectionShortcutStatus, ImportItem, ProfileInputs, ProfilePreview,
     },
-    model::{AppError, CredentialRef, ErrorCode, FileGrant, ProfileId, ProfileRevision, RequestId},
+    model::{AppError, CredentialRef, ErrorCode, FileGrant, GroupRef, ProfileId, ProfileRevision, RequestId},
     ports::{CorePort, TakeoverRequirements},
     records::{FeedCompleteness, RecordFeed, RecordRange, RecordsPage},
-    runtime::{AppEvent, AppSnapshot, Capabilities, CoreReply, CoreStatus, IntentDisposition, RuntimeDetail, RuntimePhase, TakeoverStatus},
+    runtime::{
+        AppEvent, AppSnapshot, Capabilities, CoreReply, CoreStatus, IntentDisposition,
+        RuntimeDetail, RuntimePhase, TakeoverStatus,
+    },
     wire::{
         BackupAction, BackupReply, NativeAction, NativeReply, ProfileAction, ProfileQuery,
         ProfileReadReply, ProfileWriteReply, ReadReply, ReadRequest, RecordAction, RecordQuery,
         RecordReadReply, RecordWriteReply, RuntimeAction, RuntimeWriteReply, ScriptPreviewContent,
-        SettingsAction, SettingsWriteReply, WriteAction, WriteReply, WriteRequest,
+        SettingsAction, SettingsQuery, SettingsWriteReply, SubscriptionIdentityEdit, WriteAction,
+        WriteReply, WriteRequest,
     },
 };
 use flclash_core_adapter::{
-    RustCoreClient,
+    RustCoreClient, validate_application_rules,
     nodes::CoreNodes,
     records::{CoreRecords, RecordSnapshot},
 };
@@ -36,21 +45,29 @@ use flclash_desktop_host::{
     AppliedProfileSource, AttachmentCredential, BackgroundHost, BootConfig, DesktopHost,
     HostIntent, HostStateEvent, LeaseIdentity, LiveCore, ProcessTiming, ProfileApply,
 };
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
 use tokio::sync::{Semaphore, broadcast, watch};
+use zeroize::Zeroizing;
 
 use crate::{
     AppCommandService,
     diagnostics::{Diagnostic, Diagnostics, LOG_ID_PREFIX, RecordOperation},
-    legacy_restore::LegacyRestores,
-    profile_io::{NativeProfileIo, ProfileDialogs, SystemProfileDialogs},
+    legacy_restore::{LegacyRestores, validate_restore_scope},
+    login_launch,
+    profile_io::{MAX_AGE_IDENTITY_BYTES, NativeProfileIo, ProfileDialogs, SystemProfileDialogs},
     sidecar::{LeaseRpc, Sidecar, require_authored_sources},
+    snippet_backup::{SnippetClient, error as snippet_error},
+    snippet_oauth::{DeviceConfig, DeviceGrant, PollResult, StoredSession},
     subscription_proxy::{SubscriptionProxy, local_proxy_endpoint},
     subscription_scheduler::SubscriptionScheduler,
+    webdav::WebDav,
 };
 
 const MAX_PROFILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_CAPTURES_PER_FEED: usize = 4;
 const REPLAY_LIMIT: usize = 512;
+const BACKGROUND_WINDOW_SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
 
 #[derive(Clone)]
 pub struct DesktopService(Arc<Service>);
@@ -73,9 +90,18 @@ struct Service {
     captures: Mutex<VecDeque<Capture>>,
     diagnostics: Diagnostics,
     log_export: Mutex<()>,
+    backup_export: Mutex<()>,
+    startup_connection: AtomicBool,
+    keep_running_on_close: AtomicBool,
+    start_hidden: bool,
+    native_login: bool,
+    webdav_ops: Arc<tokio::sync::Mutex<()>>,
+    snippet_ops: Arc<tokio::sync::Mutex<()>>,
+    snippet_authorization: Mutex<Option<Arc<BrowserAuthorization>>>,
+    private_replay_key: [u8; 16],
     writes: Mutex<VecDeque<WriteEntry>>,
     probes: Semaphore,
-    script_previews: Arc<Semaphore>,
+    profile_previews: Arc<Semaphore>,
     profiles: Option<Arc<ProfileStore>>,
     scheduler: Option<SubscriptionScheduler>,
     profile_io: Arc<NativeProfileIo>,
@@ -90,6 +116,27 @@ struct Service {
 
 struct StoredProfiles(Arc<ProfileStore>);
 
+struct BrowserAuthorization {
+    id: RequestId,
+    provider: SnippetProvider,
+    expected: Option<CloudAccountId>,
+    viewer: Option<AttachmentCredential>,
+    browser: url::Url,
+    grant: tokio::sync::Mutex<DeviceGrant>,
+}
+
+impl BrowserAuthorization {
+    fn challenge(&self, grant: &DeviceGrant) -> Result<WriteReply, AppError> {
+        let wait = grant.wait(tokio::time::Instant::now())?;
+        Ok(WriteReply::Backup { reply: BackupReply::SnippetAuthorization {
+            challenge: SnippetAuthorization {
+                id: self.id.clone(), provider: self.provider, user_code: grant.user_code().to_owned(),
+                retry_after_ms: (wait.as_millis() as u32).max(1),
+            },
+        } })
+    }
+}
+
 enum ScriptSource {
     File(FileGrant),
     Saved(ProfileRevision),
@@ -99,7 +146,7 @@ enum ScriptSource {
 impl AppliedProfileSource for StoredProfiles {
     async fn applied_inputs(&self) -> Result<Option<ProfileInputs>, AppError> {
         let store = self.0.clone();
-        blocking(move || store.applied_inputs(Default::default(), profile_rules())).await
+        blocking(move || store.applied_inputs(Default::default())).await
     }
 
     async fn saved_tun(&self) -> Result<Option<bool>, AppError> {
@@ -123,9 +170,23 @@ struct WriteEntry {
 enum WriteReplay {
     Profile(Arc<tokio::sync::Mutex<()>>),
     Action {
-        action: WriteAction,
+        action: ReplayAction,
         result: watch::Receiver<Option<WriteResult>>,
     },
+}
+
+enum ReplayAction {
+    Plain(WriteAction),
+    Private([u8; 32]),
+}
+
+impl ReplayAction {
+    fn matches(&self, action: &WriteAction, fingerprint: Option<[u8; 32]>) -> bool {
+        match self {
+            Self::Plain(previous) => fingerprint.is_none() && previous == action,
+            Self::Private(previous) => fingerprint.as_ref() == Some(previous),
+        }
+    }
 }
 
 fn reserve_write(writes: &mut VecDeque<WriteEntry>) -> Result<(), AppError> {
@@ -187,7 +248,7 @@ impl DesktopService {
         match LockedHome::acquire(&home)? {
             HomeAdmission::Owned(owner) => {
                 Self::open_owned_with_dialogs(
-                    executable, owner, safe_mode, dialogs,
+                    executable, owner, safe_mode, dialogs, false,
                     #[cfg(windows)]
                     None,
                     #[cfg(windows)]
@@ -200,7 +261,7 @@ impl DesktopService {
 
     pub fn open_owned(executable: PathBuf, owner: LockedHome, safe_mode: bool) -> io::Result<Self> {
         Self::open_owned_with_dialogs(
-            executable, owner, safe_mode, Arc::new(SystemProfileDialogs),
+            executable, owner, safe_mode, Arc::new(SystemProfileDialogs), false,
             #[cfg(windows)]
             None,
             #[cfg(windows)]
@@ -225,7 +286,7 @@ impl DesktopService {
         let windows_tun = windows_proxy.is_some()
             && flclash_platform_windows::WindowsHelper.check_tun_package(&executable).await.is_ok();
         Self::open_owned_with_dialogs(
-            executable, owner, safe_mode, Arc::new(SystemProfileDialogs),
+            executable, owner, safe_mode, Arc::new(SystemProfileDialogs), true,
             #[cfg(windows)]
             windows_proxy,
             #[cfg(windows)]
@@ -238,6 +299,7 @@ impl DesktopService {
         owner: LockedHome,
         safe_mode: bool,
         dialogs: Arc<dyn ProfileDialogs>,
+        native_login: bool,
         #[cfg(windows)] windows_proxy: Option<crate::sidecar::WindowsProxy>,
         #[cfg(windows)] windows_tun: bool,
     ) -> io::Result<Self> {
@@ -270,6 +332,10 @@ impl DesktopService {
             .as_ref()
             .is_some_and(|(_, applied)| applied.is_some());
         let primary = profile_inputs(&home, safe_mode || has_applied)?;
+        let desktop = profiles.as_ref().map(|store| store.settings().map(|settings| settings.desktop))
+            .transpose().map_err(|_| io::Error::other("Cannot load desktop settings"))?
+            .unwrap_or_default();
+        let startup_connection = desktop.auto_connect == Some(true) && (has_applied || !primary.sources.is_empty());
         let source = profiles
             .clone()
             .map(|store| Arc::new(StoredProfiles(store)) as Arc<dyn AppliedProfileSource>);
@@ -290,7 +356,8 @@ impl DesktopService {
                     ..Default::default()
                 },
                 capabilities: Capabilities {
-                    desktop_app_routes: false,
+                    desktop_app_routes: !safe_mode
+                        && cfg!(any(windows, target_os = "macos", target_os = "linux")),
                     system_proxy: core.supports_system_proxy(),
                     #[cfg(windows)]
                     tun: windows_tun,
@@ -298,8 +365,10 @@ impl DesktopService {
                     tun: false,
                     managed_per_app_vpn: false,
                     android_package_lists: false,
-                    qr_image_import: false,
+                    qr_image_import: cfg!(windows),
                     qr_camera_import: false,
+                    subscription_link_copy: cfg!(windows),
+                    subscription_qr_share: cfg!(windows),
                     background_controls: false,
                 },
             },
@@ -334,9 +403,18 @@ impl DesktopService {
             captures: Mutex::default(),
             diagnostics,
             log_export: Mutex::default(),
+            backup_export: Mutex::default(),
+            startup_connection: AtomicBool::new(startup_connection),
+            keep_running_on_close: AtomicBool::new(desktop.run_in_background.unwrap_or(true)),
+            start_hidden: desktop.silent_start.unwrap_or(false),
+            native_login,
+            webdav_ops: Arc::default(),
+            snippet_ops: Arc::default(),
+            snippet_authorization: Mutex::default(),
+            private_replay_key: uuid::Uuid::new_v4().into_bytes(),
             writes: Mutex::default(),
             probes: Semaphore::new(4),
-            script_previews: Arc::new(Semaphore::new(1)),
+            profile_previews: Arc::new(Semaphore::new(1)),
             profiles,
             scheduler,
             profile_io,
@@ -444,20 +522,52 @@ impl DesktopService {
             let _admission = admission;
             let mut permit = permit;
             check_viewer(&service.host, viewer)?;
+            let mut invalidated_apply = false;
             let updates_selection = matches!(
                 action,
                 ProfileAction::SetEnabled { .. }
+                    | ProfileAction::Reorder { .. }
+                    | ProfileAction::Delete { .. }
                     | ProfileAction::Refresh { .. }
+                    | ProfileAction::RepairSubscription { .. }
                     | ProfileAction::SaveDraft { .. }
                     | ProfileAction::SaveRuleProviderFile { .. }
             );
             let reply = match action {
-                ProfileAction::Import { items } => {
-                    let outcomes = store.import_selecting_identity(id, items, &|index| {
-                        dialogs.select_identity(index)
+                ProfileAction::Import { items, label, age_identity } => {
+                    let identity = age_identity.map(|identity| identity.into_secret());
+                    if identity.as_ref().is_some_and(|secret| {
+                        items.len() != 1
+                            || secret.len() > MAX_AGE_IDENTITY_BYTES
+                            || secret.trim().is_empty()
+                    }) {
+                        return Err(AppError {
+                            field: Some("ageIdentity".into()),
+                            ..AppError::new(ErrorCode::ValidationFailed)
+                        });
+                    }
+                    let has_identity = identity.is_some();
+                    let identity = RefCell::new(identity);
+                    let outcomes = store.import_selecting_identity(id, items, label, &|index| {
+                        if has_identity {
+                            identity
+                                .borrow_mut()
+                                .take()
+                                .map(ImportIdentity::New)
+                                .ok_or(SourceAccessError::Invalid)
+                        } else {
+                            dialogs.select_identity(index)
+                        }
                     })?;
                     ProfileWriteReply::Import {
                         results: outcomes.into_iter().map(Into::into).collect(),
+                    }
+                }
+                ProfileAction::ImportLocalProxy { label, address, username, password } => {
+                    let mut proxy = LocalProxy::from_address(label, &address, username)?;
+                    proxy.password = password.map(|password| std::mem::take(&mut *password.into_secret()));
+                    ProfileWriteReply::Import {
+                        results: vec![store.import_local_proxy(id, proxy)?.into()],
                     }
                 }
                 ProfileAction::Refresh { ids } => {
@@ -466,6 +576,34 @@ impl DesktopService {
                         ids,
                         Some(&|index| dialogs.select_identity(index)),
                     )?)
+                }
+                ProfileAction::RepairSubscription { id: profile, expected, url, identity } => {
+                    let url = url.map(|value| value.into_secret());
+                    let (pasted, use_file) = match identity {
+                        Some(SubscriptionIdentityEdit::Paste { value }) => (Some(value.into_secret()), false),
+                        Some(SubscriptionIdentityEdit::File {}) => (None, true),
+                        None => (None, false),
+                    };
+                    if pasted.as_ref().is_some_and(|secret| secret.len() > MAX_AGE_IDENTITY_BYTES || secret.trim().is_empty()) {
+                        return Err(AppError { field: Some("ageIdentity".into()), ..AppError::new(ErrorCode::ValidationFailed) });
+                    }
+                    let open_identity = || dialogs.select_identity(0);
+                    let identity = if use_file {
+                        Some(SubscriptionIdentityChange::File(&open_identity))
+                    } else {
+                        pasted.as_ref().map(|secret| SubscriptionIdentityChange::Paste(secret.trim()))
+                    };
+                    let repair = SubscriptionRepair {
+                        id: &profile, expected: &expected, url: url.as_ref().map(|value| value.as_str()), identity,
+                    };
+                    ProfileWriteReply::RepairSubscription {
+                        profile: store.repair_subscription(id, repair, || service.authorize_backup(viewer))?,
+                    }
+                }
+                ProfileAction::SaveSubscriptionSchedule { expected, auto_update, interval_seconds } => {
+                    ProfileWriteReply::SaveSubscriptionSchedule {
+                        schedule: store.save_subscription_schedule(id, &expected, auto_update, interval_seconds)?,
+                    }
                 }
                 ProfileAction::SaveDraft {
                     id: profile_id,
@@ -554,6 +692,12 @@ impl DesktopService {
                     }
                 }
                 ProfileAction::SetEnabled { ids } => store.set_enabled_request(id, &ids)?,
+                ProfileAction::Reorder { expected, ids } => store.reorder_request(id, &expected, &ids)?,
+                ProfileAction::Delete { id: profile, expected } => {
+                    let (reply, invalidated) = store.delete_request(id, profile, &expected)?;
+                    invalidated_apply = invalidated && store.profile_boot_state()?.1.is_none();
+                    reply
+                }
                 ProfileAction::Apply { expected, revision } => ProfileWriteReply::Apply {
                     receipt: apply_profile(&service, &store, id, &expected, &revision)?,
                 },
@@ -563,7 +707,11 @@ impl DesktopService {
             };
             if updates_selection {
                 let (saved, _) = store.profile_config_revisions()?;
-                service.host.publish_saved_profile_revision(saved);
+                if invalidated_apply {
+                    service.host.invalidate_applied_profile_revision(saved);
+                } else {
+                    service.host.publish_saved_profile_revision(saved);
+                }
             }
             drop(permit);
             Ok(WriteReply::Profiles { reply })
@@ -577,6 +725,25 @@ impl DesktopService {
             .settings()?
             .desktop
             .toggle_connection_shortcut)
+    }
+
+    pub fn keeps_running_on_close(&self) -> bool {
+        BACKGROUND_WINDOW_SUPPORTED && self.0.keep_running_on_close.load(Ordering::Acquire)
+    }
+
+    pub fn starts_hidden(&self) -> bool {
+        BACKGROUND_WINDOW_SUPPORTED && self.0.start_hidden
+    }
+
+    pub fn admit_startup_connection(
+        &self,
+    ) -> Result<Option<impl Future<Output = Result<(), AppError>> + Send + 'static + use<>>, AppError> {
+        if !self.0.startup_connection.swap(false, Ordering::AcqRel) {
+            return Ok(None);
+        }
+        let host = &self.0.host;
+        let start = host.admit_fenced(&host.request_fence(), RequestId(uuid::Uuid::new_v4()), HostIntent::Start)?;
+        Ok(Some(async move { start.await.map(|_| ()) }))
     }
 
     pub fn install_connection_shortcut(&self, controller: Weak<dyn ConnectionShortcut>) {
@@ -599,7 +766,7 @@ impl DesktopService {
         let store = self.profiles()?;
         let permit = self
             .0
-            .script_previews
+            .profile_previews
             .clone()
             .try_acquire_owned()
             .map_err(|_| AppError {
@@ -626,7 +793,7 @@ impl DesktopService {
                 enabled_ids: vec![id.clone()],
                 sources: vec![source],
                 overrides: Default::default(),
-                application_rules: profile_rules(),
+                application_rules: ApplicationRules::default(),
             };
             tokio::runtime::Handle::current()
                 .block_on(
@@ -730,12 +897,8 @@ fn apply_profile_candidate(
     revision: &ProfileRevision,
 ) -> Result<ApplyReceipt, AppError> {
     let pending = host.reserve_profile_apply(expected, revision)?;
-    let (inputs, authored, needs_provider_payloads) = store.apply_candidate(
-        revision,
-        Default::default(),
-        profile_rules(),
-        pending.live().is_some(),
-    )?;
+    let (inputs, authored, needs_provider_payloads) =
+        store.apply_candidate(revision, Default::default(), pending.live().is_some())?;
     let primary = inputs
         .enabled_ids
         .first()
@@ -877,11 +1040,31 @@ pub(crate) fn profile_codec() -> ProfileCodec {
     )
 }
 
-fn profile_rules() -> ApplicationRules {
-    ApplicationRules {
-        default_route: ApplicationRoute::Profile {},
-        rules: Vec::new(),
+fn application_groups(store: &ProfileStore) -> Result<Vec<GroupRef>, AppError> {
+    let mut result = Vec::new();
+    for id in store.profile_list()?.enabled_ids {
+        let draft = store.detail(&id)?.draft;
+        if draft.format != ConfigFormat::Yaml {
+            continue;
+        }
+        let document = if !draft.content.is_empty() {
+            flclash_profile_codec::parse(&draft.content).ok()
+        } else {
+            store.config_source(&id).ok().flatten()
+                .and_then(|source| flclash_profile_codec::parse(&source.content).ok())
+        };
+        if let Some(document) = document
+            && let Some(groups) = document["proxy-groups"].as_array()
+        {
+            let mut names = HashSet::new();
+            result.extend(groups.iter().filter_map(|group| {
+                let name = group["name"].as_str()?;
+                (!name.trim().is_empty() && names.insert(name))
+                    .then(|| GroupRef { source_id: id.clone(), name: name.to_owned() })
+            }));
+        }
     }
+    Ok(result)
 }
 
 fn profile_inputs(home: &Path, skip_local_file: bool) -> io::Result<ProfileInputs> {
@@ -914,7 +1097,7 @@ fn profile_inputs(home: &Path, skip_local_file: bool) -> io::Result<ProfileInput
         enabled_ids: sources.iter().map(|source| source.id.clone()).collect(),
         sources,
         overrides: Default::default(),
-        application_rules: profile_rules(),
+        application_rules: ApplicationRules::default(),
     })
 }
 
@@ -928,7 +1111,7 @@ impl AppCommandService for DesktopService {
         match request {
             ReadRequest::Profiles { query: ProfileQuery::Preview { id, revision } } => {
                 self.0.require_regular_host()?;
-                let _permit = self.0.script_previews.try_acquire().map_err(|_| AppError {
+                let _permit = self.0.profile_previews.try_acquire().map_err(|_| AppError {
                     field: Some("previewBusy".into()),
                     retryable: true,
                     ..AppError::new(ErrorCode::NetworkUnavailable)
@@ -937,14 +1120,14 @@ impl AppCommandService for DesktopService {
                 let inputs = blocking({
                     let id = id.clone();
                     let revision = revision.clone();
-                    move || store.preview_candidate(&id, &revision, profile_rules())
+                    move || store.preview_candidate(&id, &revision)
                 }).await?;
                 let candidate = self.0.core.preview_profile(inputs).await?;
                 require_authored_sources(&candidate, std::slice::from_ref(&id))?;
                 let redacted_yaml = blocking(move || crate::profile_preview::redacted_yaml(candidate.compiled_content)).await?;
                 self.0.require_regular_host()?;
                 Ok(ReadReply::Profiles { reply: ProfileReadReply::Preview {
-                    preview: flclash_contracts::config::ProfilePreview { id, revision, redacted_yaml, issues: candidate.issues },
+                    preview: ProfilePreview { id, revision, redacted_yaml, issues: candidate.issues },
                 } })
             }
             ReadRequest::Profiles { query } => {
@@ -957,13 +1140,16 @@ impl AppCommandService for DesktopService {
                         ProfileQuery::Detail { id } => ProfileReadReply::Detail {
                             detail: store.detail(&id)?,
                         },
+                        ProfileQuery::Resources { id } => ProfileReadReply::Resources {
+                            resources: store.profile_resources(&id)?,
+                        },
                         _ => return Err(AppError::new(ErrorCode::UnsupportedConfig)),
                     };
                     Ok(ReadReply::Profiles { reply })
                 })
                 .await
             }
-            ReadRequest::Settings { .. } => {
+            ReadRequest::Settings { query: SettingsQuery::Get {} } => {
                 let store = self.profiles()?;
                 let service = self.0.clone();
                 let permit = service.settings_write.clone().lock_owned().await;
@@ -971,6 +1157,13 @@ impl AppCommandService for DesktopService {
                     let _permit = permit;
                     service.require_regular_host()?;
                     let mut settings = store.settings()?;
+                    if !BACKGROUND_WINDOW_SUPPORTED {
+                        settings.desktop.run_in_background = None;
+                        settings.desktop.silent_start = None;
+                    }
+                    if service.native_login {
+                        settings.login_launch_status = login_launch::status();
+                    }
                     settings.connection_shortcut_status = service
                         .connection_shortcut
                         .get()
@@ -979,6 +1172,29 @@ impl AppCommandService for DesktopService {
                     Ok(ReadReply::Settings { settings })
                 })
                 .await
+            }
+            ReadRequest::Settings { query: SettingsQuery::ApplicationGroups {} } => {
+                let store = self.profiles()?;
+                if !self.0.host.snapshot().capabilities.desktop_app_routes {
+                    return Err(AppError::new(ErrorCode::UnsupportedConfig));
+                }
+                let permit = self.0.profile_writes.clone().lock_owned().await;
+                blocking(move || {
+                    let _permit = permit;
+                    Ok(ReadReply::ApplicationGroups { groups: application_groups(&store)? })
+                })
+                .await
+            }
+            ReadRequest::Settings { query: SettingsQuery::WebDav {} } => {
+                let store = self.profiles()?;
+                blocking(move || Ok(ReadReply::WebDav { account: store.webdav_account()? })).await
+            }
+            ReadRequest::Settings { query: SettingsQuery::SnippetAccount { provider } } => {
+                let store = self.profiles()?;
+                blocking(move || Ok(ReadReply::SnippetAccount {
+                    provider, account: store.snippet_account(provider)?,
+                    browser_authorization: DeviceConfig::configured(provider).is_some(),
+                })).await
             }
             ReadRequest::Runtime { .. } => self.0.runtime().await,
             ReadRequest::Records { query } => self.0.records(query, false).await,
@@ -1010,6 +1226,10 @@ fn check_viewer(host: &DesktopHost, viewer: Option<AttachmentCredential>) -> Res
     Ok(())
 }
 
+fn snippet_authorization_cancelled() -> AppError {
+    snippet_error(ErrorCode::StaleSession, "snippetAuthorizationCancelled")
+}
+
 impl DesktopService {
     async fn write_for(
         &self,
@@ -1017,13 +1237,56 @@ impl DesktopService {
         viewer: Option<AttachmentCredential>,
     ) -> WriteResult {
         check_viewer(&self.0.host, viewer)?;
-        let needs_regular_host = matches!(
+        #[cfg(windows)]
+        if let WriteAction::Native { action: NativeAction::ShowSubscriptionQr { id } } = &request.action {
+            let id = id.clone();
+            let service = self.0.clone();
+            return blocking(move || {
+                service.authorize_backup(viewer)?;
+                let link = service.subscription_share_link(&id)?;
+                let png = crate::qr_image::encode_link(&link)?;
+                service.authorize_backup(viewer)?;
+                Ok(WriteReply::Native { reply: NativeReply::SubscriptionQr { id, png } })
+            }).await;
+        }
+        #[cfg(windows)]
+        if matches!(request.action, WriteAction::Native { action: NativeAction::ScanQrImage {} }) {
+            self.0.require_regular_host()?;
+            let service = self.0.clone();
+            return blocking(move || {
+                let path = service.dialogs.select_qr_image();
+                check_viewer(&service.host, viewer)?;
+                service.require_regular_host()?;
+                let content = path.as_deref().map(crate::qr_image::read).transpose()?;
+                check_viewer(&service.host, viewer)?;
+                service.require_regular_host()?;
+                Ok(WriteReply::Native { reply: NativeReply::Qr { content } })
+            }).await;
+        }
+        if matches!(&request.action, WriteAction::Backup {
+            action: BackupAction::SaveWebDav { .. } | BackupAction::RemoveWebDav { .. },
+        }) {
+            let WriteAction::Backup { action } = request.action else { unreachable!() };
+            return self.0.clone().configure_webdav(request.request_id, action, viewer).await;
+        }
+        let oauth_action = matches!(&request.action, WriteAction::Backup {
+            action: BackupAction::BeginSnippetAuthorization { .. } | BackupAction::OpenSnippetAuthorization { .. }
+                | BackupAction::PollSnippetAuthorization { .. } | BackupAction::CancelSnippetAuthorization { .. },
+        });
+        let needs_regular_host = oauth_action || matches!(
             request.action,
             WriteAction::Backup {
-                action: BackupAction::Preview { .. }
+                action: BackupAction::Preview { .. } | BackupAction::ExportLocal {}
+                    | BackupAction::InspectWebDav { .. } | BackupAction::Export { .. }
+                    | BackupAction::ConnectSnippet { .. } | BackupAction::DisconnectSnippet { .. }
+                    | BackupAction::ListSnippets { .. } | BackupAction::UploadSnippet { .. }
+                    | BackupAction::PreviewSnippet { .. }
+            } | WriteAction::Settings {
+                action: SettingsAction::SetLaunchAtLogin { .. } | SettingsAction::ConfirmReconnect { .. },
             } | WriteAction::Native {
                 action: NativeAction::SelectFile {} | NativeAction::SelectScriptFile { .. }
                     | NativeAction::SelectRuleProviderFile { .. }
+                    | NativeAction::ExportProfile { .. } | NativeAction::CopySubscriptionLink { .. }
             }
         );
         if needs_regular_host {
@@ -1037,10 +1300,13 @@ impl DesktopService {
             let id = request.request_id;
             let admission = self.admit_profile_write(&id)?.lock_owned().await;
             let service = self.0.clone();
-            let changes_profile = patch.network.as_ref().is_some_and(|settings| settings.overrides.is_some());
+            let changes_profile = patch.application_rules.is_some()
+                || patch.network.as_ref().is_some_and(|network| network.overrides.is_some());
             let profile_write = if changes_profile {
                 Some(service.profile_writes.clone().lock_owned().await)
-            } else { None };
+            } else {
+                None
+            };
             let settings = service.settings_write.clone().lock_owned().await;
             if patch.network.as_ref().is_some_and(|network| network.tun == Some(true)) {
                 check_viewer(&service.host, viewer)?;
@@ -1055,6 +1321,18 @@ impl DesktopService {
                 let _guards = (admission, profile_write, settings);
                 check_viewer(&service.host, viewer)?;
                 service.require_regular_host()?;
+                if let Some(rules) = &patch.application_rules {
+                    if !service.host.snapshot().capabilities.desktop_app_routes {
+                        return Err(AppError::new(ErrorCode::UnsupportedConfig));
+                    }
+                    validate_application_rules(rules)?;
+                }
+                let desktop = patch.desktop.as_ref();
+                let changes_close_policy = desktop.is_some_and(|settings| settings.run_in_background.is_some());
+                let changes_startup_visibility = desktop.is_some_and(|settings| settings.silent_start.is_some());
+                if !BACKGROUND_WINDOW_SUPPORTED && (changes_close_policy || changes_startup_visibility) {
+                    return Err(AppError::new(ErrorCode::UnsupportedConfig));
+                }
                 let controller = service.connection_shortcut.get().and_then(Weak::upgrade);
                 let mut prepared = None;
                 let receipt = store.save_settings(
@@ -1079,8 +1357,14 @@ impl DesktopService {
                     complete(receipt.is_ok());
                 }
                 let receipt = receipt?;
+                if changes_close_policy {
+                    let running = store.settings()?.desktop.run_in_background.unwrap_or(true);
+                    service.keep_running_on_close.store(running, Ordering::Release);
+                }
                 if changes_profile {
-                    service.host.publish_saved_profile_revision(store.profile_config_revisions()?.0);
+                    service
+                        .host
+                        .publish_saved_profile_revision(store.profile_config_revisions()?.0);
                 }
                 Ok(WriteReply::Settings {
                     reply: SettingsWriteReply::Save { receipt },
@@ -1123,7 +1407,7 @@ impl DesktopService {
             .await;
         }
         let action = &request.action;
-        if !matches!(
+        if !oauth_action && !matches!(
             action,
             WriteAction::Runtime {
                 action: RuntimeAction::SetConnection { .. }
@@ -1132,15 +1416,22 @@ impl DesktopService {
                     | RuntimeAction::SetMode { .. }
                     | RuntimeAction::SelectNode { .. }
                     | RuntimeAction::TestDelay { .. }
-            } | WriteAction::Settings {
-                action: SettingsAction::ConfirmReconnect { .. },
             } | WriteAction::Backup {
-                action: BackupAction::Preview { .. }
+                action: BackupAction::Preview { .. } | BackupAction::ExportLocal {}
+                    | BackupAction::InspectWebDav { .. }
+                    | BackupAction::Export { destination: BackupLocation::CloudAccount { .. }, .. }
+                    | BackupAction::ConnectSnippet { .. } | BackupAction::DisconnectSnippet { .. }
+                    | BackupAction::ListSnippets { .. } | BackupAction::UploadSnippet { .. }
+                    | BackupAction::PreviewSnippet { .. }
+            } | WriteAction::Settings {
+                action: SettingsAction::SetLaunchAtLogin { .. } | SettingsAction::ConfirmReconnect { .. },
             } | WriteAction::Native {
                 action: NativeAction::Exit {}
                     | NativeAction::SelectFile {}
                     | NativeAction::SelectScriptFile { .. }
                     | NativeAction::SelectRuleProviderFile { .. }
+                    | NativeAction::ExportProfile { .. }
+                    | NativeAction::CopySubscriptionLink { .. }
             } | WriteAction::Records {
                 action: RecordAction::Close { .. }
                     | RecordAction::CloseAll {}
@@ -1150,6 +1441,17 @@ impl DesktopService {
         ) {
             return Err(AppError::new(ErrorCode::UnsupportedConfig));
         }
+        let fingerprint = if matches!(action, WriteAction::Backup {
+            action: BackupAction::ConnectSnippet { .. } | BackupAction::UploadSnippet { .. } | BackupAction::PreviewSnippet { .. },
+        }) {
+            let bytes = Zeroizing::new(serde_json::to_vec(action)
+                .map_err(|_| AppError::new(ErrorCode::ValidationFailed))?);
+            let mut key = Hmac::<Sha256>::new_from_slice(&self.0.private_replay_key).expect("valid HMAC key");
+            key.update(&bytes);
+            Some(key.finalize().into_bytes().into())
+        } else {
+            None
+        };
         let mut reply = {
             let mut writes = self.0.writes.lock().unwrap();
             if let Some(entry) = writes.iter().find(|entry| entry.id == request.request_id) {
@@ -1157,7 +1459,7 @@ impl DesktopService {
                     WriteReplay::Action {
                         action: previous,
                         result,
-                    } if previous == action => result.clone(),
+                    } if previous.matches(action, fingerprint) => result.clone(),
                     _ => return Err(AppError::new(ErrorCode::ValidationFailed)),
                 }
             } else {
@@ -1195,11 +1497,12 @@ impl DesktopService {
                     service.stop_scheduler();
                 }
                 let (sender, receiver) = watch::channel(None);
-                let request_id = request.request_id.clone();
+                let id = request.request_id.clone();
                 writes.push_back(WriteEntry {
                     id: request.request_id,
                     replay: WriteReplay::Action {
-                        action: action.clone(),
+                        action: fingerprint.map(ReplayAction::Private)
+                            .unwrap_or_else(|| ReplayAction::Plain(action.clone())),
                         result: receiver.clone(),
                     },
                 });
@@ -1282,7 +1585,10 @@ impl DesktopService {
                             })
                             .await
                         }
-                        None if matches!(request.action, WriteAction::Backup { .. }) => {
+                        None if matches!(
+                            request.action,
+                            WriteAction::Backup { action: BackupAction::Preview { .. } }
+                        ) => {
                             let WriteAction::Backup {
                                 action:
                                     BackupAction::Preview {
@@ -1294,31 +1600,38 @@ impl DesktopService {
                             else {
                                 unreachable!()
                             };
-                            if let Some(store) = service.profiles.clone() {
-                                let permit = service.profile_writes.clone().lock_owned().await;
-                                blocking(move || {
-                                    let _permit = permit;
-                                    check_viewer(&service.host, viewer)?;
-                                    service.require_regular_host()?;
-                                    let preview = service.restores.preview(
-                                        &service.profile_io,
-                                        &store,
-                                        source,
-                                        scope,
-                                        policy,
-                                    )?;
-                                    Ok(WriteReply::Backup {
-                                        reply: BackupReply::Preview { preview },
-                                    })
-                                })
-                                .await
-                            } else {
-                                Err(AppError::new(ErrorCode::UnsupportedConfig))
-                            }
+                            service.clone().preview_backup(source, scope, policy, viewer).await
                         }
                         None => match request.action {
-                            WriteAction::Settings { action: SettingsAction::ConfirmReconnect { revision } } => {
-                                service.confirm_tun_reconnect(request_id, revision, viewer, live).await
+                            WriteAction::Native { action: NativeAction::ExportProfile { id, expected } } => {
+                                service.clone().export_profile(id, expected, viewer).await
+                            }
+                            #[cfg(windows)]
+                            WriteAction::Native { action: NativeAction::CopySubscriptionLink { id } } => {
+                                service.clone().copy_subscription_link(id, viewer).await
+                            }
+                            WriteAction::Settings {
+                                action: SettingsAction::SetLaunchAtLogin { enabled },
+                            } => service.clone().set_launch_at_login(viewer, enabled).await,
+                            WriteAction::Settings {
+                                action: SettingsAction::ConfirmReconnect { revision },
+                            } => service.confirm_tun_reconnect(id, revision, viewer, live).await,
+                            WriteAction::Backup { action: BackupAction::ExportLocal {} } => {
+                                service.clone().export_local_backup(viewer).await
+                            }
+                            WriteAction::Backup { action: BackupAction::InspectWebDav { account } } => {
+                                service.clone().inspect_webdav(account, viewer).await
+                            }
+                            WriteAction::Backup { action: BackupAction::Export {
+                                destination: BackupLocation::CloudAccount { account_id }, expected_etag,
+                            } } => service.clone().export_webdav(account_id, expected_etag, viewer).await,
+                            WriteAction::Backup { action: action @ (
+                                BackupAction::ConnectSnippet { .. } | BackupAction::DisconnectSnippet { .. }
+                                | BackupAction::ListSnippets { .. } | BackupAction::UploadSnippet { .. }
+                                | BackupAction::PreviewSnippet { .. }
+                            ) } => service.clone().write_snippet(id, action, viewer).await,
+                            WriteAction::Backup { action } if oauth_action => {
+                                service.clone().write_snippet_authorization(id, action, viewer).await
                             }
                             WriteAction::Records {
                                 action: RecordAction::ExportLogs { range },
@@ -1414,6 +1727,30 @@ impl Service {
         })
     }
 
+    async fn set_launch_at_login(
+        self: Arc<Self>,
+        viewer: Option<AttachmentCredential>,
+        enabled: bool,
+    ) -> WriteResult {
+        if !self.native_login {
+            return Err(AppError::new(ErrorCode::UnsupportedConfig));
+        }
+        let permit = self.settings_write.clone().lock_owned().await;
+        blocking(move || {
+            let _permit = permit;
+            check_viewer(&self.host, viewer)?;
+            self.require_regular_host()?;
+            if !self.host.allows_background_refresh() {
+                return Err(AppError::new(ErrorCode::StaleSession));
+            }
+            let status = login_launch::set_enabled(enabled)?;
+            Ok(WriteReply::Settings {
+                reply: SettingsWriteReply::SetLaunchAtLogin { status },
+            })
+        })
+        .await
+    }
+
     fn stop_scheduler(&self) {
         if let Some(scheduler) = &self.scheduler {
             scheduler.stop();
@@ -1481,6 +1818,408 @@ impl Service {
                 local_proxy,
             },
         })
+    }
+
+    async fn configure_webdav(
+        self: Arc<Self>, request: RequestId, action: BackupAction, viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
+        let operation = self.webdav_ops.clone().lock_owned().await;
+        blocking(move || {
+            let _operation = operation;
+            self.authorize_backup(viewer)?;
+            let store = self.profiles.as_ref().ok_or_else(diagnostic_mode_error)?;
+            let account = match action {
+                BackupAction::SaveWebDav { input } => Some(store.save_webdav(request, &input)?),
+                BackupAction::RemoveWebDav { account } => {
+                    store.remove_webdav(request, &account)?;
+                    None
+                }
+                _ => unreachable!(),
+            };
+            Ok(WriteReply::Backup { reply: BackupReply::WebDavAccount { account } })
+        }).await
+    }
+
+    fn authorize_backup(&self, viewer: Option<AttachmentCredential>) -> Result<(), AppError> {
+        check_viewer(&self.host, viewer)?;
+        self.require_regular_host()?;
+        if self.host.is_closed() {
+            return Err(AppError::new(ErrorCode::StaleSession));
+        }
+        Ok(())
+    }
+
+    async fn write_snippet(
+        self: Arc<Self>, id: RequestId, action: BackupAction, viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
+        let _operation = self.snippet_ops.lock().await;
+        self.authorize_backup(viewer)?;
+        let store = self.profiles.clone().ok_or_else(diagnostic_mode_error)?;
+        let reply = match action {
+            BackupAction::ConnectSnippet { provider, expected, token } => {
+                let raw_token = Zeroizing::new(token.0);
+                let token = Zeroizing::new(raw_token.trim().to_owned());
+                let client = SnippetClient::new(provider, token.clone())?;
+                let user = client.identity().await?;
+                self.authorize_backup(viewer)?;
+                let account = blocking(move || {
+                    store.save_snippet_account(id, provider, expected, user.id, user.login, &token)
+                }).await?;
+                BackupReply::SnippetAccount { provider, account: Some(account) }
+            }
+            BackupAction::DisconnectSnippet { provider, account } => {
+                blocking(move || store.remove_snippet_account(id, provider, &account)).await?;
+                BackupReply::SnippetAccount { provider, account: None }
+            }
+            BackupAction::ListSnippets { account } => {
+                let (client, owner) = self.open_snippet(&account, viewer).await?;
+                let backups = client.list(owner).await?;
+                self.authorize_backup(viewer)?;
+                BackupReply::Snippets { account, backups }
+            }
+            BackupAction::UploadSnippet { account, target, password, merge } => {
+                let password = Zeroizing::new(password.0);
+                if !(12..=1024).contains(&password.chars().count()) {
+                    return Err(snippet_error(ErrorCode::ValidationFailed, "snippetPassword"));
+                }
+                if merge && target.is_none() {
+                    return Err(snippet_error(ErrorCode::ValidationFailed, "snippetBackupMissing"));
+                }
+                let (client, owner) = self.open_snippet(&account, viewer).await?;
+                let (archive, written_profiles, issues) = blocking(move || {
+                    let mut archive = Vec::new();
+                    let (count, issues) = store.write_snippet_backup(&mut archive)?;
+                    Ok((archive, count, issues))
+                }).await?;
+                let (archive, written_profiles, expected) = if let Some(selected) = target.as_ref().filter(|_| merge) {
+                    let (remote, expected) = client.download(owner, selected, password.clone()).await?;
+                    let (merged, count) = blocking(move || {
+                        let local = Zeroizing::new(archive);
+                        let remote = Zeroizing::new(remote);
+                        let mut merged = Vec::new();
+                        let count = merge_snippet_backups(local.as_slice(), remote.as_slice(), &mut merged)?;
+                        Ok((merged, count))
+                    }).await?;
+                    (merged, count, Some(expected))
+                } else {
+                    (archive, written_profiles, None)
+                };
+                self.authorize_backup(viewer)?;
+                let backup = client.upload(owner, target.as_ref(), archive, password, expected.as_ref()).await?;
+                BackupReply::SnippetUploaded { receipt: SnippetUploadReceipt { account, backup, written_profiles, issues } }
+            }
+            BackupAction::PreviewSnippet { account, backup, password, scope, policy } => {
+                let password = Zeroizing::new(password.0);
+                validate_restore_scope(&scope, policy)?;
+                if !(1..=1024).contains(&password.chars().count()) {
+                    return Err(snippet_error(ErrorCode::ValidationFailed, "snippetPassword"));
+                }
+                let (client, owner) = self.open_snippet(&account, viewer).await?;
+                let (bytes, _) = client.download(owner, &backup, password).await?;
+                return self.clone().preview_archive(bytes, scope, policy, viewer).await;
+            }
+            _ => unreachable!(),
+        };
+        Ok(WriteReply::Backup { reply })
+    }
+
+    fn read_snippet_authorization(
+        &self, id: &RequestId, provider: SnippetProvider, viewer: Option<AttachmentCredential>,
+    ) -> Result<Arc<BrowserAuthorization>, AppError> {
+        self.authorize_backup(viewer)?;
+        self.snippet_authorization.lock().unwrap().as_ref()
+            .filter(|active| &active.id == id && active.provider == provider && active.viewer == viewer)
+            .cloned().ok_or_else(snippet_authorization_cancelled)
+    }
+
+    fn clear_snippet_authorization(
+        &self, id: &RequestId, provider: SnippetProvider, viewer: Option<AttachmentCredential>,
+    ) {
+        let mut current = self.snippet_authorization.lock().unwrap();
+        if current.as_ref().is_some_and(|active| &active.id == id && active.provider == provider && active.viewer == viewer) {
+            current.take();
+        }
+    }
+
+    async fn write_snippet_authorization(
+        self: Arc<Self>, request: RequestId, action: BackupAction, viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
+        self.authorize_backup(viewer)?;
+        match action {
+            BackupAction::BeginSnippetAuthorization { provider, expected } => {
+                let _begin = self.snippet_ops.lock().await;
+                let config = DeviceConfig::configured(provider)
+                    .ok_or_else(|| snippet_error(ErrorCode::UnsupportedConfig, "snippetAuthorizationConfiguration"))?;
+                let grant = config.begin().await?;
+                self.authorize_backup(viewer)?;
+                let active = BrowserAuthorization {
+                    id: request, provider, expected, viewer,
+                    browser: grant.browser_url().clone(), grant: tokio::sync::Mutex::new(grant),
+                };
+                let challenge = active.challenge(&active.grant.try_lock().expect("unshared authorization"))?;
+                *self.snippet_authorization.lock().unwrap() = Some(Arc::new(active));
+                Ok(challenge)
+            }
+            BackupAction::OpenSnippetAuthorization { provider, authorization } => {
+                let active = self.read_snippet_authorization(&authorization, provider, viewer)?;
+                blocking(move || {
+                    self.read_snippet_authorization(&authorization, provider, viewer)?;
+                    open::that_detached(active.browser.as_str())
+                        .map_err(|_| snippet_error(ErrorCode::PermissionDenied, "snippetAuthorizationBrowser"))?;
+                    Ok(WriteReply::Backup { reply: BackupReply::SnippetAuthorizationAck { authorization } })
+                }).await
+            }
+            BackupAction::CancelSnippetAuthorization { provider, authorization } => {
+                self.clear_snippet_authorization(&authorization, provider, viewer);
+                Ok(WriteReply::Backup { reply: BackupReply::SnippetAuthorizationAck { authorization } })
+            }
+            BackupAction::PollSnippetAuthorization { provider, authorization } => {
+                let active = self.read_snippet_authorization(&authorization, provider, viewer)?;
+                let mut grant = active.grant.lock().await;
+                self.read_snippet_authorization(&authorization, provider, viewer)?;
+                match grant.poll().await {
+                    Ok(PollResult::Pending) => {
+                        self.read_snippet_authorization(&authorization, provider, viewer)?;
+                        active.challenge(&grant)
+                    }
+                    Ok(PollResult::Authorized(session)) => {
+                        let result = self.clone().finish_snippet_authorization(request, &active, session).await;
+                        if result.is_err() {
+                            self.clear_snippet_authorization(&authorization, provider, viewer);
+                        }
+                        result
+                    }
+                    Err(error) => {
+                        self.clear_snippet_authorization(&authorization, provider, viewer);
+                        Err(error)
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    async fn finish_snippet_authorization(
+        self: Arc<Self>, request: RequestId, active: &BrowserAuthorization, session: StoredSession,
+    ) -> WriteResult {
+        let provider = active.provider;
+        let viewer = active.viewer;
+        let id = active.id.clone();
+        let expected = active.expected.clone();
+        self.read_snippet_authorization(&id, provider, viewer)?;
+        let client = SnippetClient::new(provider, Zeroizing::new(session.access_token().to_owned()))?;
+        let user = client.identity().await?;
+        let token = session.encode()?;
+        let operation = self.snippet_ops.clone().lock_owned().await;
+        blocking(move || {
+            let _operation = operation;
+            self.authorize_backup(viewer)?;
+            let mut current = self.snippet_authorization.lock().unwrap();
+            if !current.as_ref().is_some_and(|active| active.id == id && active.provider == provider && active.viewer == viewer) {
+                return Err(snippet_authorization_cancelled());
+            }
+            let store = self.profiles.as_ref().ok_or_else(diagnostic_mode_error)?;
+            let account = store.save_snippet_account(request, provider, expected, user.id, user.login, &token)?;
+            current.take();
+            Ok(WriteReply::Backup { reply: BackupReply::SnippetAccount { provider, account: Some(account) } })
+        }).await
+    }
+
+    async fn open_snippet(&self, account: &CloudAccountId, viewer: Option<AttachmentCredential>) -> Result<(SnippetClient, u64), AppError> {
+        let store = self.profiles.clone().ok_or_else(diagnostic_mode_error)?;
+        let store_for_read = store.clone();
+        let id = account.clone();
+        let (account, owner, token) = blocking(move || store_for_read.snippet_connection(&id)).await?;
+        let session = StoredSession::decode(token)?;
+        if !session.needs_refresh() {
+            return Ok((SnippetClient::new(account.provider, Zeroizing::new(session.access_token().to_owned()))?, owner));
+        }
+        let config = DeviceConfig::configured(account.provider).ok_or_else(crate::snippet_oauth::expired)?;
+        let refreshed = config.refresh(&session).await?;
+        let client = SnippetClient::new(account.provider, Zeroizing::new(refreshed.access_token().to_owned()))?;
+        if client.identity().await?.id != owner {
+            return Err(snippet_error(ErrorCode::PermissionDenied, "snippetAccount"));
+        }
+        self.authorize_backup(viewer)?;
+        let encoded = refreshed.encode()?;
+        blocking(move || store.update_snippet_token(&account.id, &encoded)).await?;
+        Ok((client, owner))
+    }
+
+    async fn open_webdav(&self, account: CloudAccountId, viewer: Option<AttachmentCredential>) -> Result<WebDav, AppError> {
+        self.authorize_backup(viewer)?;
+        let store = self.profiles.clone().ok_or_else(diagnostic_mode_error)?;
+        blocking(move || {
+            let (binding, password) = store.webdav_connection(&account)?;
+            WebDav::new(binding, password)
+        }).await
+    }
+
+    async fn inspect_webdav(self: Arc<Self>, account: CloudAccountId, viewer: Option<AttachmentCredential>) -> WriteResult {
+        let _operation = self.webdav_ops.lock().await;
+        let webdav = self.open_webdav(account.clone(), viewer).await?;
+        let file = webdav.inspect().await?;
+        self.authorize_backup(viewer)?;
+        Ok(WriteReply::Backup { reply: BackupReply::WebDavStatus { account, file } })
+    }
+
+    async fn export_webdav(
+        self: Arc<Self>, account: CloudAccountId, etag: Option<String>, viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
+        let _operation = self.webdav_ops.lock().await;
+        let webdav = self.open_webdav(account.clone(), viewer).await?;
+        let store = self.profiles.clone().ok_or_else(diagnostic_mode_error)?;
+        let (bytes, written_profiles, issues) = blocking(move || {
+            let mut output = Cursor::new(Vec::new());
+            let (count, issues) = store.write_local_backup(&mut output)?;
+            Ok((output.into_inner(), count, issues))
+        }).await?;
+        self.authorize_backup(viewer)?;
+        webdav.upload(bytes, etag.as_deref()).await?;
+        Ok(WriteReply::Backup { reply: BackupReply::Export { receipt: ExportReceipt {
+            destination: BackupLocation::CloudAccount { account_id: account }, written_profiles, issues,
+        } } })
+    }
+
+    async fn preview_backup(
+        self: Arc<Self>, source: BackupLocation, scope: RestoreScope, policy: ConflictPolicy, viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
+        self.authorize_backup(viewer)?;
+        validate_restore_scope(&scope, policy)?;
+        match source {
+            BackupLocation::LocalFile { grant } => self.preview_from(scope, policy, viewer, move |service, profiles| {
+                service.profile_io.stage_legacy(&grant, profile_codec(), profiles)
+            }).await,
+            BackupLocation::CloudAccount { account_id } => {
+                let _operation = self.webdav_ops.clone().lock_owned().await;
+                let webdav = self.open_webdav(account_id, viewer).await?;
+                let bytes = webdav.download().await?;
+                self.preview_archive(bytes, scope, policy, viewer).await
+            }
+        }
+    }
+
+    async fn preview_archive(
+        self: Arc<Self>, bytes: Vec<u8>, scope: RestoreScope, policy: ConflictPolicy,
+        viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
+        let bytes = Zeroizing::new(bytes);
+        self.preview_from(scope, policy, viewer, move |_, profiles| {
+            let archive = LegacyArchive::read_selected(Cursor::new(bytes.as_slice()), profiles)?;
+            if profiles {
+                LegacyAgeMigration::stage_archive(&archive, profile_codec())
+            } else {
+                LegacyAgeMigration::stage_archive_settings(&archive)
+            }
+        }).await
+    }
+
+    async fn preview_from(
+        self: Arc<Self>, scope: RestoreScope, policy: ConflictPolicy, viewer: Option<AttachmentCredential>,
+        stage: impl FnOnce(&Service, bool) -> Result<LegacyAgeMigration, AppError> + Send + 'static,
+    ) -> WriteResult {
+        let permit = self.profile_writes.clone().lock_owned().await;
+        blocking(move || {
+            let _permit = permit;
+            self.authorize_backup(viewer)?;
+            let store = self.profiles.as_ref().ok_or_else(diagnostic_mode_error)?;
+            let include_profiles = scope.profiles;
+            let preview = self.restores.preview(store, scope, policy, || stage(&self, include_profiles))?;
+            Ok(WriteReply::Backup { reply: BackupReply::Preview { preview } })
+        }).await
+    }
+
+    #[cfg(windows)]
+    fn subscription_share_link(&self, id: &ProfileId) -> Result<Zeroizing<String>, AppError> {
+        let store = self.profiles.as_ref().ok_or_else(diagnostic_mode_error)?;
+        store.share_url(id)?.map(Zeroizing::new)
+            .ok_or_else(|| AppError::new(ErrorCode::ValidationFailed))
+    }
+
+    #[cfg(windows)]
+    async fn copy_subscription_link(
+        self: Arc<Self>, id: ProfileId, viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
+        blocking(move || {
+            self.authorize_backup(viewer)?;
+            let link = self.subscription_share_link(&id)?;
+            self.authorize_backup(viewer)?;
+            self.dialogs.copy_subscription_link(&link)?;
+            Ok(WriteReply::Native { reply: NativeReply::SubscriptionLinkCopied { id } })
+        }).await
+    }
+
+    async fn export_profile(
+        self: Arc<Self>, id: ProfileId, expected: ProfileRevision, viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
+        blocking(move || {
+            let authorize = || self.authorize_backup(viewer);
+            authorize()?;
+            let store = self.profiles.as_ref().ok_or_else(diagnostic_mode_error)?;
+            let (label, extension, bytes) = store.export_profile(&id, &expected)?;
+            let safe_label: String = label.chars().take(64).map(|ch| match ch {
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+                _ => ch,
+            }).collect();
+            let label = safe_label.trim_end_matches([' ', '.']);
+            let name = format!("FlClashX-{label}.{extension}");
+            let destination = self.dialogs.select_profile_export(&name, extension);
+            authorize()?;
+            let Some(destination) = destination else {
+                return Ok(WriteReply::Native { reply: NativeReply::ProfileExported { id, saved: false } });
+            };
+            let destination_error = || AppError {
+                field: Some("profileExportDestination".into()),
+                ..AppError::new(ErrorCode::PermissionDenied)
+            };
+            let parent = destination.parent()
+                .filter(|_| destination.is_absolute() && destination.extension().and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(extension)))
+                .ok_or_else(destination_error)?;
+            let mut output = tempfile::NamedTempFile::new_in(parent).map_err(|_| destination_error())?;
+            output.write_all(&bytes).map_err(|_| destination_error())?;
+            output.as_file().sync_all().map_err(|_| destination_error())?;
+            authorize()?;
+            output.persist(destination).map_err(|_| destination_error())?;
+            Ok(WriteReply::Native { reply: NativeReply::ProfileExported { id, saved: true } })
+        }).await
+    }
+
+    async fn export_local_backup(self: Arc<Self>, viewer: Option<AttachmentCredential>) -> WriteResult {
+        blocking(move || {
+            let _export = self.backup_export.try_lock()
+                .map_err(|_| AppError::new(ErrorCode::PermissionDenied))?;
+            let authorize = || self.authorize_backup(viewer);
+            authorize()?;
+            let store = self.profiles.as_ref().ok_or_else(diagnostic_mode_error)?;
+            let path = self.dialogs.select_backup_export();
+            authorize()?;
+            let Some(path) = path else {
+                return Ok(WriteReply::Backup { reply: BackupReply::ExportCancelled {} });
+            };
+            let destination_error = || AppError {
+                field: Some("backupDestination".into()),
+                ..AppError::new(ErrorCode::PermissionDenied)
+            };
+            let parent = path
+                .parent()
+                .filter(|_| path.is_absolute() && path.extension().and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip")))
+                .ok_or_else(destination_error)?;
+            let mut output = tempfile::NamedTempFile::new_in(parent).map_err(|_| destination_error())?;
+            let (written_profiles, issues) = store.write_local_backup(output.as_file_mut())?;
+            output.as_file().sync_all().map_err(|_| destination_error())?;
+            authorize()?;
+            output.persist(path).map_err(|_| destination_error())?;
+            Ok(WriteReply::Backup {
+                reply: BackupReply::Export { receipt: ExportReceipt {
+                    destination: BackupLocation::LocalFile { grant: FileGrant(uuid::Uuid::new_v4()) },
+                    written_profiles,
+                    issues,
+                } },
+            })
+        })
+        .await
     }
 
     async fn export_logs(

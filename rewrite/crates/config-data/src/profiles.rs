@@ -1,7 +1,8 @@
 use crate::{
     ProfileCodec, ProfileCounts, ProfileIo, SubscriptionUserinfo,
     credentials::{
-        PendingCredential, RemoteAuthentication, local_proxy_content, remote_key, take_url_userinfo,
+        PROXY_PASSWORD_MARKER, PendingCredential, RemoteAuthentication, local_proxy_content,
+        remote_key, take_url_userinfo,
     },
     drafts::{
         self, DRAFT_CONFIRMATION_PENDING, DRAFT_FIELDS, DRAFT_JOIN, EFFECTIVE_DRAFT_JOIN,
@@ -14,9 +15,13 @@ use crate::{
 use flclash_contracts::{
     config::{
         ApplicationRules, ApplyEffect, ApplyReceipt, ConfigFormat, ConfigSource, ProfileInputs,
-        ProfileList, ProfileSubscriptionSchedule, ProfileSubscriptionUsage, ProfileSummary, ResourceRef, SettingsOverrides, SubscriptionQuota,
+        ProfileList, ProfileSubscriptionSchedule, ProfileSubscriptionUsage, ProfileSummary,
+        ResourceRef, SettingsOverrides, SubscriptionQuota,
     },
-    model::{AppError, ByteCount, CredentialRef, DurationSeconds, ErrorCode, ProfileId, ProfileRevision, RequestId, UnixSeconds},
+    model::{
+        AppError, ByteCount, CredentialRef, DurationSeconds, ErrorCode, ProfileId, ProfileRevision,
+        RequestId, UnixSeconds,
+    },
     wire::ProfileWriteReply,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -271,8 +276,11 @@ impl ProfileStore {
         db(tx.execute_batch(SCHEMA))?;
         add_text_column(&tx, "subscription_settings", "user_agent_presets")?;
         add_text_column(&tx, "subscription_settings", "toggle_connection_shortcut")?;
+        add_text_column(&tx, "subscription_settings", "application_rules")?;
         add_text_column(&tx, "subscription_settings", "network_overrides")?;
         crate::subscription_settings::install_schema(&tx)?;
+        crate::webdav_account::install_schema(&tx)?;
+        crate::snippet_account::install_schema(&tx)?;
         add_text_column(&tx, "profiles", "refresh_owner")?;
         add_text_column(&tx, "profile_requests", "refresh_owner")?;
         add_text_column(&tx, "profiles", "basic_credential")?;
@@ -280,6 +288,7 @@ impl ProfileStore {
         upgrade_url_keys(&tx)?;
         db(tx.execute_batch(PROFILE_CONFIG_SCHEMA))?;
         add_text_column(&tx, "profile_config_versions", "latest_apply")?;
+        add_text_column(&tx, "profile_config_versions", "application_rules")?;
         add_text_column(&tx, "profile_config_versions", "network_overrides")?;
         drafts::install_schema(&tx)?;
         crate::saved_script::install_schema(&tx)?;
@@ -408,10 +417,8 @@ impl ProfileStore {
         &self,
         revision: &ProfileRevision,
         overrides: SettingsOverrides,
-        application_rules: ApplicationRules,
     ) -> Result<(ProfileInputs, Vec<ProfileId>), AppError> {
-        let (inputs, authored, _) =
-            self.apply_candidate(revision, overrides, application_rules, false)?;
+        let (inputs, authored, _) = self.apply_candidate(revision, overrides, false)?;
         Ok((inputs, authored))
     }
 
@@ -419,19 +426,17 @@ impl ProfileStore {
         &self,
         revision: &ProfileRevision,
         overrides: SettingsOverrides,
-        application_rules: ApplicationRules,
         running: bool,
     ) -> Result<(ProfileInputs, Vec<ProfileId>, bool), AppError> {
-        self.generation_candidate(revision, None, overrides, application_rules, running)
+        self.generation_candidate(revision, None, overrides, running)
     }
 
     pub fn preview_candidate(
         &self,
         id: &ProfileId,
         revision: &ProfileRevision,
-        application_rules: ApplicationRules,
     ) -> Result<ProfileInputs, AppError> {
-        self.generation_candidate(revision, Some(id), SettingsOverrides::default(), application_rules, true)
+        self.generation_candidate(revision, Some(id), SettingsOverrides::default(), true)
             .map(|(inputs, _, _)| inputs)
             .map_err(|error| profile_error(error, id))
     }
@@ -441,11 +446,10 @@ impl ProfileStore {
         revision: &ProfileRevision,
         profile: Option<&ProfileId>,
         overrides: SettingsOverrides,
-        application_rules: ApplicationRules,
-        running: bool,
+        allow_http_rules: bool,
     ) -> Result<(ProfileInputs, Vec<ProfileId>, bool), AppError> {
         let number = profile.map(profile_number).transpose()?;
-        let (profiles, overrides) = self.read(|connection| {
+        let (profiles, application_rules, overrides) = self.read(|connection| {
             let tx = db(connection.unchecked_transaction())?;
             let saved = match (profile, number) {
                 (Some(id), Some(number)) => metadata(&tx, number)?
@@ -461,7 +465,8 @@ impl ProfileStore {
                     e.credential AS draft_credential, e.rule_provider_file AS draft_rule_provider_file,
                     p.age_credential IS NOT NULL AS has_age_key, p.effective_draft_revision
                  {PROFILE_JOIN} {EFFECTIVE_DRAFT_JOIN}
-                 WHERE (?1 IS NULL AND p.enabled_order IS NOT NULL) OR p.id = ?1 ORDER BY p.position, p.id"
+                 WHERE (?1 IS NULL AND p.enabled_order IS NOT NULL) OR p.id = ?1
+                 ORDER BY p.position, p.id"
             );
             let profiles = all_rows(&tx, &sql, [number], |row| {
                 Ok((
@@ -471,11 +476,13 @@ impl ProfileStore {
                     row.get::<_, Option<i64>>("effective_draft_revision")?,
                 ))
             })?;
-            let saved = db(tx.query_row(
-                "SELECT network_overrides FROM subscription_settings WHERE singleton = 1",
-                [], |row| json_column::<SettingsOverrides>(row, "network_overrides"),
+            let (rules, saved_overrides) = db(tx.query_row(
+                "SELECT application_rules, network_overrides FROM subscription_settings WHERE singleton = 1",
+                [],
+                |row| Ok((json_column::<ApplicationRules>(row, "application_rules")?,
+                    json_column::<SettingsOverrides>(row, "network_overrides")?)),
             ))?;
-            Ok((profiles, saved.unwrap_or(overrides)))
+            Ok((profiles, rules.unwrap_or_default(), saved_overrides.unwrap_or(overrides)))
         })?;
         let mut authored = Vec::new();
         let mut needs_provider_payloads = false;
@@ -493,7 +500,7 @@ impl ProfileStore {
                     has_age_key,
                     resources,
                     rule_provider_file.as_ref(),
-                    running,
+                    allow_http_rules,
                 )?;
                 needs_provider_payloads |= rule_provider_file.is_none()
                     && (validated.counts.proxy_providers > 0
@@ -614,7 +621,6 @@ impl ProfileStore {
     pub fn applied_inputs(
         &self,
         overrides: SettingsOverrides,
-        application_rules: ApplicationRules,
     ) -> Result<Option<ProfileInputs>, AppError> {
         self.read(|connection| {
             let sql = format!(
@@ -627,11 +633,13 @@ impl ProfileStore {
                 return Ok(None);
             };
             let profiles = all_rows(&tx, &sql, [], input_with_draft)?;
-            let saved = db(tx.query_row(
-                "SELECT network_overrides FROM profile_config_versions WHERE singleton = 1",
-                [], |row| json_column::<SettingsOverrides>(row, "network_overrides"),
+            let (rules, applied_overrides) = db(tx.query_row(
+                "SELECT application_rules, network_overrides FROM profile_config_versions WHERE singleton = 1",
+                [],
+                |row| Ok((json_column::<ApplicationRules>(row, "application_rules")?,
+                    json_column::<SettingsOverrides>(row, "network_overrides")?)),
             ))?;
-            self.resolve_inputs(revision, saved.unwrap_or(overrides), application_rules, profiles)
+            self.resolve_inputs(revision, applied_overrides.unwrap_or(overrides), rules.unwrap_or_default(), profiles)
                 .map(Some)
         })
     }
@@ -683,7 +691,9 @@ impl ProfileStore {
                 boot_receipt.effect = ApplyEffect::DraftOnly;
                 db(tx.execute(
                     "UPDATE profile_config_versions SET applied_revision = saved_revision, latest_apply = ?1,
-                      network_overrides = (SELECT network_overrides FROM subscription_settings WHERE singleton = 1)",
+                     application_rules = (SELECT application_rules FROM subscription_settings WHERE singleton = 1),
+                     network_overrides = (SELECT network_overrides FROM subscription_settings WHERE singleton = 1)
+                     WHERE singleton = 1",
                     [json_encode(&boot_receipt)?],
                 ))?;
                 request.save(tx, 0, receipt)?;
@@ -798,6 +808,47 @@ impl ProfileStore {
         }))
     }
 
+    pub fn export_profile(
+        &self,
+        id: &ProfileId,
+        expected: &ProfileRevision,
+    ) -> Result<(String, &'static str, Zeroizing<Vec<u8>>), AppError> {
+        let detail = self.detail(id)?;
+        if &detail.summary.draft_revision != expected {
+            return Err(profile_error(conflict("expected"), id));
+        }
+        let cache = self.cache(id)?;
+        if &self.metadata(id)?.summary.draft_revision != expected {
+            return Err(profile_error(conflict("expected"), id));
+        }
+        let cache = match cache {
+            Some(cache) if detail.draft.content.is_empty() && is_age(&cache.original) => {
+                return Ok((detail.summary.label, "age", Zeroizing::new(cache.original)));
+            }
+            cache => cache,
+        };
+        let content = detail.draft.content;
+        if content.trim().is_empty() {
+            return Err(profile_error(invalid("profileExport"), id));
+        }
+        let format = match detail.draft.format {
+            ConfigFormat::Yaml => "yaml",
+            ConfigFormat::ProxyList => "txt",
+        };
+        let bytes = if let Some(reference) = cache.and_then(|entry| entry.proxy_password)
+            && content.contains(PROXY_PASSWORD_MARKER)
+        {
+            let mut password = self.io.resolve_credential(&reference)
+                .map_err(|error| profile_error(error.app_error("password"), id))?;
+            let mut hydrated = local_proxy_content(&content, &mut password)
+                .map_err(|error| profile_error(error, id))?;
+            std::mem::take(&mut *hydrated).into_bytes()
+        } else {
+            content.into_bytes()
+        };
+        Ok((detail.summary.label, format, Zeroizing::new(bytes)))
+    }
+
     /// Subscription edits may contain a private URL. Keep them on the host side.
     pub fn remote(&self, id: &ProfileId) -> Result<Option<RemoteSubscription>, AppError> {
         let number = profile_number(id)?;
@@ -808,56 +859,59 @@ impl ProfileStore {
         })
     }
 
+    pub fn save_subscription_schedule(
+        &self,
+        request_id: RequestId,
+        expected: &ProfileSubscriptionSchedule,
+        auto_update: bool,
+        interval: Option<DurationSeconds>,
+    ) -> Result<ProfileSubscriptionSchedule, AppError> {
+        let id = &expected.id;
+        let number = profile_number(id)?;
+        let interval_seconds = interval
+            .as_ref()
+            .map(|seconds| {
+                decimal_number(&seconds.0)
+                    .filter(|seconds| *seconds > 0)
+                    .ok_or_else(|| invalid("intervalSeconds"))
+            })
+            .transpose()
+            .map_err(|error| profile_error(error, id))?;
+        RequestBatch::bind_with(
+            self,
+            request_id,
+            &("saveSubscriptionSchedule/v1", expected, auto_update, &interval),
+            |tx, request| {
+                if let Some(saved) = request.result(tx, 0)? {
+                    return Ok(saved);
+                }
+                let entry = metadata(tx, number)?.ok_or_else(|| missing_profile(id))?;
+                let current = subscription_schedule(&entry).ok_or_else(|| invalid("remote"))?;
+                if &current != expected {
+                    return Err(conflict("subscriptionSchedule"));
+                }
+                db(tx.execute(
+                    "UPDATE profiles SET auto_update = ?1, interval_seconds = coalesce(?2, interval_seconds) WHERE id = ?3",
+                    params![auto_update, interval_seconds, number],
+                ))?;
+                let saved = ProfileSubscriptionSchedule {
+                    id: id.clone(),
+                    auto_update,
+                    interval_seconds: interval.clone().unwrap_or(current.interval_seconds),
+                };
+                request.save(tx, 0, &saved)?;
+                Ok(saved)
+            },
+        )
+        .map_err(|error| profile_error(error, id))
+    }
+
     pub fn edit_remote(&self, id: &ProfileId, remote: RemoteSubscription) -> Result<(), AppError> {
         let number = profile_number(id)?;
         let (remote, pending) = self
             .protect_remote(remote)
             .map_err(|error| profile_error(error, id))?;
-        let key = remote.storage_key()?;
-        self.write(|tx| {
-            let legacy_key = legacy_remote_key(&key, number);
-            let same_legacy_endpoint: bool = db(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM profiles WHERE id = ?1 AND url_key = ?2)",
-                params![number, legacy_key],
-                |row| row.get(0),
-            ))?;
-            let key = if same_legacy_endpoint {
-                legacy_key
-            } else {
-                if remote_id(tx, &key)?.is_some_and(|other| other != number) {
-                    return Err(profile_error(conflict("url"), id));
-                }
-                key
-            };
-            let credential = remote
-                .age_credential
-                .as_ref()
-                .map(json_encode)
-                .transpose()?;
-            let basic_credential = remote.authentication.as_ref().map(json_encode).transpose()?;
-            let changed = db(tx.execute(
-                "UPDATE profiles SET url = ?1, age_credential = ?2, auto_update = ?3,
-                    interval_seconds = ?4, url_key = ?5, basic_credential = ?6,
-                    refresh_attempt = refresh_attempt + (url <> ?1 OR age_credential IS NOT ?2 OR basic_credential IS NOT ?6),
-                    refresh_owner = CASE WHEN url <> ?1 OR age_credential IS NOT ?2 OR basic_credential IS NOT ?6
-                        THEN NULL ELSE refresh_owner END
-                 WHERE id = ?7 AND kind = ?8",
-                params![
-                    remote.url,
-                    credential,
-                    remote.auto_update,
-                    remote.interval.as_secs() as i64,
-                    key,
-                    basic_credential,
-                    number,
-                    SourceKind::Remote as i64,
-                ],
-            ))?;
-            if changed == 0 {
-                return Err(profile_error(invalid("remote"), id));
-            }
-            Ok(())
-        })?;
+        self.write(|tx| write_remote_settings(tx, id, number, &remote, false))?;
         if let Some(pending) = pending {
             pending.retain();
         }
@@ -885,26 +939,69 @@ impl ProfileStore {
 
     pub fn delete(&self, id: &ProfileId) -> Result<(), AppError> {
         let number = profile_number(id)?;
-        self.write(|tx| {
-            let removed = db(tx.execute("DELETE FROM profiles WHERE id = ?1", [number]))?;
-            if removed == 0 {
-                return Err(missing_profile(id));
-            }
-            Ok(())
-        })?;
+        self.write(|tx| delete_profile(tx, id, number))?;
         self.collect_rule_provider_identities();
         Ok(())
     }
 
+    pub fn delete_request(
+        &self,
+        request_id: RequestId,
+        id: ProfileId,
+        expected: &ProfileRevision,
+    ) -> Result<(ProfileWriteReply, bool), AppError> {
+        let (list, invalidated) =
+            RequestBatch::bind_with(self, request_id, &("deleteProfile/v1", &id, expected), |tx, request| {
+                if let Some(result) = request.result(tx, 0)? {
+                    return Ok(result);
+                }
+                let number = profile_number(&id)?;
+                let current = metadata(tx, number)?.ok_or_else(|| missing_profile(&id))?;
+                if &current.summary.draft_revision != expected {
+                    return Err(profile_error(conflict("expected"), &id));
+                }
+                let invalidated = delete_profile(tx, &id, number)?;
+                let result = (query_profile_list(tx)?, invalidated);
+                request.save(tx, 0, &result)?;
+                Ok(result)
+            })?;
+        self.collect_rule_provider_identities();
+        Ok((ProfileWriteReply::Delete { id, list }, invalidated))
+    }
+
     pub fn reorder(&self, ids: &[ProfileId]) -> Result<(), AppError> {
-        self.write(|tx| {
-            let count: usize =
-                db(tx.query_row("SELECT count(*) FROM profiles", [], |row| row.get(0)))?;
-            if count != ids.len() {
-                return Err(conflict("order"));
-            }
-            update_order(tx, ids, "UPDATE profiles SET position = ?1 WHERE id = ?2")
-        })
+        self.write(|tx| reorder_profiles(tx, ids))
+    }
+
+    pub fn reorder_request(
+        &self,
+        request_id: RequestId,
+        expected: &[ProfileId],
+        ids: &[ProfileId],
+    ) -> Result<ProfileWriteReply, AppError> {
+        let list = RequestBatch::bind_with(
+            self,
+            request_id,
+            &("reorderProfiles/v1", expected, ids),
+            |tx, request| {
+                if let Some(list) = request.result(tx, 0)? {
+                    return Ok(list);
+                }
+                let current = query_profile_list(tx)?;
+                if !current.profiles.iter().map(|item| &item.id).eq(expected) {
+                    return Err(conflict("order"));
+                }
+                let list = if ids == expected {
+                    current
+                } else {
+                    reorder_profiles(tx, ids)?;
+                    query_profile_list(tx)?
+                };
+                request.save(tx, 0, &list)?;
+                Ok(list)
+            },
+        )?;
+        Ok(ProfileWriteReply::Reorder { list })
     }
 
     pub fn set_enabled(&self, ids: &[ProfileId]) -> Result<(), AppError> {
@@ -1016,6 +1113,42 @@ impl ProfileStore {
     }
 }
 
+pub(crate) fn write_remote_settings(
+    tx: &Transaction<'_>, id: &ProfileId, number: i64, remote: &RemoteSubscription, supersede_refresh: bool,
+) -> Result<(), AppError> {
+    let key = remote.storage_key().map_err(|error| profile_error(error, id))?;
+    let legacy_key = legacy_remote_key(&key, number);
+    let same_legacy_endpoint: bool = db(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM profiles WHERE id = ?1 AND url_key = ?2)",
+        params![number, legacy_key],
+        |row| row.get(0),
+    ))?;
+    let key = if same_legacy_endpoint {
+        legacy_key
+    } else {
+        if remote_id(tx, &key)?.is_some_and(|other| other != number) {
+            return Err(profile_error(conflict("url"), id));
+        }
+        key
+    };
+    let credential = remote.age_credential.as_ref().map(json_encode).transpose()?;
+    let basic_credential = remote.authentication.as_ref().map(json_encode).transpose()?;
+    let changed = db(tx.execute(
+        "UPDATE profiles SET url = ?1, age_credential = ?2, auto_update = ?3,
+            interval_seconds = ?4, url_key = ?5, basic_credential = ?6,
+            refresh_attempt = refresh_attempt + (?9 OR url <> ?1 OR age_credential IS NOT ?2 OR basic_credential IS NOT ?6),
+            refresh_owner = CASE WHEN ?9 OR url <> ?1 OR age_credential IS NOT ?2 OR basic_credential IS NOT ?6
+                THEN NULL ELSE refresh_owner END
+         WHERE id = ?7 AND kind = ?8",
+        params![remote.url, credential, remote.auto_update, remote.interval.as_secs() as i64,
+            key, basic_credential, number, SourceKind::Remote as i64, supersede_refresh],
+    ))?;
+    if changed == 0 {
+        return Err(profile_error(invalid("remote"), id));
+    }
+    Ok(())
+}
+
 fn check_auth_origin(remote: &RemoteSubscription, url: &Url) -> Result<(), AppError> {
     if remote
         .authentication
@@ -1072,7 +1205,7 @@ fn query_profile_list(connection: &Connection) -> Result<ProfileList, AppError> 
             .collect(),
         enabled_ids: enabled.into_iter().map(|(_, id)| id).collect(),
         subscription_usage,
-        subscription_schedules: Some(subscription_schedules),
+        subscription_schedules,
     })
 }
 
@@ -1086,6 +1219,35 @@ fn set_enabled_order(tx: &Transaction<'_>, ids: &[ProfileId]) -> Result<(), AppE
         ids,
         "UPDATE profiles SET enabled_order = ?1 WHERE id = ?2",
     )
+}
+
+fn delete_profile(tx: &Transaction<'_>, id: &ProfileId, number: i64) -> Result<bool, AppError> {
+    let (previous, _) = config_revisions(tx)?;
+    if db(tx.execute("DELETE FROM profiles WHERE id = ?1", [number]))? == 0 {
+        return Err(missing_profile(id));
+    }
+    let applied = db(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM profile_applied_sources WHERE id = ?1)",
+        [number],
+        |row| row.get(0),
+    ))?;
+    if applied {
+        db(tx.execute("DELETE FROM profile_applied_sources", []))?;
+        db(tx.execute(
+            "UPDATE profile_config_versions SET applied_revision = NULL, latest_apply = NULL,
+                saved_revision = saved_revision + CAST(saved_revision = ?1 AS INTEGER) WHERE singleton = 1",
+            [decimal_number(&previous.0).ok_or_else(storage_error)?],
+        ))?;
+    }
+    Ok(applied)
+}
+
+fn reorder_profiles(tx: &Transaction<'_>, ids: &[ProfileId]) -> Result<(), AppError> {
+    let count: usize = db(tx.query_row("SELECT count(*) FROM profiles", [], |row| row.get(0)))?;
+    if count != ids.len() {
+        return Err(conflict("order"));
+    }
+    update_order(tx, ids, "UPDATE profiles SET position = ?1 WHERE id = ?2")
 }
 
 fn update_order(tx: &Transaction<'_>, ids: &[ProfileId], sql: &str) -> Result<(), AppError> {

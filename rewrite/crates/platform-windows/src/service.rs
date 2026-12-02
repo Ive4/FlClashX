@@ -1,5 +1,6 @@
 use std::{
     ffi::{OsStr, OsString},
+    fs::File,
     num::NonZeroU32,
     os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
@@ -20,8 +21,8 @@ use tokio::{
 use windows_service::{
     Error as ScmError, define_windows_service,
     service::{
-        Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceControl,
-        ServiceControlAccept, ServiceErrorControl, ServiceExitCode, ServiceFailureActions,
+        Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceConfig as ScmConfig,
+        ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode, ServiceFailureActions,
         ServiceFailureResetPeriod, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus,
         ServiceType,
     },
@@ -43,7 +44,10 @@ use crate::{
     issue,
     native::{
         dns::NativeDns,
-        identity::{Bundle, PackageRoot, Process, allow_owner_process_inspection, same_path},
+        identity::{
+            Bundle, PackageRoot, Process, allow_owner_process_inspection, open_protected_file,
+            same_path,
+        },
         pipe, wide, wide_string,
     },
     trust::signature_error,
@@ -531,8 +535,8 @@ fn wait_for(service: &Service, expected: ServiceState) -> Result<ServiceStatus, 
     }
 }
 
-fn launch_arguments(owner: &str, pins: &[String; 3]) -> Vec<OsString> {
-    ["service", owner, &pins[0], &pins[1], &pins[2]]
+fn launch_arguments(owner: &str, pins: [&str; 3]) -> Vec<OsString> {
+    ["service", owner, pins[0], pins[1], pins[2]]
         .into_iter()
         .map(OsString::from)
         .collect()
@@ -540,10 +544,19 @@ fn launch_arguments(owner: &str, pins: &[String; 3]) -> Vec<OsString> {
 
 fn configured_arguments(service: &Service, root: &PackageRoot) -> Result<Vec<OsString>, AppError> {
     let config = service.query_config().map_err(scm_error)?;
-    if config.service_type != ServiceType::OWN_PROCESS {
+    helper_arguments(&config, root)
+}
+
+fn helper_arguments(config: &ScmConfig, root: &PackageRoot) -> Result<Vec<OsString>, AppError> {
+    if config.service_type != ServiceType::OWN_PROCESS
+        || !config
+            .account_name
+            .as_deref()
+            .is_some_and(|account| account.eq_ignore_ascii_case("LocalSystem"))
+    {
         return Err(signature_error());
     }
-    let command = wide(config.executable_path);
+    let command = wide(&config.executable_path);
     let mut length = 0;
     let arguments = unsafe { CommandLineToArgvW(command.as_ptr(), &mut length) };
     if arguments.is_null() {
@@ -576,7 +589,7 @@ fn install(pid: u32, pins: [String; 3]) -> Result<Value, AppError> {
     let sid = owner
         .user()
         .map_err(|_| issue(ErrorCode::PermissionDenied, "helper", false))?;
-    let launch_arguments = launch_arguments(&sid, &pins);
+    let launch_arguments = launch_arguments(&sid, pins.each_ref().map(String::as_str));
     let scm = manager(ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)?;
     let access = ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::QUERY_CONFIG;
     let service = match scm.open_service(SERVICE, access) {
@@ -622,43 +635,139 @@ fn install(pid: u32, pins: [String; 3]) -> Result<Value, AppError> {
         }
         Err(error) => return Err(scm_error(error)),
     };
+    start_service(&service)
+}
+
+fn start_service(service: &Service) -> Result<Value, AppError> {
     if let Err(error) = service.start::<&OsStr>(&[])
         && !win32_code(&error, ERROR_SERVICE_ALREADY_RUNNING)
     {
         return Err(scm_error(error));
     }
-    Ok(status_json(wait_for(&service, ServiceState::Running)?))
+    Ok(status_json(wait_for(service, ServiceState::Running)?))
 }
 
-fn uninstall() -> Result<Value, AppError> {
+fn maintenance_service(access: ServiceAccess) -> Result<Option<Service>, AppError> {
     let scm = manager(ServiceManagerAccess::CONNECT)?;
     let service = match scm.open_service(
         SERVICE,
-        ServiceAccess::STOP
-            | ServiceAccess::QUERY_STATUS
-            | ServiceAccess::QUERY_CONFIG
-            | ServiceAccess::DELETE,
+        ServiceAccess::QUERY_STATUS | ServiceAccess::QUERY_CONFIG | access,
     ) {
         Ok(service) => service,
         Err(error) if win32_code(&error, ERROR_SERVICE_DOES_NOT_EXIST) => {
-            return Ok(json!({"service": "absent"}));
+            return Ok(None);
         }
         Err(error) => return Err(scm_error(error)),
     };
-    let root = PackageRoot::open().map_err(|_| signature_error())?;
-    root.check_running_helper()?;
-    configured_arguments(&service, &root)?;
-    if let Err(error) = service.stop()
+    Ok(Some(service))
+}
+
+fn quiesce_service(service: &Service, root: &PackageRoot) -> Reply {
+    if !matches!(
+        service.query_status().map_err(scm_error)?.current_state,
+        ServiceState::Stopped | ServiceState::StopPending
+    ) && let Err(error) = service.stop()
         && !win32_code(&error, ERROR_SERVICE_NOT_ACTIVE)
     {
         return Err(scm_error(error));
     }
-    wait_for(&service, ServiceState::Stopped)?;
+    wait_for(service, ServiceState::Stopped)?;
     DnsTakeover::open(NativeDns, &root.directory)
         .map_err(|_| unavailable("tun"))?
-        .restore()?;
+        .restore()
+}
+
+fn remove_service(service: &Service) -> Result<Value, AppError> {
     service.delete().map_err(scm_error)?;
     Ok(json!({"service": "removed", "tunDns": "restored"}))
+}
+
+fn uninstall() -> Result<Value, AppError> {
+    let Some(service) = maintenance_service(ServiceAccess::STOP | ServiceAccess::DELETE)? else {
+        return Ok(json!({"service": "absent"}));
+    };
+    let root = PackageRoot::open().map_err(|_| signature_error())?;
+    root.check_running_helper()?;
+    configured_arguments(&service, &root)?;
+    quiesce_service(&service, &root)?;
+    remove_service(&service)
+}
+
+fn installer_root(directory: &OsStr) -> Result<PackageRoot, AppError> {
+    let root = PackageRoot::open().map_err(|_| signature_error())?;
+    if !same_path(Path::new(directory), &root.directory) {
+        return Err(signature_error());
+    }
+    Ok(root)
+}
+
+fn stage_uninstaller() -> Result<Value, AppError> {
+    let root = PackageRoot::open().map_err(|_| signature_error())?;
+    root.check_running_helper()?;
+    let parent = root.directory.parent().ok_or_else(signature_error)?;
+    let mut source = open_protected_file(&root.directory.join("uninstall.exe"))
+        .map_err(|_| signature_error())?;
+    let stage = tempfile::Builder::new()
+        .prefix("FlClashX-Uninstall-")
+        .tempdir_in(parent)
+        .map_err(|_| unavailable("installer"))?;
+    let mut target = File::options()
+        .write(true)
+        .create_new(true)
+        .open(stage.path().join("uninstall.exe"))
+        .map_err(|_| unavailable("installer"))?;
+    std::io::copy(&mut source, &mut target).map_err(|_| unavailable("installer"))?;
+    drop(target);
+    Ok(json!({"directory": stage.keep()}))
+}
+
+fn prepare_installer(directory: &OsStr, uninstall: bool) -> Result<Value, AppError> {
+    let root = installer_root(directory)?;
+    let mut access = ServiceAccess::STOP;
+    if uninstall {
+        access |= ServiceAccess::DELETE;
+    }
+    let Some(service) = maintenance_service(access)? else {
+        return Ok(json!({"service": "absent"}));
+    };
+    configured_arguments(&service, &root)?;
+    quiesce_service(&service, &root)?;
+    if uninstall {
+        remove_service(&service)
+    } else {
+        Ok(json!({"service": "stopped", "tunDns": "restored"}))
+    }
+}
+
+fn finish_installer(directory: &OsStr, pins: [&str; 3]) -> Result<Value, AppError> {
+    let root = installer_root(directory)?;
+    let access = ServiceAccess::CHANGE_CONFIG | ServiceAccess::START | ServiceAccess::STOP;
+    let Some(service) = maintenance_service(access)? else {
+        return Ok(json!({"service": "absent"}));
+    };
+    let config = service.query_config().map_err(scm_error)?;
+    let old_arguments = helper_arguments(&config, &root)?;
+    let owner = old_arguments[1].to_str().ok_or_else(signature_error)?;
+    let bundle = Bundle::from_root(root, pins.map(Some))?;
+    let new_arguments = launch_arguments(owner, pins);
+    if old_arguments != new_arguments {
+        quiesce_service(&service, &bundle.root)?;
+        service
+            .change_config(&ServiceInfo {
+                name: SERVICE.into(),
+                display_name: config.display_name,
+                service_type: config.service_type,
+                start_type: config.start_type,
+                error_control: config.error_control,
+                executable_path: bundle.root.helper_path(),
+                launch_arguments: new_arguments,
+                dependencies: config.dependencies,
+                account_name: None,
+                account_password: None,
+            })
+            .map_err(scm_error)?;
+    }
+    start_service(&service)
 }
 
 fn status_json(status: ServiceStatus) -> Value {
@@ -689,6 +798,13 @@ pub fn helper_command(arguments: impl IntoIterator<Item = OsString>) -> Result<V
     match args.as_slice() {
         [command] if command == "status" => service_snapshot(),
         [command] if command == "uninstall" => uninstall(),
+        [command] if command == "installer-stage-uninstaller" => stage_uninstaller(),
+        [command, directory] if command == "installer-prepare" => prepare_installer(directory, false),
+        [command, directory] if command == "installer-uninstall" => prepare_installer(directory, true),
+        [command, directory, helper, host, core] if command == "installer-finish" => {
+            let pins = [helper, host, core].map(|pin| pin.to_str().unwrap_or_default());
+            finish_installer(directory, pins)
+        }
         [command] if command == "recover-proxy" => {
             WinInetProxy::open_for_current_user()
                 .map_err(|_| unavailable("systemProxy"))?

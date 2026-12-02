@@ -1,8 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 
 import { newRequestId, type AppClient } from '../api/bridge';
-import type { AppError, RequestId, RestorePreview, RestoreReceipt, RestoreScope } from '../api/generated';
+import type {
+  AppError, BackupAction, BackupLocation, CloudAccountId, RequestId, RestorePreview,
+  RestoreReceipt, RestoreScope, SnippetBackup, SnippetProvider,
+} from '../api/generated';
 import { isAppError } from '../api/generated.validators';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
@@ -56,11 +59,17 @@ function issueMessage(issue: AppError) {
   return restoreError(issue);
 }
 
-export function LegacyRestorePage({ client, enabled, onThemeSaved }: {
+export function LegacyRestorePage({ client, enabled, onThemeSaved, cloudAccount, snippet }: {
   client: AppClient;
   enabled: boolean;
   onThemeSaved: () => void;
+  cloudAccount?: CloudAccountId;
+  snippet?: { account: CloudAccountId; backup: SnippetBackup; provider: SnippetProvider };
 }) {
+  const [params] = useSearchParams();
+  const localBackup = params.get('from') === 'localBackup';
+  const provider = snippet ? (snippet.provider === 'github' ? 'GitHub' : 'Gitee') : undefined;
+  const [password, setPassword] = useState('');
   const [stage, setStage] = useState<Stage>({ kind: 'checking' });
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
@@ -108,12 +117,22 @@ export function LegacyRestorePage({ client, enabled, onThemeSaved }: {
 
   async function select() {
     setStage({ kind: 'choose' });
-    const file = await client.write({ requestId: newRequestId(), action: { kind: 'native', action: { kind: 'selectFile' } } });
-    if (!mounted.current || file.kind !== 'native' || file.reply.kind !== 'file' || !file.reply.grant) return;
-    const result = await client.write({ requestId: newRequestId(), action: { kind: 'backup', action: {
-      kind: 'preview', source: { kind: 'localFile', grant: file.reply.grant },
-      scope, policy: 'keepExisting',
-    } } });
+    let action: BackupAction;
+    if (snippet) {
+      action = { kind: 'previewSnippet', account: snippet.account, backup: snippet.backup, password, scope, policy: 'keepExisting' };
+      setPassword('');
+    } else {
+      let source: BackupLocation;
+      if (cloudAccount) {
+        source = { kind: 'cloudAccount', accountId: cloudAccount };
+      } else {
+        const file = await client.write({ requestId: newRequestId(), action: { kind: 'native', action: { kind: 'selectFile' } } });
+        if (!mounted.current || file.kind !== 'native' || file.reply.kind !== 'file' || !file.reply.grant) return;
+        source = { kind: 'localFile', grant: file.reply.grant };
+      }
+      action = { kind: 'preview', source, scope, policy: 'keepExisting' };
+    }
+    const result = await client.write({ requestId: newRequestId(), action: { kind: 'backup', action } });
     if (mounted.current && result.kind === 'backup' && result.reply.kind === 'preview') {
       setStage({ kind: 'preview', preview: result.reply.preview, confirmation: newRequestId(), allowUnverified: false });
     }
@@ -142,12 +161,23 @@ export function LegacyRestorePage({ client, enabled, onThemeSaved }: {
   const canChoose = enabled && !pending && (stage.kind === 'choose' || stage.kind === 'preview' || stage.kind === 'done');
   const issues = stage.kind === 'preview' ? stage.preview.issues : stage.kind === 'done' ? stage.receipt.issues : [];
   return <>
-    <PageTitle back={{ to: '/settings', label: '设置' }}>恢复旧版订阅</PageTitle>
+    <PageTitle back={snippet && provider ? { to: `/settings/${snippet.provider}`, label: provider }
+      : cloudAccount ? { to: '/settings/webdav', label: 'WebDAV' }
+      : localBackup ? { to: '/settings/local-backup', label: '本地备份' } : { to: '/settings', label: '设置' }}>
+      {provider ? `从 ${provider} 恢复` : cloudAccount ? '从 WebDAV 恢复' : localBackup ? '从本地备份恢复' : '恢复旧版订阅'}
+    </PageTitle>
     <Card className="space-y-3 p-4">
-      <p>选择旧版 FlClash 导出的 tar.xz 或 ZIP 备份。也可完全退出旧版 FlClash 后选择数据目录中的 database.sqlite。</p>
-      {navigator.userAgent.includes('Windows') && <p className="ios-detail">Windows 默认位置为 <code>{'%APPDATA%\\com.follow\\clash\\database.sqlite'}</code>。</p>}
-      <p className="ios-detail">备份支持普通订阅、age 加密订阅和不依赖外部资源的本地 YAML。本地配置恢复后默认停用。直接选择数据库时仅恢复 age 加密订阅。</p>
-      <p className="ios-detail">数据库版本为 23 的备份也支持恢复自建配置。规则须按顺序排列，仅使用 DOMAIN、DOMAIN-SUFFIX 或 MATCH，目标为 DIRECT 或 REJECT，且没有覆写或外部资源。自建配置恢复后默认停用，可在编辑器修改规则。订阅和本地 YAML 的关联脚本可手动运行。配置 ID 或名称冲突时，整批恢复将取消。</p>
+      <p>{snippet ? '输入备份密码并选择恢复范围。'
+        : cloudAccount ? '选择恢复范围，然后读取 WebDAV 备份以查看预览。'
+        : localBackup ? '选择 FlClashX 导出的本地 ZIP 备份，先预览并确认恢复范围。'
+        : '选择旧版 FlClash 导出的 tar.xz 或 ZIP 备份。也可完全退出旧版 FlClash 后选择数据目录中的 database.sqlite。'}</p>
+      {localBackup || cloudAccount || snippet ? (
+        <p className="ios-detail">本地配置恢复后默认停用。关联脚本可在订阅编辑器手动运行。配置 ID 或名称冲突时，整批恢复将取消。</p>
+      ) : <>
+        {navigator.userAgent.includes('Windows') && <p className="ios-detail">Windows 默认位置为 <code>{'%APPDATA%\\com.follow\\clash\\database.sqlite'}</code>。</p>}
+        <p className="ios-detail">备份支持普通订阅、age 加密订阅和不依赖外部资源的本地 YAML。本地配置恢复后默认停用。直接选择数据库时仅恢复 age 加密订阅。</p>
+        <p className="ios-detail">数据库版本为 23 的备份也支持恢复自建配置。规则须按顺序排列，仅使用 DOMAIN、DOMAIN-SUFFIX 或 MATCH，目标为 DIRECT 或 REJECT，且没有覆写或外部资源。自建配置恢复后默认停用，可在编辑器修改规则。订阅和本地 YAML 的关联脚本可手动运行。配置 ID 或名称冲突时，整批恢复将取消。</p>
+      </>}
       <div className="flex items-center justify-between gap-3">
         <label htmlFor="restore-profiles">订阅、缓存和本地配置</label>
         <Switch
@@ -167,7 +197,14 @@ export function LegacyRestorePage({ client, enabled, onThemeSaved }: {
         />
       </div>
       {scope.settings && <p className="ios-detail">将备份中的自建预设添加到当前列表。使用默认 User-Agent 时，也会恢复备份中选中的值。保留本机已选择的主题。备份中的 TLS 证书校验偏好会在预览时检查。</p>}
-      <Button variant="outline" disabled={!canChoose || (!scope.profiles && !scope.settings)} onClick={() => void run(select)}>选择旧版数据库或备份</Button>
+      {snippet && <label className="grid gap-1">备份密码
+        <input className="ios-field" type="password" autoComplete="off" maxLength={2048} disabled={!canChoose}
+          value={password} onChange={(event) => setPassword(event.currentTarget.value)} />
+      </label>}
+      <Button variant="outline" disabled={!canChoose || (!scope.profiles && !scope.settings) || (!!snippet && !password)}
+        onClick={() => void run(select)}>
+        {snippet ? '解密并预览' : cloudAccount ? '读取 WebDAV 备份' : localBackup ? '选择本地备份' : '选择旧版数据库或备份'}
+      </Button>
       {stage.kind === 'readFailed' && <Button variant="plain" onClick={() => setCheck((value) => value + 1)}>重新读取</Button>}
       {stage.kind === 'preview' && <>
         {stage.preview.scope.profiles && <p role="status">可恢复 {stage.preview.compatibleProfileIds.length} 个配置</p>}
@@ -193,6 +230,8 @@ export function LegacyRestorePage({ client, enabled, onThemeSaved }: {
           <Button asChild variant="outline"><Link to="/settings/appearance">查看外观设置</Link></Button>}
       </>}
       {issues.filter((issue) => issue.field !== 'legacyCertificateConsent').map((issue) => <p key={`${issue.field}:${issue.profile_id}`} role="status">{issueMessage(issue)}</p>)}
+      {issues.some((issue) => issue.field === 'ageCredential') &&
+        <p className="ios-detail">恢复后，在「配置」页点击该订阅的「更新」，再选择原来的 age 身份文件。</p>}
       {error && <p role="alert" className="text-error">{error}</p>}
     </Card>
   </>;

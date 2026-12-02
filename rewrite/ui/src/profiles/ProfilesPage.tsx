@@ -1,10 +1,11 @@
-import { CloudDownload, Ellipsis, Pencil, Plus } from 'lucide-react';
-import { memo, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { ArrowDownUp, CloudDownload, Ellipsis, Pencil, Plus } from 'lucide-react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 
 import { newRequestId, type AppClient } from '../api/bridge';
 import type {
-  ActiveConfig, ProfileAction, ProfileDetail, ProfileId, ProfileSubscriptionUsage, ProfileSummary, ReadRequest, SessionId,
+  ActiveConfig, ProfileAction, ProfileDetail, ProfileId, ProfileList, ProfileSubscriptionSchedule, ProfileSubscriptionUsage,
+  ProfileSummary, ReadRequest, SessionId,
 } from '../api/generated';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
@@ -13,17 +14,25 @@ import { IosSheet } from '../components/ui/ios-sheet';
 import { useContextPress } from '../components/ui/use-context-press';
 import { PageTitle } from '../shell/AppShell';
 import { byteLabel } from '../shell/byte-label';
-import { currentProfileId, skippedProfileIssues } from './profile-activation';
-import { ProfilePreviewSheet } from './ProfilePreviewSheet';
-import { DocumentBadge, FolderButton, FolderGroup } from '../components/ui';
 import { connectionConfigIssue, errorMessage, profileScriptError, profileSourceError } from '../shell/errors';
 import { useAppRead } from '../shell/use-app-read';
+import { DocumentBadge, FolderButton, FolderGroup } from '../components/ui';
+import { ProfileExportSheet } from './ProfileExportSheet';
 import { ProfilePicker, profileListRequest } from './ProfilePicker';
+import { ProfileListSheet, type ProfileListEdit } from './ProfileListSheet';
+import { ProfileStructuredSheet, profileSectionOrder, profileSections, type ProfileSection } from './ProfileStructuredSheet';
+import { ProfilePreviewSheet } from './ProfilePreviewSheet';
+import { SubscriptionScheduleSheet } from './SubscriptionScheduleSheet';
+import { SubscriptionQrSheet } from './SubscriptionQrSheet';
+import { SubscriptionRepairSheet } from './SubscriptionRepairSheet';
+import { authorizeRuleProvider } from './authorize-rule-provider';
+import { currentProfileId, skippedProfileIssues } from './profile-activation';
 import { wellFormedProfileText } from './profile-edit';
 import { useProfileDocument } from './use-profile-document';
 
 type Feedback = { message: string; error?: boolean };
 type ScriptOperation = 'file' | 'save' | 'saved';
+type ResourceFocus = 'ruleProvider' | 'script';
 
 const expiryDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -60,8 +69,11 @@ function SubscriptionUsage({ usage }: { usage: ProfileSubscriptionUsage }) {
 }
 
 function EditForm({
-  detail, client, enabled, subscriber, onSaved,
-}: { detail: ProfileDetail; client: AppClient; enabled: boolean; subscriber: number; onSaved: () => void }) {
+  detail, client, enabled, subscriber, onSaved, initialFocus,
+}: {
+  detail: ProfileDetail; client: AppClient; enabled: boolean; subscriber: number; onSaved: () => void;
+  initialFocus?: ResourceFocus | undefined;
+}) {
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState<string>();
@@ -71,12 +83,19 @@ function EditForm({
   const [scriptStatus, setScriptStatus] = useState<Feedback>();
   const [savedScriptRevision, setSavedScriptRevision] = useState(detail.savedScriptRevision);
   const editor = useProfileDocument({ client, detail, enabled, subscriber });
+  const ruleField = useRef<HTMLInputElement>(null);
+  const scriptButton = useRef<HTMLButtonElement>(null);
   const hostWindow: Window & { __FLCLASH_VIEWER__?: string } = window;
   const [ruleProviderName, setRuleProviderName] = useState(
     detail.draft.resources.find((resource) => resource.kind === 'ruleProvider')?.provider.name ?? '',
   );
   const canRunScript = detail.draft.format === 'yaml' && detail.draft.resources.length === 0
     && !detail.issues.some((issue) => issue.field === 'ageCredential');
+
+  useEffect(() => {
+    if (initialFocus === 'ruleProvider') ruleField.current?.focus();
+    if (initialFocus === 'script') scriptButton.current?.focus();
+  }, [initialFocus]);
 
   useLayoutEffect(() => {
     setScriptPending(undefined);
@@ -202,17 +221,7 @@ function EditForm({
       }
       if (generation !== editGeneration.current) return;
       const target = { id: detail.summary.id, expected: detail.summary.draftRevision, provider };
-      const selected = await client.write({
-        requestId: newRequestId(), action: { kind: 'native', action: { kind: 'selectRuleProviderFile', target } },
-      });
-      if (generation !== editGeneration.current || selected.kind !== 'native'
-        || selected.reply.kind !== 'file' || !selected.reply.grant) return;
-      const saved = await client.write({
-        requestId: newRequestId(), action: { kind: 'profiles', action: {
-          kind: 'saveRuleProviderFile', target, grant: selected.reply.grant,
-        } },
-      });
-      if (generation === editGeneration.current && saved.kind === 'profiles' && saved.reply.kind === 'saveDraft') onSaved();
+      if (await authorizeRuleProvider(client, target, () => generation === editGeneration.current)) onSaved();
     } catch (reason) {
       if (generation === editGeneration.current) setError(profileSourceError(reason));
     } finally {
@@ -269,7 +278,7 @@ function EditForm({
       {!editor.fold && detail.draft.format === 'yaml' && hostWindow.__FLCLASH_VIEWER__ && <div className="space-y-2">
         <label className="block space-y-1">
           <span className="ios-detail">本地规则 Provider 名称</span>
-          <input className="ios-field" value={ruleProviderName} maxLength={128} disabled={!enabled || pending}
+          <input ref={ruleField} className="ios-field" value={ruleProviderName} maxLength={128} disabled={!enabled || pending}
             onChange={(event) => setRuleProviderName(event.target.value)} />
         </label>
         <p className="ios-detail">授权一个已保存的 file / text / ipcidr 规则 Provider。规则文本上限 1 MiB。选择 age 加密文件时还需选择身份文件。授权后在订阅页应用配置。</p>
@@ -289,7 +298,7 @@ function EditForm({
           {canRunScript && <>
             <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
               onClick={() => void handleScript('file')}>{scriptPending === 'file' ? '正在运行脚本' : '运行 JavaScript'}</Button>
-            <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
+            <Button ref={scriptButton} type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
               onClick={() => void handleScript('save')}>{scriptPending === 'save' ? '正在保存脚本' : savedScriptRevision ? '替换已保存脚本' : '选择并保存脚本'}</Button>
             {savedScriptRevision && <Button type="button" variant="outline" disabled={!enabled || pending || !!scriptPending}
               onClick={() => void handleScript('saved')}>{scriptPending === 'saved' ? '正在运行脚本' : '运行已保存脚本'}</Button>}
@@ -328,24 +337,26 @@ function EditForm({
   );
 }
 
-function EditSheet({
-  profile, client, session, enabled, subscriber, onSaved, onClose,
+export function ProfileEditSheet({
+  profile, client, session, enabled, subscriber, onSaved, onClose, initialFocus,
 }: {
   profile: ProfileSummary; client: AppClient; session: SessionId;
   enabled: boolean; subscriber: number; onSaved: () => void; onClose: () => void;
+  initialFocus?: ResourceFocus;
 }) {
   const request = useMemo(() => ({
     kind: 'profiles', query: { kind: 'detail', id: profile.id },
   }) satisfies ReadRequest, [profile.id]);
   const [refresh, setRefresh] = useState(0);
-  const read = useAppRead(client, request, session, { enabled, refresh });
+  const read = useAppRead(client, request, `${session}:${profile.id}`, { enabled, refresh });
   const detail = read.kind === 'success' && read.reply.kind === 'profiles' && read.reply.reply.kind === 'detail'
     ? read.reply.reply.detail : null;
 
   return (
     <IosSheet title="编辑订阅" onClose={onClose}>
       {detail ? (
-        <EditForm key={detail.summary.draftRevision} client={client} detail={detail} enabled={enabled} subscriber={subscriber} onSaved={onSaved} />
+        <EditForm key={detail.summary.draftRevision} client={client} detail={detail} enabled={enabled}
+          subscriber={subscriber} onSaved={onSaved} initialFocus={initialFocus} />
       ) : read.kind === 'error' ? (
         <div className="space-y-2">
           <p className="text-error" role="alert">暂无法读取订阅配置</p>
@@ -357,34 +368,63 @@ function EditSheet({
 }
 
 export const ProfilesPage = memo(function ProfilesPage({
-  client, session, enabled, config, subscriber,
-}: { client: AppClient; session: SessionId | null; enabled: boolean; config: ActiveConfig | undefined; subscriber: number }) {
+  client, session, enabled, config, subscriber, canCopyLink, canShareQr,
+}: { client: AppClient; session: SessionId | null; enabled: boolean; config: ActiveConfig | undefined; subscriber: number;
+  canCopyLink: boolean; canShareQr: boolean }) {
   const [params, setParams] = useSearchParams();
-  const [previewing, setPreviewing] = useState<ProfileSummary>();
+  const from = params.get('from');
+  const resourceProfile = params.get('profile');
+  const resourcesBack = resourceProfile
+    ? `/settings/resources?profile=${encodeURIComponent(resourceProfile)}` : '/settings/resources';
   const [reload, setReload] = useState(0);
-  const [picker, setPicker] = useState(false);
+  const [picker, setPicker] = useState(from === 'rules' || from === 'resources');
   const [editing, setEditing] = useState<ProfileSummary>();
   const [menu, setMenu] = useState<ProfileSummary>();
+  const [listAction, setListAction] = useState<{ session: SessionId; edit: ProfileListEdit }>();
+  const [savedList, setSavedList] = useState<{ session: SessionId; before: ProfileList; list: ProfileList }>();
+  const [previewing, setPreviewing] = useState<ProfileSummary>();
+  const [exporting, setExporting] = useState<ProfileSummary>();
+  const [sharingQr, setSharingQr] = useState<ProfileSummary>();
+  const [repairing, setRepairing] = useState<ProfileSummary>();
+  const [structuredEditor, setStructuredEditor] = useState<{ profile: ProfileSummary; section: ProfileSection }>();
+  const [scheduleEdit, setScheduleEdit] = useState<{ label: string; schedule: ProfileSubscriptionSchedule }>();
   const [pending, setPending] = useState<ReadonlySet<ProfileId>>(new Set());
   const inFlight = useRef(new Set<ProfileId>());
   const [feedback, setFeedback] = useState<ReadonlyMap<ProfileId, Feedback>>(new Map());
   const bindContext = useContextPress(setMenu);
   const read = useAppRead(client, profileListRequest, session, { enabled, refresh: reload });
-  const list = read.kind === 'success' && read.reply.kind === 'profiles' && read.reply.reply.kind === 'list'
+  const loadedList = read.kind === 'success' && read.reply.kind === 'profiles' && read.reply.reply.kind === 'list'
     ? read.reply.reply.list : null;
+  const list = savedList?.session === session && savedList.before === loadedList ? savedList.list : loadedList;
   const source = params.get('source');
   const remoteIds = useMemo(() => list?.subscriptionSchedules
     ? new Set(list.subscriptionSchedules.map(({ id }) => id)) : undefined, [list]);
   const visibleProfiles = list?.profiles.filter(({ id }) =>
     !remoteIds || (source !== 'remote' && source !== 'local') || remoteIds.has(id) === (source === 'remote'));
   const subscriptionUsage = useMemo(() => new Map(list?.subscriptionUsage?.map((entry) => [entry.id, entry])), [list]);
+  const menuSchedule = menu && list?.subscriptionSchedules?.find((schedule) => schedule.id === menu.id);
   const currentId = currentProfileId(config);
   const latestApply = config?.latestApply;
   const skippedIssues = useMemo(() => skippedProfileIssues(latestApply), [latestApply]);
-
+  const listEdit = listAction?.session === session ? listAction.edit : undefined;
+  const deleteId = listEdit?.kind === 'delete' ? listEdit.profile.id : null;
+  const deletingActive = !!deleteId && !!config?.runningRevision
+    && (config.primaryProfile === deleteId || config.activeSourceIds.includes(deleteId));
+  const deletingApplied = !!deleteId && !!config?.latestApply
+    && (config.primaryProfile === deleteId || config.latestApply.activeSourceIds.includes(deleteId));
 
   function refreshList() {
     setReload((value) => value + 1);
+  }
+
+  function finishListEdit(updated: ProfileList) {
+    if (session && loadedList) setSavedList({ session, before: loadedList, list: updated });
+    setListAction((action) => action === listAction ? undefined : action);
+    refreshList();
+  }
+
+  function openListEdit(edit: ProfileListEdit) {
+    if (session) setListAction({ session, edit });
   }
 
   async function refreshProfile(profile: ProfileSummary) {
@@ -418,9 +458,33 @@ export const ProfilesPage = memo(function ProfilesPage({
     setEditing(profile);
   }
 
+  async function copyLink(profile: ProfileSummary) {
+    const { id } = profile;
+    if (!enabled || !canCopyLink || inFlight.current.has(id)) return;
+    inFlight.current.add(id);
+    setPending(new Set(inFlight.current));
+    setMenu(undefined);
+    try {
+      const reply = await client.write({
+        requestId: newRequestId(), action: { kind: 'native', action: { kind: 'copySubscriptionLink', id } },
+      });
+      if (reply.kind === 'native' && reply.reply.kind === 'subscriptionLinkCopied') {
+        setFeedback((current) => new Map([...current, [id, { message: '订阅链接已复制' }]]));
+      }
+    } catch (reason) {
+      setFeedback((current) => new Map([...current, [id, { message: errorMessage(reason), error: true }]]));
+    } finally {
+      inFlight.current.delete(id);
+      setPending(new Set(inFlight.current));
+    }
+  }
+
   return (
     <>
-      <PageTitle {...(params.get('from') === 'home' && { back: { to: '/home', label: '仪表盘' } })} actions={<Button asChild variant="plain"><Link to="/profiles/import">
+      <PageTitle back={from === 'home' ? { to: '/home', label: '仪表盘' }
+        : from === 'rules' ? { to: '/settings/rules', label: '应用与分流' }
+          : from === 'resources' ? { to: resourcesBack, label: '资源' } : undefined}
+        actions={<Button asChild variant="plain"><Link to="/profiles/import">
         <Plus className="size-5 shrink-0" aria-hidden="true" />添加订阅
       </Link></Button>}>配置资料库</PageTitle>
       <div className="ios-stack">
@@ -441,7 +505,13 @@ export const ProfilesPage = memo(function ProfilesPage({
             </FolderGroup>}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="ios-section-title m-0">配置来源</h2>
-              <Button variant="plain" aria-haspopup="dialog" onClick={() => setPicker(true)}>切换订阅</Button>
+              <div className="flex items-center gap-1">
+                <Button variant="icon" aria-label="订阅排序" aria-haspopup="dialog" disabled={!enabled || list.profiles.length < 2}
+                  onClick={() => openListEdit({ kind: 'sort', profiles: list.profiles })}>
+                  <ArrowDownUp className="size-5" aria-hidden="true" />
+                </Button>
+                <Button variant="plain" aria-haspopup="dialog" onClick={() => setPicker(true)}>切换订阅</Button>
+              </div>
             </div>
             {!visibleProfiles?.length && <p className="ios-detail">此分类暂无配置</p>}
             {visibleProfiles?.map((profile) => {
@@ -516,21 +586,64 @@ export const ProfilesPage = memo(function ProfilesPage({
               disabled={!enabled || pending.has(menu.id)}
               onClick={() => edit(menu)}
             >编辑</button>
+            {menu.format === 'yaml' && profileSectionOrder.map((section) =>
+              <button key={section} className="ios-tile ios-interactive text-accent" type="button" disabled={!enabled || pending.has(menu.id)}
+                onClick={() => { setStructuredEditor({ profile: menu, section }); setMenu(undefined); }}
+              >{profileSections[section]}</button>)}
             <button className="ios-tile ios-interactive text-accent" type="button" disabled={!enabled}
               onClick={() => { setPreviewing(menu); setMenu(undefined); }}
             >运行配置预览</button>
+            {menuSchedule && <button className="ios-tile ios-interactive text-accent" type="button"
+              disabled={!enabled}
+              onClick={() => { setScheduleEdit({ label: menu.label, schedule: menuSchedule }); setMenu(undefined); }}
+            >自动更新设置</button>}
+            {menuSchedule && <button className="ios-tile ios-interactive text-accent" type="button"
+              disabled={!enabled || pending.has(menu.id)}
+              onClick={() => { setRepairing(menu); setMenu(undefined); }}>更新订阅链接或私钥</button>}
+            {canCopyLink && menuSchedule && <button className="ios-tile ios-interactive text-accent" type="button"
+              disabled={!enabled || pending.has(menu.id)} onClick={() => void copyLink(menu)}>复制订阅链接</button>}
+            {canShareQr && menuSchedule && <button className="ios-tile ios-interactive text-accent" type="button"
+              disabled={!enabled || pending.has(menu.id)} onClick={() => { setSharingQr(menu); setMenu(undefined); }}>查看二维码</button>}
+            <button className="ios-tile ios-interactive text-accent" type="button" disabled={!enabled || pending.has(menu.id)}
+              onClick={() => { setExporting(menu); setMenu(undefined); }}>导出配置</button>
+            <Link className="ios-tile ios-interactive text-accent"
+              to={`/settings/resources?profile=${encodeURIComponent(menu.id)}`}>资源</Link>
+            <button className="ios-tile ios-interactive text-error" type="button" disabled={!enabled || pending.has(menu.id)}
+              onClick={() => { openListEdit({ kind: 'delete', profile: menu }); setMenu(undefined); }}>
+              删除订阅
+            </button>
           </div>
         </IosSheet>
       )}
       {previewing && session && <ProfilePreviewSheet client={client} enabled={enabled}
         profile={previewing} session={session} onClose={() => { setPreviewing(undefined); refreshList(); }} />}
+      {sharingQr && <SubscriptionQrSheet client={client} enabled={enabled} profile={sharingQr} onClose={() => setSharingQr(undefined)} />}
+      {repairing && <SubscriptionRepairSheet client={client} enabled={enabled} profile={repairing}
+        onClose={() => { setRepairing(undefined); refreshList(); }} onSaved={() => {
+          setFeedback((current) => new Map([...current, [repairing.id, { message: '订阅已更新' }]]));
+          setRepairing(undefined);
+          refreshList();
+        }} />}
+      {exporting && <ProfileExportSheet client={client} enabled={enabled} profile={exporting}
+        onClose={() => { setExporting(undefined); refreshList(); }} onSaved={() => {
+          setFeedback((current) => new Map([...current, [exporting.id, { message: '配置已导出' }]]));
+          setExporting(undefined);
+        }} />}
+      {structuredEditor && session && <ProfileStructuredSheet client={client} enabled={enabled} {...structuredEditor} session={session}
+        onClose={() => setStructuredEditor(undefined)} onSaved={() => { refreshList(); setStructuredEditor(undefined); }} />}
+      {scheduleEdit && <SubscriptionScheduleSheet client={client} enabled={enabled} {...scheduleEdit}
+        onClose={() => setScheduleEdit(undefined)} onReload={refreshList}
+        onSaved={() => { refreshList(); setScheduleEdit(undefined); }} />}
       {editing && session && (
-        <EditSheet
+        <ProfileEditSheet
           profile={editing} client={client} session={session} enabled={enabled} subscriber={subscriber}
           onSaved={() => { refreshList(); setEditing(undefined); }}
           onClose={() => setEditing(undefined)}
         />
       )}
+      {listEdit && <ProfileListSheet key={session} edit={listEdit} client={client} enabled={enabled}
+        active={deletingActive} applied={deletingApplied} onSaved={finishListEdit}
+        onClose={() => setListAction(undefined)} onReload={() => { setListAction(undefined); refreshList(); }} />}
       {picker && <ProfilePicker
         client={client} list={list} config={config} enabled={enabled}
         onClose={() => setPicker(false)} onSaved={refreshList}

@@ -22,7 +22,16 @@ interface RecordedWrite {
 }
 
 function actionKey(action: WriteRequest['action']): string {
-  return JSON.stringify(action, (_key, value: unknown) => {
+  let boundAction = action;
+  if (action.kind === 'profiles' && action.action.kind === 'import') {
+    const { kind, items, label } = action.action;
+    boundAction = { kind: 'profiles', action: { kind, items, ...(label != null && { label }) } };
+  }
+  if (action.kind === 'profiles' && action.action.kind === 'importLocalProxy') {
+    const { kind, label, address, username } = action.action;
+    boundAction = { kind: 'profiles', action: { kind, label, address, ...(username != null && { username }) } };
+  }
+  return JSON.stringify(boundAction, (_key, value: unknown) => {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
     const entries: [string, unknown][] = Object.entries(value);
     entries.sort(([left], [right]) => {

@@ -53,8 +53,6 @@ sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
 rand = "0.8"
-aes-gcm = "0.10"
-pbkdf2 = "0.12"
 xz2 = { version = "0.1", features = ["static"] }
 zeroize = "1"
 meow-transport = { version = "=0.28.0", features = ["tls"] }
@@ -97,7 +95,7 @@ tokio-boring = "5"
 [patch.crates-io]
 meow-anytls = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
 meow-api = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
-meow-common = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
+meow-common = { path = "vendor/meow-common" }
 meow-config = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
 meow-dns = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
 meow-listener = { path = "vendor/meow-listener" }
@@ -109,6 +107,7 @@ meow-trie = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0f
 meow-tunnel = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
 
 [patch."https://github.com/Ive4/meow-rs.git"]
+meow-common = { path = "vendor/meow-common" }
 meow-listener = { path = "vendor/meow-listener" }
 
 [profile.release]

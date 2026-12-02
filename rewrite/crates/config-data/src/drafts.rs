@@ -10,7 +10,10 @@ use crate::{
     sources::{AGE_ARMOR_HEADER, AGE_BINARY_HEADER, check_size, clean_label, invalid, is_age},
 };
 use flclash_contracts::{
-    config::{ProfileDetail, ProfileDraft, ProfileSummary, ResourceRef, RuleProviderFileTarget},
+    config::{
+        ProfileDetail, ProfileDraft, ProfileResources, ProfileSummary, ResourceRef,
+        RuleProviderFileTarget,
+    },
     model::{AppError, CredentialRef, FileGrant, ProfileId, ProfileRevision, RequestId},
     wire::ProfileWriteReply,
 };
@@ -100,6 +103,30 @@ pub(crate) fn install_schema(tx: &Transaction<'_>) -> Result<(), AppError> {
 }
 
 impl ProfileStore {
+    pub fn profile_resources(&self, id: &ProfileId) -> Result<ProfileResources, AppError> {
+        let for_profile = |error| profile_error(error, id);
+        let number = profile_number(id).map_err(for_profile)?;
+        self.read(|connection| {
+            let sql = format!(
+                "SELECT coalesce(d.resources, c.resources) AS resources,
+                    (SELECT revision FROM profile_scripts WHERE profile_id = p.id) AS script_revision
+                 {PROFILE_JOIN} {DRAFT_JOIN} WHERE p.id = ?1"
+            );
+            db(connection
+                .query_row(&sql, [number], |row| {
+                    let revision: Option<i64> = row.get("script_revision")?;
+                    Ok(ProfileResources {
+                        id: id.clone(),
+                        files: json_column(row, "resources")?.unwrap_or_default(),
+                        saved_script_revision: revision.map(|value| ProfileRevision(value.to_string())),
+                    })
+                })
+                .optional())?
+                .ok_or_else(|| missing_profile(id))
+        })
+        .map_err(for_profile)
+    }
+
     /// Read the saved draft or the current editor seed in one SQLite snapshot.
     pub fn detail(&self, id: &ProfileId) -> Result<ProfileDetail, AppError> {
         let for_profile = |error| profile_error(error, id);

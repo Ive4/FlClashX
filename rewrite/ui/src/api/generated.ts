@@ -141,6 +141,20 @@ export type ReadReply =
       settings: SettingsState;
     }
   | {
+      groups: GroupRef[];
+      kind: 'applicationGroups';
+    }
+  | {
+      account: WebDavAccount | null;
+      kind: 'webDav';
+    }
+  | {
+      account: SnippetAccount | null;
+      browserAuthorization?: boolean;
+      kind: 'snippetAccount';
+      provider: SnippetProvider;
+    }
+  | {
       kind: 'records';
       reply: RecordReadReply;
     };
@@ -152,6 +166,10 @@ export type ProfileReadReply =
   | {
       detail: ProfileDetail;
       kind: 'detail';
+    }
+  | {
+      kind: 'resources';
+      resources: ProfileResources;
     }
   | {
       kind: 'preview';
@@ -210,6 +228,20 @@ export type ConnectionShortcutStatus =
       error: AppError;
       kind: 'unavailable';
     };
+export type LoginLaunchStatus =
+  | {
+      kind: 'disabled';
+    }
+  | {
+      kind: 'registered';
+    }
+  | {
+      kind: 'requiresApproval';
+    }
+  | {
+      error: AppError;
+      kind: 'unavailable';
+    };
 export type SubscriptionUserAgent =
   | {
       kind: 'default';
@@ -218,6 +250,8 @@ export type SubscriptionUserAgent =
       kind: 'custom';
       value: string;
     };
+export type CloudAccountId = Brand<'CloudAccountId'>;
+export type SnippetProvider = 'github' | 'gitee';
 export type RecordReadReply =
   | {
       kind: 'page';
@@ -297,6 +331,10 @@ export type ProfileQuery =
     }
   | {
       id: ProfileId;
+      kind: 'resources';
+    }
+  | {
+      id: ProfileId;
       kind: 'preview';
       revision: ProfileRevision;
     };
@@ -342,9 +380,20 @@ export type EditorQuery =
       text: string;
       version: number;
     };
-export type SettingsQuery = {
-  kind: 'get';
-};
+export type SettingsQuery =
+  | {
+      kind: 'webDav';
+    }
+  | {
+      kind: 'snippetAccount';
+      provider: SnippetProvider;
+    }
+  | {
+      kind: 'get';
+    }
+  | {
+      kind: 'applicationGroups';
+    };
 export type RecordQuery =
   | {
       kind: 'page';
@@ -434,6 +483,14 @@ export type ProfileWriteReply =
       profiles: ProfileSummary[];
     }
   | {
+      kind: 'repairSubscription';
+      profile: ProfileSummary;
+    }
+  | {
+      kind: 'saveSubscriptionSchedule';
+      schedule: ProfileSubscriptionSchedule;
+    }
+  | {
       kind: 'saveDraft';
       profile: ProfileSummary;
     }
@@ -458,6 +515,15 @@ export type ProfileWriteReply =
     }
   | {
       kind: 'setEnabled';
+      list: ProfileList;
+    }
+  | {
+      kind: 'reorder';
+      list: ProfileList;
+    }
+  | {
+      id: ProfileId;
+      kind: 'delete';
       list: ProfileList;
     }
   | {
@@ -496,6 +562,10 @@ export type SettingsWriteReply =
   | {
       kind: 'confirmReconnect';
       receipt: ApplyReceipt;
+    }
+  | {
+      kind: 'setLaunchAtLogin';
+      status: LoginLaunchStatus;
     };
 export type RecordWriteReply =
   | {
@@ -529,6 +599,40 @@ export type BackupReply =
   | {
       kind: 'export';
       receipt: ExportReceipt;
+    }
+  | {
+      kind: 'exportCancelled';
+    }
+  | {
+      account: WebDavAccount | null;
+      kind: 'webDavAccount';
+    }
+  | {
+      account: CloudAccountId;
+      file: WebDavFile | null;
+      kind: 'webDavStatus';
+    }
+  | {
+      account: SnippetAccount | null;
+      kind: 'snippetAccount';
+      provider: SnippetProvider;
+    }
+  | {
+      challenge: SnippetAuthorization;
+      kind: 'snippetAuthorization';
+    }
+  | {
+      authorization: RequestId;
+      kind: 'snippetAuthorizationAck';
+    }
+  | {
+      account: CloudAccountId;
+      backups: SnippetBackup[];
+      kind: 'snippets';
+    }
+  | {
+      kind: 'snippetUploaded';
+      receipt: SnippetUploadReceipt;
     };
 export type ApplicationRuleSyncMode = 'localOnly' | 'merge' | 'cloudOnly';
 export type ConflictPolicy = 'keepExisting' | 'replaceExisting' | 'keepBoth';
@@ -542,7 +646,6 @@ export type BackupLocation =
       accountId: CloudAccountId;
       kind: 'cloudAccount';
     };
-export type CloudAccountId = Brand<'CloudAccountId'>;
 export type NativeReply =
   | {
       capability: PermissionCapability;
@@ -556,6 +659,20 @@ export type NativeReply =
   | {
       grant: FileGrant | null;
       kind: 'file';
+    }
+  | {
+      id: ProfileId;
+      kind: 'subscriptionLinkCopied';
+    }
+  | {
+      id: ProfileId;
+      kind: 'subscriptionQr';
+      png: string;
+    }
+  | {
+      id: ProfileId;
+      kind: 'profileExported';
+      saved: boolean;
     }
   | {
       challenge: ClearDataChallenge;
@@ -640,12 +757,34 @@ export type RuntimeAction =
     };
 export type ProfileAction =
   | {
+      ageIdentity?: string | null;
       items: ImportItem[];
       kind: 'import';
+      label?: string | null;
+    }
+  | {
+      address: string;
+      kind: 'importLocalProxy';
+      label: string;
+      password?: string | null;
+      username?: string | null;
     }
   | {
       ids: ProfileId[];
       kind: 'refresh';
+    }
+  | {
+      expected: ProfileRevision;
+      id: ProfileId;
+      identity?: SubscriptionIdentityEdit | null;
+      kind: 'repairSubscription';
+      url?: string | null;
+    }
+  | {
+      autoUpdate: boolean;
+      expected: ProfileSubscriptionSchedule;
+      intervalSeconds?: DurationSeconds | null;
+      kind: 'saveSubscriptionSchedule';
     }
   | {
       draft: ProfileDraft;
@@ -684,6 +823,16 @@ export type ProfileAction =
       kind: 'setEnabled';
     }
   | {
+      expected: ProfileId[];
+      ids: ProfileId[];
+      kind: 'reorder';
+    }
+  | {
+      expected: ProfileRevision;
+      id: ProfileId;
+      kind: 'delete';
+    }
+  | {
       expected: ProfileRevision;
       kind: 'apply';
       revision: ProfileRevision;
@@ -704,6 +853,14 @@ export type ImportItem =
   | {
       draft: ProfileDraft;
       kind: 'draft';
+    };
+export type SubscriptionIdentityEdit =
+  | {
+      kind: 'paste';
+      value: string;
+    }
+  | {
+      kind: 'file';
     };
 export type EditorAction =
   | {
@@ -732,6 +889,10 @@ export type SettingsAction =
   | {
       kind: 'confirmReconnect';
       revision: ProfileRevision;
+    }
+  | {
+      enabled: boolean;
+      kind: 'setLaunchAtLogin';
     };
 export type RecordAction =
   | {
@@ -761,7 +922,73 @@ export type BackupAction =
     }
   | {
       destination: BackupLocation;
+      expectedEtag?: string | null;
       kind: 'export';
+    }
+  | {
+      kind: 'exportLocal';
+    }
+  | {
+      input: WebDavAccountInput;
+      kind: 'saveWebDav';
+    }
+  | {
+      account: CloudAccountId;
+      kind: 'removeWebDav';
+    }
+  | {
+      account: CloudAccountId;
+      kind: 'inspectWebDav';
+    }
+  | {
+      expected: CloudAccountId | null;
+      kind: 'connectSnippet';
+      provider: SnippetProvider;
+      token: string;
+    }
+  | {
+      account: CloudAccountId;
+      kind: 'disconnectSnippet';
+      provider: SnippetProvider;
+    }
+  | {
+      expected: CloudAccountId | null;
+      kind: 'beginSnippetAuthorization';
+      provider: SnippetProvider;
+    }
+  | {
+      authorization: RequestId;
+      kind: 'pollSnippetAuthorization';
+      provider: SnippetProvider;
+    }
+  | {
+      authorization: RequestId;
+      kind: 'openSnippetAuthorization';
+      provider: SnippetProvider;
+    }
+  | {
+      authorization: RequestId;
+      kind: 'cancelSnippetAuthorization';
+      provider: SnippetProvider;
+    }
+  | {
+      account: CloudAccountId;
+      kind: 'listSnippets';
+    }
+  | {
+      account: CloudAccountId;
+      kind: 'uploadSnippet';
+      merge?: boolean;
+      password: string;
+      target: SnippetBackup | null;
+    }
+  | {
+      account: CloudAccountId;
+      backup: SnippetBackup;
+      kind: 'previewSnippet';
+      password: string;
+      policy: ConflictPolicy;
+      scope: RestoreScope;
     };
 export type NativeAction =
   | {
@@ -772,7 +999,23 @@ export type NativeAction =
       kind: 'scanQr';
     }
   | {
+      kind: 'scanQrImage';
+    }
+  | {
       kind: 'selectFile';
+    }
+  | {
+      id: ProfileId;
+      kind: 'copySubscriptionLink';
+    }
+  | {
+      id: ProfileId;
+      kind: 'showSubscriptionQr';
+    }
+  | {
+      expected: ProfileRevision;
+      id: ProfileId;
+      kind: 'exportProfile';
     }
   | {
       kind: 'selectRuleProviderFile';
@@ -894,6 +1137,8 @@ export interface Capabilities {
   managedPerAppVpn: boolean;
   qrCameraImport: boolean;
   qrImageImport: boolean;
+  subscriptionLinkCopy?: boolean;
+  subscriptionQrShare?: boolean;
   systemProxy: boolean;
   tun: boolean;
 }
@@ -962,7 +1207,7 @@ export interface NodeSummary {
 export interface ProfileList {
   enabledIds: ProfileId[];
   profiles: ProfileSummary[];
-  subscriptionSchedules?: ProfileSubscriptionSchedule[] | null;
+  subscriptionSchedules?: ProfileSubscriptionSchedule[];
   subscriptionUsage?: ProfileSubscriptionUsage[];
 }
 export interface ProfileSummary {
@@ -1005,6 +1250,11 @@ export interface ProviderRef {
   name: string;
   sourceId: ProfileId;
 }
+export interface ProfileResources {
+  files: ResourceRef[];
+  id: ProfileId;
+  savedScriptRevision?: ProfileRevision | null;
+}
 export interface ProfilePreview {
   id: ProfileId;
   issues: AppError[];
@@ -1026,6 +1276,7 @@ export interface SettingsState {
   applicationRules: ApplicationRules;
   connectionShortcutStatus?: ConnectionShortcutStatus | null;
   desktop: DesktopSettings;
+  loginLaunchStatus?: LoginLaunchStatus | null;
   network: NetworkSettings;
   resources: ResourceSettings;
   revision: ProfileRevision;
@@ -1036,6 +1287,7 @@ export interface AppearanceSettings {
   theme?: Theme | null;
 }
 export interface DesktopSettings {
+  autoConnect?: boolean | null;
   runInBackground?: boolean | null;
   silentStart?: boolean | null;
   toggleConnectionShortcut?: string | null;
@@ -1051,6 +1303,18 @@ export interface NetworkSettings {
 }
 export interface ResourceSettings {
   autoUpdate?: boolean | null;
+}
+export interface WebDavAccount {
+  baseUrl: string;
+  fileName: string;
+  hasPassword: boolean;
+  id: CloudAccountId;
+  username: string;
+}
+export interface SnippetAccount {
+  id: CloudAccountId;
+  login: string;
+  provider: SnippetProvider;
 }
 export interface RecordsPage {
   completeness: FeedCompleteness;
@@ -1108,6 +1372,26 @@ export interface RestoreReceipt {
 }
 export interface ExportReceipt {
   destination: BackupLocation;
+  issues?: AppError[];
+  writtenProfiles: number;
+}
+export interface WebDavFile {
+  etag: string | null;
+}
+export interface SnippetAuthorization {
+  id: RequestId;
+  provider: SnippetProvider;
+  retryAfterMs: number;
+  userCode: string;
+}
+export interface SnippetBackup {
+  id: string;
+  updatedAt: string;
+}
+export interface SnippetUploadReceipt {
+  account: CloudAccountId;
+  backup: SnippetBackup;
+  issues: AppError[];
   writtenProfiles: number;
 }
 export interface ClearDataChallenge {
@@ -1139,6 +1423,13 @@ export interface RestoreRequest {
   policy: ConflictPolicy;
   previewId: RestorePreviewId;
   scope: RestoreScope;
+}
+export interface WebDavAccountInput {
+  baseUrl: string;
+  expected: CloudAccountId | null;
+  fileName: string;
+  password: string | null;
+  username: string;
 }
 
 declare const brand: unique symbol;

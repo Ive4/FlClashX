@@ -11,7 +11,7 @@ const [mode, ...inputs] = process.argv.slice(2);
 const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 const installerFiles = ['uninstall.exe', ...[
   'System.dll', 'modern-wizard.bmp', 'nsDialogs.dll', 'nsis_tauri_utils.dll', 'StartMenu.dll', 'NSISdl.dll',
-].map((name) => '$PLUGINSDIR\\' + name)];
+].map((name) => '$PLUGINSDIR/' + name)];
 
 function requireX64(path) {
   const pe = readFileSync(path);
@@ -23,7 +23,7 @@ function requireX64(path) {
 
 function verifyArchive(sevenZip, file, extras, extracted, hashes, payload = Object.keys(hashes)) {
   const listing = execFileSync(sevenZip, ['l', '-slt', '-ba', file], { encoding: 'utf8' });
-  const entries = [...listing.matchAll(/^Path = (.+?)\r?$/gm)].map(([, name]) => name).sort();
+  const entries = [...listing.matchAll(/^Path = (.+?)\r?$/gm)].map(([, name]) => name.replaceAll('\\', '/')).sort();
   const allowed = [...payload, ...extras].sort();
   if (JSON.stringify(entries) !== JSON.stringify(allowed)) {
     throw new Error('Unexpected archive entries: ' + entries.join(', '));
@@ -75,7 +75,14 @@ if (mode === 'trace') {
     readFileSync(join(staged, 'FlClashCore.exe')),
     readFileSync(join(staged, 'wintun.dll')),
   );
-  verifyArchive(sevenZip, installer, installerFiles, join(work, 'installer'), binaryHashes, windowsTakeoverPayload);
+  const maintenanceHelper = '$PLUGINSDIR/flclash-installer-helper.exe';
+  verifyArchive(sevenZip, installer, [...installerFiles, '$PLUGINSDIR/nsExec.dll', maintenanceHelper],
+    join(work, 'installer'), binaryHashes, windowsTakeoverPayload);
+  const maintenance = join(work, 'maintenance');
+  execFileSync(sevenZip, ['x', '-y', '-o' + maintenance, installer, maintenanceHelper.replaceAll('/', '\\')]);
+  if (digest(join(maintenance, maintenanceHelper)) !== binaryHashes['flclash-helper.exe']) {
+    throw new Error('The embedded Windows maintenance helper differs from the installed helper');
+  }
   writeFileSync(join(dirname(installer), 'takeover-package-manifest.json'), JSON.stringify({
     target: 'x86_64-pc-windows-msvc', installMode: 'perMachine', payloadTrust, installerSigned: false,
     binaryHashes, package: basename(installer), packageHash: digest(installer),

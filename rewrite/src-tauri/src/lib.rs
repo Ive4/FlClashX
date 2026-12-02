@@ -5,17 +5,26 @@ mod composition;
 mod diagnostics;
 mod editor;
 mod legacy_restore;
+mod login_launch;
 mod profile_io;
 mod profile_preview;
+#[cfg(windows)]
+mod qr_image;
 mod runtime_events;
 mod sidecar;
+mod snippet_backup;
+mod snippet_oauth;
 mod subscription_proxy;
 mod subscription_scheduler;
+mod webdav;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows_clipboard;
+#[cfg(windows)]
+mod windows_tun;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows_vault;
-#[cfg(windows)]
-mod windows_tun;
 
 pub use commands::{
     AppCommandService, ViewerReadiness, app_command_handlers, register_app_commands,

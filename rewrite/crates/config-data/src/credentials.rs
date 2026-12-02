@@ -53,7 +53,7 @@ impl Drop for PendingCredential<'_> {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RemoteAuthentication {
     pub reference: CredentialRef,
     pub origin: String,

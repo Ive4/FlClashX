@@ -1159,7 +1159,6 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 name = "flclash-core"
 version = "0.1.0"
 dependencies = [
- "aes-gcm 0.10.3",
  "age",
  "anyhow",
  "async-trait",
@@ -1193,7 +1192,6 @@ dependencies = [
  "meow-transport",
  "meow-tunnel",
  "parking_lot",
- "pbkdf2",
  "quiche",
  "rand 0.8.8",
  "rcgen",
@@ -1227,6 +1225,7 @@ dependencies = [
 name = "flclash-profile-codec"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm 0.10.3",
  "age",
  "age-core",
  "anyhow",
@@ -1234,9 +1233,13 @@ dependencies = [
  "bech32 0.11.1",
  "hpke",
  "meow-common",
+ "pbkdf2",
+ "rand 0.8.8",
  "regex",
+ "serde",
  "serde-saphyr",
  "serde_json",
+ "sha2 0.10.9",
  "url",
  "zeroize",
 ]
@@ -2421,7 +2424,6 @@ dependencies = [
 [[package]]
 name = "meow-common"
 version = "0.28.0"
-source = "git+https://github.com/Ive4/meow-rs.git?rev=53fdb6bc95ee0faa218cf77f93779067ca555ba1#53fdb6bc95ee0faa218cf77f93779067ca555ba1"
 dependencies = [
  "async-trait",
  "bytes",

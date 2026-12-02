@@ -3,7 +3,8 @@ param(
     [string]$Toolchain = $(if ($env:FLCLASH_OHOS_RUST_TOOLCHAIN) { $env:FLCLASH_OHOS_RUST_TOOLCHAIN } else { 'stable' }),
     [string]$TargetDirectory,
     [string]$OutputDirectory,
-    [switch]$CheckToolchain
+    [switch]$CheckToolchain,
+    [ValidateSet('arm64-v8a', 'x86_64')][string]$Abi = 'arm64-v8a'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,27 +19,30 @@ foreach ($required in @("$bin/clang.exe", "$bin/clang++.exe", "$bin/libclang.dll
     if (!(Test-Path -LiteralPath $required)) { throw "Incomplete HarmonyOS native SDK: $required" }
 }
 if (!$TargetDirectory) { $TargetDirectory = Join-Path $repository '.dart_tool/ohos_core' }
-if (!$OutputDirectory) { $OutputDirectory = Join-Path $repository 'ohos/entry/libs/arm64-v8a' }
+if (!$OutputDirectory) { $OutputDirectory = Join-Path $repository "ohos/entry/libs/$Abi" }
 $TargetDirectory = [IO.Path]::GetFullPath($TargetDirectory)
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
-New-Item -ItemType Directory -Force -Path $TargetDirectory | Out-Null
-$target = 'aarch64-unknown-linux-ohos'
+$architecture = if ($Abi -eq 'x86_64') { 'x86_64' } else { 'aarch64' }
+$target = "$architecture-unknown-linux-ohos"
+$clangTarget = "$architecture-linux-ohos"
+$toolchainDirectory = Join-Path $TargetDirectory "toolchain/$target"
+New-Item -ItemType Directory -Force -Path $toolchainDirectory | Out-Null
 $suffix = $target.Replace('-', '_')
 $sdkCmakeBin = Join-Path $NativeSdk 'build-tools/cmake/bin'
-$cmakeToolchain = Join-Path $TargetDirectory 'flclash-ohos.cmake'
+$cmakeToolchain = Join-Path $toolchainDirectory 'flclash-ohos.cmake'
 $sdkToolchainCmake = $sdkToolchain.Replace('\', '/')
 @"
-set(OHOS_ARCH arm64-v8a)
+set(OHOS_ARCH $Abi)
 set(OHOS_STL c++_shared)
 include("$sdkToolchainCmake")
 "@ | Set-Content -LiteralPath $cmakeToolchain -Encoding ascii
-$linker = Join-Path $TargetDirectory 'flclash-ohos-link.cmd'
-"@echo off`r`n`"$bin\clang.exe`" --target=aarch64-linux-ohos --sysroot=`"$sysroot`" -L`"$llvm/lib/aarch64-linux-ohos`" %*`r`n" | Set-Content -LiteralPath $linker -Encoding ascii
-$cCompiler = Join-Path $TargetDirectory 'flclash-ohos-clang.cmd'
-$cxxCompiler = Join-Path $TargetDirectory 'flclash-ohos-clang++.cmd'
-"@echo off`r`n`"$bin\clang.exe`" --target=aarch64-linux-ohos --sysroot=`"$sysroot`" %*`r`n" | Set-Content -LiteralPath $cCompiler -Encoding ascii
-"@echo off`r`n`"$bin\clang++.exe`" --target=aarch64-linux-ohos --sysroot=`"$sysroot`" %*`r`n" | Set-Content -LiteralPath $cxxCompiler -Encoding ascii
-$flags = "--target=aarch64-linux-ohos --sysroot=`"$sysroot`""
+$linker = Join-Path $toolchainDirectory 'flclash-ohos-link.cmd'
+"@echo off`r`n`"$bin\clang.exe`" --target=$clangTarget --sysroot=`"$sysroot`" -L`"$llvm/lib/$clangTarget`" %*`r`n" | Set-Content -LiteralPath $linker -Encoding ascii
+$cCompiler = Join-Path $toolchainDirectory 'flclash-ohos-clang.cmd'
+$cxxCompiler = Join-Path $toolchainDirectory 'flclash-ohos-clang++.cmd'
+"@echo off`r`n`"$bin\clang.exe`" --target=$clangTarget --sysroot=`"$sysroot`" %*`r`n" | Set-Content -LiteralPath $cCompiler -Encoding ascii
+"@echo off`r`n`"$bin\clang++.exe`" --target=$clangTarget --sysroot=`"$sysroot`" %*`r`n" | Set-Content -LiteralPath $cxxCompiler -Encoding ascii
+$flags = "--target=$clangTarget --sysroot=`"$sysroot`""
 $nativeEnvironment = @{
     'PATH' = "$sdkCmakeBin;$bin;$env:PATH"
     'CC_SHELL_ESCAPED_FLAGS' = '1'
@@ -48,8 +52,8 @@ $nativeEnvironment = @{
     "CC_$suffix" = $cCompiler
     "CXX_$suffix" = $cxxCompiler
     "AR_$suffix" = "$bin/llvm-ar.exe"
-    "CFLAGS_$suffix" = '--target=aarch64-linux-ohos'
-    "CXXFLAGS_$suffix" = '--target=aarch64-linux-ohos'
+    "CFLAGS_$suffix" = "--target=$clangTarget"
+    "CXXFLAGS_$suffix" = "--target=$clangTarget"
     "CMAKE_TOOLCHAIN_FILE_$suffix" = $cmakeToolchain
     "BORING_BSSL_SYSROOT_$suffix" = $sysroot
     "BORING_BSSL_RUST_CPPLIB_$suffix" = 'c++_shared'
@@ -68,7 +72,7 @@ try {
         throw "Install the Rust target: rustup target add --toolchain $Toolchain $target"
     }
     if ($CheckToolchain) { return }
-    $cxxRuntime = Join-Path $llvm 'lib/aarch64-linux-ohos/libc++_shared.so'
+    $cxxRuntime = Join-Path $llvm "lib/$clangTarget/libc++_shared.so"
     if (!(Test-Path -LiteralPath $cxxRuntime)) { throw "Missing HarmonyOS C++ runtime $cxxRuntime" }
     $cargoArgs = @(
         'rustc', '--locked', '--release', '--lib', '--manifest-path', "$repository/core/rust/Cargo.toml",

@@ -409,7 +409,8 @@ Var InstalledDirCount
   !if "${INSTALLMODE}" != "perMachine"
     !error "The Windows TUN installer must use perMachine mode"
   !endif
-  Function CheckTunInstallDirectory
+  !macro DefineTunInstallDirectoryCheck Prefix
+  Function ${Prefix}CheckTunInstallDirectory
     System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i.r0'
     ${If} $0 != -1
       IntOp $0 $0 & 0x400
@@ -423,11 +424,69 @@ Var InstalledDirCount
       Abort
     ${EndIf}
   FunctionEnd
+  !macroend
+  !insertmacro DefineTunInstallDirectoryCheck ""
+  !insertmacro DefineTunInstallDirectoryCheck "un."
+
+  Var TunMaintenanceLock
+
+  ; Capture the NSIS worker's exit code instead of the stub's launch result.
+  !define TUN_QUIET_UNINSTALL_CODE "$$ErrorActionPreference='Stop'; \
+    $$system=[Environment]::SystemDirectory; \
+    Set-Location -LiteralPath $$system; \
+    $$key=[Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64').OpenSubKey('${UNINSTKEY}'); \
+    $$root=$$key.GetValue('InstallLocation').Trim([char]34); \
+    $$key.Dispose(); \
+    $$result=& ([IO.Path]::Combine($$root,'flclash-helper.exe')) installer-stage-uninstaller; \
+    if ($$LASTEXITCODE -ne 0) {exit $$LASTEXITCODE}; \
+    $$dir=($$result|ConvertFrom-Json).directory; \
+    if (!$$dir) {exit 2}; \
+    $$file=[IO.Path]::Combine($$dir,'uninstall.exe'); \
+    try { \
+      $$code=(Start-Process -FilePath $$file -ArgumentList '/S',('_?='+$$root) -WorkingDirectory $$system -WindowStyle Hidden -Wait -PassThru).ExitCode \
+    } finally {[IO.File]::Delete($$file); [IO.Directory]::Delete($$dir)}; \
+    if ($$code -ne 0) {Write-Warning 'If FlClashX is open, exit and retry.'}; \
+    exit $$code"
+
+  !macro StageTunMaintenance
+    System::Call 'kernel32::SetLastError(i 0)'
+    System::Call 'kernel32::CreateMutexW(p0, i1, w "Global\FlClashX.Takeover.Setup") p.r9 ?e'
+    Pop $0
+    ${If} $9 = 0
+    ${OrIf} $0 = 183
+      MessageBox MB_ICONSTOP "FlClashX setup or uninstall is already running, or could not be started." /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+    StrCpy $TunMaintenanceLock $9
+    InitPluginsDir
+    SetOutPath "$PLUGINSDIR"
+    File /oname=flclash-installer-helper.exe "${FLCLASHX_TUN_HELPER_SOURCE}"
+  !macroend
+
+  !macro RunTunMaintenance Command Extra
+    SetOutPath "$SYSDIR"
+    nsExec::ExecToStack '"$PLUGINSDIR\flclash-installer-helper.exe" ${Command} "$INSTDIR" ${Extra}'
+    Pop $0
+    Pop $1
+    DetailPrint "TUN Helper (${Command}): $1"
+    ${If} $0 != 0
+      MessageBox MB_ICONSTOP "FlClashX could not update the TUN Helper. Close FlClashX and retry setup or uninstall.$\r$\n$\r$\n$1" /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  !macroend
+
+  !macro ReleaseTunMaintenance
+    System::Call 'kernel32::ReleaseMutex(p $TunMaintenanceLock)'
+    System::Call 'kernel32::CloseHandle(p $TunMaintenanceLock)'
+  !macroend
 !endif
 
 Section Install
   !ifdef FLCLASHX_TUN_PACKAGE
     Call CheckTunInstallDirectory
+    !insertmacro StageTunMaintenance
   !endif
   SetOutPath $INSTDIR
 
@@ -436,6 +495,11 @@ Section Install
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+
+  !ifdef FLCLASHX_TUN_PACKAGE
+    !insertmacro RunTunMaintenance installer-prepare ""
+    SetOutPath $INSTDIR
+  !endif
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
@@ -452,6 +516,11 @@ Section Install
   {{#each binaries}}
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
+
+  !ifdef FLCLASHX_TUN_PACKAGE
+    !insertmacro RunTunMaintenance installer-finish "${FLCLASHX_TUN_PINS}"
+    SetOutPath $INSTDIR
+  !endif
 
   ; Create file associations
   {{#each file_associations as |association| ~}}
@@ -497,6 +566,9 @@ Section Install
   WriteRegStr SHCTX "${UNINSTKEY}" "Publisher" "${MANUFACTURER}"
   WriteRegStr SHCTX "${UNINSTKEY}" "InstallLocation" "$\"$INSTDIR$\""
   WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
+  !ifdef FLCLASHX_TUN_PACKAGE
+    WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" "$\"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe$\" -NoProfile -NonInteractive -WindowStyle Hidden -Command $\"${TUN_QUIET_UNINSTALL_CODE}$\""
+  !endif
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
 
@@ -525,6 +597,10 @@ Section Install
 
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
+  !endif
+
+  !ifdef FLCLASHX_TUN_PACKAGE
+    !insertmacro ReleaseTunMaintenance
   !endif
 
   ; Auto close this page for passive mode
@@ -584,12 +660,25 @@ Var DeepLinkCommand
 {{/if}}
 
 Section Uninstall
+  !ifdef FLCLASHX_TUN_PACKAGE
+    Call un.CheckTunInstallDirectory
+    !insertmacro StageTunMaintenance
+  !endif
 
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+
+  !ifdef FLCLASHX_TUN_PACKAGE
+    ${If} $UpdateMode = 1
+      !insertmacro RunTunMaintenance installer-prepare ""
+    ${Else}
+      !insertmacro RunTunMaintenance installer-uninstall ""
+      Delete "$INSTDIR\tun-dns.lock"
+    ${EndIf}
+  !endif
 
   ; Delete the app directory and its content from disk
   ; Copy main executable
@@ -674,6 +763,10 @@ Section Uninstall
     ${OrIf} $0 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
       DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
     ${EndIf}
+    ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "FlClashX.Rewrite"
+    ${If} $0 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "FlClashX.Rewrite"
+    ${EndIf}
   ${EndIf}
 
   ; Delete app data if the checkbox is selected
@@ -696,6 +789,10 @@ Section Uninstall
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL
     !insertmacro NSIS_HOOK_POSTUNINSTALL
+  !endif
+
+  !ifdef FLCLASHX_TUN_PACKAGE
+    !insertmacro ReleaseTunMaintenance
   !endif
 
   ; Auto close if passive mode or updating

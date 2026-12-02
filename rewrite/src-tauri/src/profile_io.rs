@@ -29,6 +29,10 @@ use crate::subscription_proxy::SubscriptionProxy;
 
 pub trait ProfileDialogs: Send + Sync {
     fn select_profile_file(&self) -> Option<PathBuf>;
+    #[cfg(windows)]
+    fn select_qr_image(&self) -> Option<PathBuf> {
+        None
+    }
     fn select_script_file(&self, _save: bool) -> Option<PathBuf> {
         self.select_profile_file()
     }
@@ -45,6 +49,16 @@ pub trait ProfileDialogs: Send + Sync {
     fn select_log_export(&self) -> Option<PathBuf> {
         None
     }
+    fn select_backup_export(&self) -> Option<PathBuf> {
+        None
+    }
+    fn select_profile_export(&self, _name: &str, _extension: &str) -> Option<PathBuf> {
+        None
+    }
+    #[cfg(windows)]
+    fn copy_subscription_link(&self, _link: &str) -> Result<(), AppError> {
+        Err(AppError::new(ErrorCode::UnsupportedConfig))
+    }
 }
 
 pub struct SystemProfileDialogs;
@@ -53,6 +67,14 @@ impl ProfileDialogs for SystemProfileDialogs {
     fn select_profile_file(&self) -> Option<PathBuf> {
         rfd::FileDialog::new()
             .set_title("选择配置文件或旧版数据库和备份")
+            .pick_file()
+    }
+
+    #[cfg(windows)]
+    fn select_qr_image(&self) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("选择二维码图片")
+            .add_filter("图片", &["png", "jpg", "jpeg", "bmp", "webp"])
             .pick_file()
     }
 
@@ -82,6 +104,27 @@ impl ProfileDialogs for SystemProfileDialogs {
             .save_file()
     }
 
+    fn select_backup_export(&self) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("导出本地备份")
+            .set_file_name("FlClashX-backup.zip")
+            .add_filter("ZIP", &["zip"])
+            .save_file()
+    }
+
+    fn select_profile_export(&self, name: &str, extension: &str) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("导出配置")
+            .set_file_name(name)
+            .add_filter(match extension { "age" => "age 加密配置", "txt" => "节点列表", _ => "YAML 配置" }, &[extension])
+            .save_file()
+    }
+
+    #[cfg(windows)]
+    fn copy_subscription_link(&self, link: &str) -> Result<(), AppError> {
+        crate::windows_clipboard::copy(link)
+    }
+
     fn select_identity(&self, index: usize) -> Result<ImportIdentity, SourceAccessError> {
         pick_age_identity(format!("Select age identity for item {}", index + 1))
             .map(ImportIdentity::New)
@@ -91,6 +134,8 @@ impl ProfileDialogs for SystemProfileDialogs {
         pick_age_identity("选择 CIDR 规则文件的 age 身份")
     }
 }
+
+pub(crate) const MAX_AGE_IDENTITY_BYTES: usize = 64 * 1024;
 
 fn pick_age_identity(title: impl Into<String>) -> Result<Zeroizing<String>, SourceAccessError> {
     let path = rfd::FileDialog::new()
@@ -102,10 +147,10 @@ fn pick_age_identity(title: impl Into<String>) -> Result<Zeroizing<String>, Sour
         return Err(SourceAccessError::Invalid);
     }
     let mut secret = Zeroizing::new(String::new());
-    file.take(64 * 1024 + 1)
+    file.take(MAX_AGE_IDENTITY_BYTES as u64 + 1)
         .read_to_string(&mut secret)
         .map_err(|_| SourceAccessError::Invalid)?;
-    if secret.len() > 64 * 1024 {
+    if secret.len() > MAX_AGE_IDENTITY_BYTES {
         return Err(SourceAccessError::Invalid);
     }
     Ok(secret)
@@ -618,6 +663,11 @@ async fn download_subscription(
                 .map(str::to_owned)
         };
         let disposition = header(CONTENT_DISPOSITION.as_str());
+        let profile_title = response
+            .headers()
+            .get("profile-title")
+            .and_then(|value| std::str::from_utf8(value.as_bytes()).ok())
+            .map(str::to_owned);
         let subscription_userinfo = header(SUBSCRIPTION_USERINFO_HEADER);
         let mut bytes = Vec::new();
         while let Some(chunk) = response
@@ -633,6 +683,7 @@ async fn download_subscription(
         return Ok(Download {
             body: Box::new(io::Cursor::new(bytes)),
             disposition,
+            profile_title,
             subscription_userinfo,
         });
     }
@@ -778,7 +829,7 @@ mod tests {
                     .iter()
                     .any(|line| line.to_ascii_lowercase().starts_with("authorization:"))
             );
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Disposition: attachment; filename=test\r\nSubscription-Userinfo: total=12\r\n\r\nyml").unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Disposition: attachment; filename=test\r\nProfile-Title: base64:SGFyYm9y\r\nSubscription-Userinfo: total=12\r\n\r\nyml").unwrap();
         });
         let (origin, first) = server(move |mut stream, headers| {
             assert!(
@@ -800,6 +851,7 @@ mod tests {
         let settings = DownloadSettings::direct("subscription-test".into());
         let mut response = fetch(&origin, &settings, 3, Duration::from_secs(4)).unwrap();
         assert_eq!(response.subscription_userinfo.as_deref(), Some("total=12"));
+        assert_eq!(response.profile_title.as_deref(), Some("base64:SGFyYm9y"));
         assert_eq!(
             response.disposition.as_deref(),
             Some("attachment; filename=test")

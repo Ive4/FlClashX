@@ -80,6 +80,15 @@ pub struct ApplicationRules {
     pub rules: Vec<ApplicationRule>,
 }
 
+impl Default for ApplicationRules {
+    fn default() -> Self {
+        Self {
+            default_route: ApplicationRoute::Profile {},
+            rules: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApplicationRule {
@@ -231,13 +240,22 @@ pub struct ProfileDetail {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProfileResources {
+    pub id: ProfileId,
+    pub files: Vec<ResourceRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_script_revision: Option<ProfileRevision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProfileList {
     pub profiles: Vec<ProfileSummary>,
     pub enabled_ids: Vec<ProfileId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subscription_usage: Vec<ProfileSubscriptionUsage>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subscription_schedules: Option<Vec<ProfileSubscriptionSchedule>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subscription_schedules: Vec<ProfileSubscriptionSchedule>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -316,6 +334,8 @@ pub struct SettingsState {
     pub desktop: DesktopSettings,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection_shortcut_status: Option<ConnectionShortcutStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_launch_status: Option<LoginLaunchStatus>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -323,6 +343,15 @@ pub struct SettingsState {
 pub enum ConnectionShortcutStatus {
     Disabled {},
     Registered {},
+    Unavailable { error: AppError },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum LoginLaunchStatus {
+    Disabled {},
+    Registered {},
+    RequiresApproval {},
     Unavailable { error: AppError },
 }
 
@@ -402,6 +431,8 @@ pub struct ResourceSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DesktopSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_connect: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_in_background: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]

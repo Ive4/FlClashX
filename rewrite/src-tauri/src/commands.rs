@@ -5,7 +5,7 @@ use flclash_contracts::{
     model::{AppError, ErrorCode},
     runtime::AppSnapshot,
     wire::{
-        NativeAction, NativeReply, ReadReply, ReadRequest, RecordQuery, WriteAction, WriteReply,
+        NativeAction, NativeReply, ProfileQuery, ReadReply, ReadRequest, RecordQuery, WriteAction, WriteReply,
         WriteRequest,
     },
 };
@@ -281,7 +281,12 @@ async fn app_read<R: Runtime>(
     {
         return service.read_record_detail_with_network(id).await;
     }
-    service.read(request.0).await
+    let preview = matches!(request.0, ReadRequest::Profiles { query: ProfileQuery::Preview { .. } });
+    let reply = service.read(request.0).await?;
+    if preview {
+        viewer.authorize(true).await?;
+    }
+    Ok(reply)
 }
 
 #[tauri::command]

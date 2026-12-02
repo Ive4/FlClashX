@@ -366,6 +366,16 @@ fn authorized_rule_provider_case(encrypted: bool) {
     let retry = |viewer| invoke_as(&window, WRITE_COMMAND, save_request.clone(), Some(viewer));
     let mut attached = retry(owner.credential).unwrap();
     assert_ne!(attached["reply"]["profile"]["draftRevision"], *expected);
+    let resources = invoke_as(
+        &window,
+        READ_COMMAND,
+        json!({"request":{"kind":"profiles","query":{"kind":"resources","id":id}}}),
+        Some(owner.credential),
+    )
+    .unwrap();
+    assert_eq!(resources["reply"]["resources"], json!({
+        "id": id, "files": [{"kind":"ruleProvider","provider":{"sourceId":id,"name":"local"}}],
+    }));
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -806,6 +816,88 @@ fn shared_user_agent_reaches_core_providers_on_start_live_apply_and_restart() {
     );
     block_on(service.shutdown()).unwrap();
     server.abort();
+}
+
+#[test]
+#[ignore = "requires the verified packaged Core sidecar"]
+fn invalid_primary_subscription_keeps_the_healthy_source_forwarding() {
+    let core = PathBuf::from(std::env::var_os("FLCLASH_TEST_CORE").expect("verified Core"));
+    let home = tempfile::tempdir().unwrap();
+    let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = reservation.local_addr().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().join("unused-profile"),
+        selections: Default::default(),
+    });
+    let (_app, window, service) = profile_window_with_core(home.path(), core, dialogs);
+    let imported = write(
+        &window,
+        1420,
+        "profiles",
+        json!({"kind":"import","items":[
+            {"kind":"text","content":format!("mixed-port: {}\nrules: ['MATCH,DIRECT']", proxy.port())},
+            {"kind":"text","content":"proxy-groups: [{name: Broken, type: select, proxies: [MISSING]}]\nrules: ['MATCH,Broken']"}
+        ]}),
+    )
+    .unwrap();
+    let healthy = &imported["reply"]["results"][0]["profile"]["id"];
+    let broken = &imported["reply"]["results"][1]["profile"]["id"];
+    assert!(healthy.is_string() && broken.is_string(), "{imported}");
+    write(
+        &window,
+        1421,
+        "profiles",
+        json!({"kind":"setEnabled","ids":[broken, healthy]}),
+    )
+    .unwrap();
+    let snapshot = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+    let revision = &snapshot["state"]["config"]["savedRevision"];
+    write(
+        &window,
+        1422,
+        "profiles",
+        json!({"kind":"apply","revision":revision,"expected":revision}),
+    )
+    .unwrap();
+
+    let (probe, _) = mpsc::channel();
+    let (target, echo) = peer(probe);
+    drop(reservation);
+    let exercise = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for id in [1423, 1425] {
+            write(
+                &window,
+                id,
+                "runtime",
+                json!({"kind":"setConnection","running":true}),
+            )
+            .unwrap();
+            let snapshot = invoke(&window, SNAPSHOT_COMMAND, json!({})).unwrap();
+            let config = &snapshot["state"]["config"];
+            let receipt = &config["latestApply"];
+            assert_eq!(snapshot["state"]["phase"]["kind"], "running");
+            assert_eq!(config["primaryProfile"], *broken);
+            assert_eq!(config["activeSourceIds"], json!([healthy]));
+            assert_eq!(receipt["savedRevision"], *revision);
+            assert_eq!(config["runningRevision"], *revision);
+            assert!(receipt["issues"].as_array().unwrap().iter().any(|issue| {
+                issue["profile_id"] == *broken && issue["code"] == "validation_failed"
+            }));
+            drop(tunnel(proxy, target));
+            write(
+                &window,
+                id + 1,
+                "runtime",
+                json!({"kind":"setConnection","running":false}),
+            )
+            .unwrap();
+            assert!(TcpStream::connect_timeout(&proxy, WAIT).is_err());
+        }
+    }));
+    let stopped = block_on(service.shutdown());
+    echo.abort();
+    stopped.unwrap();
+    exercise.unwrap();
 }
 
 #[test]

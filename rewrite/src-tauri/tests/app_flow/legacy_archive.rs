@@ -1,5 +1,153 @@
 use super::*;
 
+struct BackupRoundTripDialogs(PathBuf);
+
+impl flclash_tauri::ProfileDialogs for BackupRoundTripDialogs {
+    fn select_profile_file(&self) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+
+    fn select_script_file(&self, _: bool) -> Option<PathBuf> {
+        Some(self.0.with_extension("js"))
+    }
+
+    fn select_backup_export(&self) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+
+    fn select_identity(&self, _: usize) -> Result<ImportIdentity, SourceAccessError> {
+        Err(SourceAccessError::PermissionDenied)
+    }
+}
+
+#[test]
+fn local_export_round_trips_saved_yaml_and_preferences_through_preview() {
+    let origin = tempfile::tempdir().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let archive = origin.path().join("local-backup.zip");
+    let dialogs = Arc::new(BackupRoundTripDialogs(archive.clone()));
+    let (_app, window, service) = profile_window(origin.path(), dialogs.clone());
+    let yaml = "# saved profile\nrules: ['MATCH,DIRECT']\n";
+    let imported = write(
+        &window,
+        5101,
+        "profiles",
+        json!({
+            "kind":"import","items":[{"kind":"draft","draft":{
+                "label":"Saved local YAML","format":"yaml","content":yaml,"resources":[]
+            }}],
+        }),
+    )
+    .unwrap();
+    let id = &imported["reply"]["results"][0]["profile"]["id"];
+    std::fs::write(
+        archive.with_extension("js"),
+        "function main(input) { return input; }",
+    )
+    .unwrap();
+    let selected = write(
+        &window,
+        5107,
+        "native",
+        json!({"kind":"selectScriptFile","saveFor":id}),
+    )
+    .unwrap();
+    write(
+        &window,
+        5108,
+        "profiles",
+        json!({
+            "kind":"saveScript","id":id,"grant":selected["reply"]["grant"],
+            "expected":imported["reply"]["results"][0]["profile"]["draftRevision"],
+        }),
+    )
+    .unwrap();
+    let settings = read(&window, "settings", json!({"kind":"get"})).unwrap();
+    write(
+        &window,
+        5102,
+        "settings",
+        json!({
+            "kind":"save","expected":settings["settings"]["revision"],
+            "patch":{"appearance":{"theme":"dark"},"network":{
+                "subscriptionUserAgent":{"kind":"custom","value":"BackupFixture/1"},
+                "overrides":{"mixedPort":41234}
+            }},
+        }),
+    )
+    .unwrap();
+    let exported = write(&window, 5103, "backup", json!({"kind":"exportLocal"})).unwrap();
+    assert_eq!(exported["reply"]["receipt"]["writtenProfiles"], 1);
+    assert_eq!(
+        exported["reply"]["receipt"]["issues"][0]["field"],
+        "backupSettingsOmitted"
+    );
+    assert!(std::fs::read(&archive).unwrap().starts_with(b"PK\x03\x04"));
+    assert_eq!(
+        write(&window, 5103, "backup", json!({"kind":"exportLocal"})).unwrap(),
+        exported
+    );
+    block_on(service.shutdown()).unwrap();
+
+    let (_app, restored, service) = profile_window(destination.path(), dialogs);
+    let grant = write(&restored, 5104, "native", json!({"kind":"selectFile"})).unwrap();
+    let mut action = preview_action(&grant["reply"]["grant"]);
+    action["scope"]["settings"] = json!(true);
+    let preview = write(&restored, 5105, "backup", action).unwrap()["reply"]["preview"].clone();
+    assert_eq!(preview["compatibleProfileIds"], json!([id]));
+    write(&restored, 5106, "backup", restore_action(&preview)).unwrap();
+    let detail = read(&restored, "profiles", json!({"kind":"detail","id":id})).unwrap();
+    assert_eq!(detail["reply"]["detail"]["draft"]["content"], yaml);
+    assert_eq!(detail["reply"]["detail"]["savedScriptRevision"], "1");
+    let settings = read(&restored, "settings", json!({"kind":"get"})).unwrap();
+    assert_eq!(settings["settings"]["appearance"]["theme"], "dark");
+    assert_eq!(
+        settings["settings"]["network"]["subscriptionUserAgent"]["value"],
+        "BackupFixture/1"
+    );
+    block_on(service.shutdown()).unwrap();
+}
+
+#[test]
+fn local_export_cancels_cleanly_and_retries_after_a_failed_write() {
+    let home = tempfile::tempdir().unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: home.path().join("cancelled"),
+        selections: Default::default(),
+    });
+    let (_app, window, service) = profile_window(home.path(), dialogs);
+    let export = json!({"kind":"exportLocal"});
+    assert_eq!(
+        write(&window, 5110, "backup", export.clone()).unwrap()["reply"]["kind"],
+        "exportCancelled"
+    );
+    block_on(service.shutdown()).unwrap();
+
+    let home = tempfile::tempdir().unwrap();
+    let target = home.path().join("existing.zip");
+    std::fs::create_dir(&target).unwrap();
+    let marker = target.join("keep");
+    std::fs::write(&marker, "existing data").unwrap();
+    let dialogs = Arc::new(TestDialogs {
+        path: target.clone(),
+        selections: Default::default(),
+    });
+    let (_app, window, service) = profile_window(home.path(), dialogs);
+    assert_eq!(
+        write(&window, 5111, "backup", export.clone()).unwrap_err()["field"],
+        "backupDestination"
+    );
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "existing data");
+    std::fs::remove_file(marker).unwrap();
+    std::fs::remove_dir(&target).unwrap();
+    assert_eq!(
+        write(&window, 5112, "backup", export).unwrap()["reply"]["receipt"]["writtenProfiles"],
+        0
+    );
+    assert!(target.is_file());
+    block_on(service.shutdown()).unwrap();
+}
+
 #[test]
 fn selected_archive_previews_remote_and_local_profiles_then_confirms_once() {
     let home = tempfile::tempdir().unwrap();

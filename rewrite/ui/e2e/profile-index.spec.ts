@@ -22,6 +22,126 @@ test('filters the library by source and restores the full list when deselected',
   await expect(page).toHaveURL(/from=home/);
 });
 
+test('saves subscription order and keeps it when opening the subscription picker', async ({ page }) => {
+  await page.goto('/profiles?fixture=connected');
+  const names = page.getByRole('article').getByRole('heading');
+  await expect(names).toHaveText(['青屿网络', '星河网络']);
+  const sort = page.getByRole('button', { name: '订阅排序' });
+  const dialog = page.getByRole('dialog', { name: '订阅排序' });
+  await sort.click();
+  await expect(dialog.getByRole('button', { name: '保存', exact: true })).toBeDisabled();
+  await dialog.getByRole('button', { name: '上移 星河网络' }).click();
+  await dialog.getByRole('button', { name: '取消' }).click();
+  await expect(names).toHaveText(['青屿网络', '星河网络']);
+
+  await sort.click();
+  await dialog.getByRole('button', { name: '下移 青屿网络' }).click();
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-profile-command', 'reorder');
+  await expect(names).toHaveText(['星河网络', '青屿网络']);
+  await page.getByRole('button', { name: '切换订阅' }).click();
+  const picker = page.getByRole('dialog', { name: '切换订阅' });
+  await expect(picker.getByRole('switch')).toHaveCount(2);
+  await expect(picker.getByRole('switch').first()).toHaveAccessibleName('启用星河网络');
+  await expect(picker.getByRole('switch', { name: '启用青屿网络' })).toBeChecked();
+});
+
+test('requires confirmation before removing the subscription in use', async ({ page }) => {
+  await page.goto('/profiles?fixture=connected');
+  const menuButton = page.getByRole('button', { name: '更多操作，青屿网络' });
+  const confirmation = page.getByRole('dialog', { name: '删除订阅' });
+  await menuButton.click();
+  await page.getByRole('button', { name: '删除订阅' }).click();
+  await expect(confirmation).toContainText('删除「青屿网络」');
+  await expect(confirmation).toContainText('当前连接会继续使用已加载的配置');
+  await confirmation.getByRole('button', { name: '取消' }).click();
+  await expect(menuButton).toBeVisible();
+  await expect(page.locator('html')).not.toHaveAttribute('data-profile-command', 'delete');
+
+  await menuButton.click();
+  await page.getByRole('button', { name: '删除订阅' }).click();
+  await confirmation.getByRole('button', { name: '确认删除' }).click();
+  await expect(confirmation).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-profile-command', 'delete');
+  await expect(page.getByRole('article').getByRole('heading')).toHaveText(['星河网络']);
+  await expect(page.getByRole('button', { name: '订阅排序' })).toBeDisabled();
+});
+
+test('requests a native link copy only for remote subscriptions and reports the result', async ({ page }) => {
+  await page.goto('/profiles?fixture=profileTransfer');
+  await page.getByRole('button', { name: '更多操作，星河网络' }).click();
+  await expect(page.getByRole('button', { name: '复制订阅链接' })).toHaveCount(0);
+  await page.getByRole('button', { name: '关闭' }).last().click();
+  const remote = page.getByRole('article').filter({ hasText: '青屿网络' });
+  await remote.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('button', { name: '复制订阅链接' }).click();
+  await expect(remote.getByRole('status')).toHaveText('订阅链接已复制');
+  await expect(page.locator('html')).toHaveAttribute('data-copied-profile', /^\d+$/);
+});
+
+test('keeps export available after closing the native picker and reports a saved file', async ({ page }) => {
+  await page.goto('/profiles?fixture=profileTransfer');
+  const profile = page.getByRole('article').filter({ hasText: '星河网络' });
+  await profile.getByRole('button', { name: '更多操作，星河网络' }).click();
+  await page.getByRole('button', { name: '导出配置' }).click();
+  const sheet = page.getByRole('dialog', { name: '导出配置' });
+  const save = sheet.getByRole('button', { name: '选择保存位置' });
+  await save.click();
+  await expect(page.locator('html')).toHaveAttribute('data-exported-profile', 'cancelled');
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(sheet).toHaveCount(0);
+  await expect(profile.getByRole('status')).toHaveText('配置已导出');
+});
+
+test('shows the host-provided subscription QR image only for remote profiles', async ({ page }) => {
+  await page.goto('/profiles?fixture=profileTransfer');
+  await page.getByRole('button', { name: '更多操作，星河网络' }).click();
+  await expect(page.getByRole('button', { name: '查看二维码' })).toHaveCount(0);
+  await page.getByRole('dialog').getByRole('button', { name: '关闭' }).click();
+  await page.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('button', { name: '查看二维码' }).click();
+  const dialog = page.getByRole('dialog', { name: '订阅二维码' });
+  const image = dialog.getByRole('img', { name: '订阅链接二维码' });
+  await expect(image).toBeVisible();
+  await expect.poll(() => image.evaluate((element) => element instanceof HTMLImageElement && element.naturalWidth)).toBeGreaterThan(0);
+  await expect(dialog).toContainText('青屿网络');
+  await dialog.getByRole('button', { name: '关闭' }).click();
+  await expect(image).toHaveCount(0);
+});
+
+test('offers link copying when a subscription URL is too long for a QR code', async ({ page }) => {
+  await page.goto('/profiles?fixture=profileTransfer&longQrLink');
+  await page.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('button', { name: '查看二维码' }).click();
+  const dialog = page.getByRole('dialog', { name: '订阅二维码' });
+  await expect(dialog.getByRole('alert')).toContainText('可以复制订阅链接分享');
+  await expect(dialog.getByRole('img')).toHaveCount(0);
+});
+
+test('retries a subscription credential in place without displaying the saved URL', async ({ page }) => {
+  await page.goto('/profiles?fixture=profileTransfer');
+  const profile = page.getByRole('article').filter({ hasText: '青屿网络' });
+  await profile.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('button', { name: '更新订阅链接或私钥' }).click();
+  const sheet = page.getByRole('dialog', { name: '更新订阅链接或私钥' });
+  const save = sheet.getByRole('button', { name: '验证并保存' });
+  await expect(sheet.getByRole('textbox', { name: '新订阅链接' })).toHaveValue('');
+  await expect(save).toBeDisabled();
+  await sheet.getByRole('combobox', { name: 'age 私钥' }).selectOption('paste');
+  const key = sheet.getByLabel('新 age 私钥');
+  await expect(key).toHaveAttribute('type', 'password');
+  await key.fill('AGE-SECRET-KEY-WRONG');
+  await save.click();
+  await expect(sheet.getByRole('alert')).toHaveText('请检查新私钥是否有效且与此订阅匹配。');
+  await expect(page.locator('html')).not.toHaveAttribute('data-repaired-subscription', /^\d+$/);
+  await key.fill('AGE-SECRET-KEY-ACCEPTED');
+  await save.click();
+  await expect(sheet).toHaveCount(0);
+  await expect(profile.getByRole('status')).toHaveText('订阅已更新');
+});
+
 test('completes a YAML word and navigates a block in the current UTF-16 draft', async ({ page }) => {
   await page.goto('/profiles?fixture=connected');
   await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ }).click();

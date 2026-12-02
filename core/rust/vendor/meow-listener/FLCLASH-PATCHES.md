@@ -4,6 +4,10 @@ The manifest and license come from the crates.io meow-listener 0.28.0 package, c
 revision `80816302e7ad8f868fdf1619a11bf3c8121696dd`. The source and tests follow the Core's pinned fork revision
 `53fdb6bc95ee0faa218cf77f93779067ca555ba1` under the included MIT license.
 
+Plain HTTP forwarding inherits the tunnel's connection-notes setting through the task-local scope used by
+statistics. Completed requests reach recent history when that setting is enabled. The regression is
+`completed_plain_http_respects_connection_notes` in `tests/http_single_request.rs`.
+
 UDP flows and the TProxy TCP path route through the tunnel's mutable metadata
 entry so resolved application identity reaches connection statistics. Eager
 UDP destination resolution still precedes routing and NAT key construction.

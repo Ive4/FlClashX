@@ -40,23 +40,32 @@ if (!(Test-Path $sqliteSource)) {
 }
 $sqlitePackage = $config.packages | Where-Object name -eq sqlite3
 $sqliteDestination = "$root/.dart_tool/ohos-packages/sqlite3"
+$sqlitePackagePath = ([Uri]$sqlitePackage.rootUri).LocalPath
 if (!(Test-Path $sqliteDestination)) {
     New-Item -ItemType Directory -Force $sqliteDestination | Out-Null
-    Copy-Item "$(([Uri]$sqlitePackage.rootUri).LocalPath)/*" $sqliteDestination -Recurse
+    Copy-Item "$sqlitePackagePath/*" $sqliteDestination -Recurse
 }
 Copy-Item $sqliteSource "$sqliteDestination/sqlite3.c" -Force
 $hookPath = "$sqliteDestination/hook/build.dart"
-$hook = [IO.File]::ReadAllText($hookPath)
+$hook = [IO.File]::ReadAllText("$sqlitePackagePath/hook/build.dart")
 $replacement = @'
     final compiler = input.config.code.cCompiler?.compiler;
     final isOhos = compiler?.path.contains('openharmony') ?? false;
+    final ohosTarget = switch (input.config.code.targetArchitecture) {
+      Architecture.arm64 => 'aarch64-linux-ohos',
+      Architecture.x64 => 'x86_64-linux-ohos',
+      _ => null,
+    };
+    if (isOhos && ohosTarget == null) {
+      throw UnsupportedError('Unsupported HarmonyOS SQLite target');
+    }
     final sqlite = isOhos
         ? CompileSqlite(
             sourceFiles: [input.packageRoot.resolve('sqlite3.c').toFilePath()],
             defines: CompilerDefines.defaults(false),
             additionalIncludes: [],
             additionalFlags: [
-              '--target=aarch64-linux-ohos',
+              '--target=$ohosTarget',
               '--sysroot=${File.fromUri(compiler!).parent.parent.parent.path}/sysroot',
             ],
             additionalLibraryDirectories: [],

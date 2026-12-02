@@ -194,11 +194,19 @@ async fn startup_recovers_enabled_missing_and_only_polls_elapsed_automatic_sourc
         .send((200, b"mode: rule\n"))
         .unwrap();
     finished(&db, 2).await;
-    db.execute(
-        "UPDATE profiles SET auto_update=1,last_success=0 WHERE id=1",
-        [],
-    )
-    .unwrap();
+    let list = serde_json::from_value(json!({"kind":"profiles","query":{"kind":"list"}})).unwrap();
+    let listed = serde_json::to_value(service.read(list).await.unwrap()).unwrap();
+    let expected = listed["reply"]["list"]["subscriptionSchedules"].as_array().unwrap()
+        .iter().find(|entry| entry["id"] == "1").unwrap();
+    assert_eq!(expected["autoUpdate"], false);
+    let schedule = serde_json::from_value(json!({"requestId":Uuid::new_v4(),"action":{
+        "kind":"profiles","action":{"kind":"saveSubscriptionSchedule","expected":expected,
+        "autoUpdate":true,"intervalSeconds":"2700"}}})).unwrap();
+    let scheduled = serde_json::to_value(service.write(schedule).await.unwrap()).unwrap();
+    assert_eq!(scheduled["reply"]["schedule"]["intervalSeconds"], "2700");
+    let revisions = service.snapshot().await.unwrap().state.config;
+    assert_eq!(revisions.saved_revision.as_ref().map(|revision| revision.0.as_str()), Some(saved.as_str()));
+    db.execute("UPDATE profiles SET last_success=0 WHERE id=1", []).unwrap();
     for (code, body, field) in [(503, &[][..], None), (200, HYBRID, Some("ageCredential"))] {
         tokio::time::sleep(Duration::from_millis(1)).await;
         if code == 200 {

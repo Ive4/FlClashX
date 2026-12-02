@@ -170,6 +170,15 @@ pub trait ProxyAdapter: Send + Sync {
     fn unwrap_proxy(&self, _metadata: &Metadata, _touch: bool) -> Option<Arc<dyn Proxy>> {
         None
     }
+
+    /// Bind a flow whose route requires a single selection for dialing and accounting.
+    fn prepare_connection(&self, _metadata: &Metadata) -> Option<Arc<dyn ProxyAdapter>> {
+        None
+    }
+
+    fn prepared_chain(&self) -> Option<&[Arc<str>]> {
+        None
+    }
     /// Drop every transport session this adapter caches across dials (mux
     /// session pools, a hysteria2 QUIC connection, pooled Snell/anytls
     /// sessions, a kcptun KCP session, …) so the next dial opens fresh
@@ -218,11 +227,93 @@ pub struct GroupDisplay {
     pub icon: Box<str>,
 }
 
+/// Source-group options used when an application route traverses the group.
+#[derive(Clone, Debug, Default)]
+pub struct AppRouteSourceOptions {
+    /// Prefix added by profile fusion to this group's outbound names.
+    /// An explicit empty prefix keeps the source's literal names.
+    pub name_prefix: Option<Box<str>>,
+    /// Exclude this group from application-route UDP selection.
+    pub disable_udp: bool,
+    /// Actual providers backing the group's live slots, even while empty.
+    pub providers: Vec<smol_str::SmolStr>,
+    pub probe_url: Option<Box<str>>,
+    pub expected_status: Option<Box<str>>,
+    pub timeout_ms: Option<u64>,
+}
+
+pub fn is_decimal_profile_id(id: &str) -> bool {
+    let digits = id.strip_prefix('-').unwrap_or(id);
+    !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_digit())
+}
+
+/// Return the profile ID and complete fusion prefix without normalizing digits.
+pub fn flclash_namespace(name: &str) -> Option<(&str, &str)> {
+    const MARKER: &str = "flclash-";
+    let rest = name.strip_prefix(MARKER)?;
+    let start = usize::from(rest.starts_with('-'));
+    let end = rest[start..].find('-')? + start;
+    let id = &rest[..end];
+    is_decimal_profile_id(id).then_some((id, &name[..MARKER.len() + end + 1]))
+}
+
+/// Config identity of a parsed outbound. A provider carries the incarnation
+/// only between consecutive snapshots in which this definition is present.
+pub struct AppRouteNode {
+    pub provider: Option<smol_str::SmolStr>,
+    pub digest: [u8; 32],
+    incarnation: std::sync::atomic::AtomicUsize,
+}
+
+impl AppRouteNode {
+    pub fn new(provider: Option<&str>, digest: [u8; 32]) -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        Self {
+            provider: provider.map(Into::into),
+            digest,
+            incarnation: std::sync::atomic::AtomicUsize::new(NEXT.fetch_add(1, Ordering::Relaxed)),
+        }
+    }
+
+    pub fn incarnation(&self) -> usize {
+        self.incarnation.load(Ordering::Relaxed)
+    }
+
+    pub fn retain_incarnation(&self, prior: &Self) {
+        self.incarnation
+            .store(prior.incarnation(), Ordering::Relaxed);
+    }
+}
+
 /// Shared live proxy list owned by a `ProxyProvider`.
 /// Groups hold `Vec<ProviderSlot>` and walk statics then slot contents under
 /// a read guard at pick time — the provider swaps the `Vec` on refresh and
 /// the group sees the new membership on its next dial without caching.
 pub type ProviderSlot = std::sync::Arc<parking_lot::RwLock<Vec<std::sync::Arc<dyn Proxy>>>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifiedSelectionError {
+    MemberNotFound,
+    AmbiguousMember,
+    MemberChanged,
+    MemberUnavailable,
+}
+
+/// Resolve a raw name against a group's members. Multiple references to one
+/// adapter are a single selection target.
+pub fn unique_group_member<'a>(
+    members: impl IntoIterator<Item = &'a Arc<dyn Proxy>>,
+    name: &str,
+) -> std::result::Result<&'a Arc<dyn Proxy>, VerifiedSelectionError> {
+    let mut matches = members.into_iter().filter(|member| member.name() == name);
+    let first = matches
+        .next()
+        .ok_or(VerifiedSelectionError::MemberNotFound)?;
+    if matches.any(|other| !Arc::ptr_eq(first, other)) {
+        return Err(VerifiedSelectionError::AmbiguousMember);
+    }
+    Ok(first)
+}
 
 /// Runtime selection capability implemented by mihomo-compatible outbound
 /// groups. `Selector`, `URLTest`, and `Fallback` are selectable; leaf
@@ -231,6 +322,11 @@ pub type ProviderSlot = std::sync::Arc<parking_lot::RwLock<Vec<std::sync::Arc<dy
 pub trait ProxySelection: Send + Sync {
     /// Validate and select a member by name.
     async fn set(&self, name: &str) -> Result<()>;
+
+    /// Commit a uniquely named member while its provider membership is stable.
+    /// The boolean reports whether the pick differed before the attempt.
+    /// An error leaves the group's selection and persisted memo untouched.
+    async fn set_verified(&self, name: &str) -> std::result::Result<bool, VerifiedSelectionError>;
 
     /// Set or clear a selection without validation. This mirrors mihomo's
     /// `SelectAble.ForceSet` and is used to unfix automatic groups before a
@@ -270,6 +366,7 @@ pub trait Proxy: ProxyAdapter {
     fn member_proxies(&self) -> Option<Vec<Arc<dyn Proxy>>> {
         None
     }
+
     /// For group adapters: the name of the currently active member
     /// (selected/fastest/first-alive depending on group kind).
     fn current(&self) -> Option<String> {
@@ -296,6 +393,35 @@ pub trait Proxy: ProxyAdapter {
     fn group_display(&self) -> Option<&GroupDisplay> {
         None
     }
+
+    fn app_route_source_options(&self) -> Option<&AppRouteSourceOptions> {
+        None
+    }
+
+    fn app_route_node(&self) -> Option<&AppRouteNode> {
+        None
+    }
+
+    fn app_route_dialer(&self) -> Option<(&str, Option<Arc<dyn Proxy>>)> {
+        None
+    }
+
+    /// Give a planned named-dialer path its own transport sessions.
+    fn app_route_transport(
+        &self,
+        _front: Arc<dyn Proxy>,
+        _path: &[usize],
+        _probe: bool,
+    ) -> Result<Option<Arc<dyn ProxyAdapter>>> {
+        Ok(None)
+    }
+
+    fn app_route_available(&self) -> bool {
+        true
+    }
+
+    /// Record usage when an application route dials a leaf through this group.
+    fn record_use(&self, _metadata: &Metadata) {}
 
     /// Monotonic traffic-use generation for genuinely lazy health checks.
     /// Leaf adapters return zero; automatic groups increment on every dial.

@@ -35,43 +35,16 @@ fn redact(value: &mut Value) {
 }
 
 fn sensitive_key(key: &str) -> bool {
-    let normalized: String = key
-        .chars()
+    let normalized: String = key.chars()
         .filter(char::is_ascii_alphanumeric)
         .map(|character| character.to_ascii_lowercase())
         .collect();
-    key.starts_with("x-")
-        || matches!(
-            normalized.as_str(),
-            "auth"
-                | "authentication"
-                | "authorization"
-                | "proxyauthorization"
-                | "headers"
-                | "header"
-                | "cookie"
-                | "username"
-                | "uuid"
-                | "id"
-                | "password"
-                | "passwd"
-                | "passphrase"
-                | "privatekey"
-                | "presharedkey"
-                | "clientkey"
-                | "key"
-                | "apikey"
-                | "psk"
-                | "shortid"
-                | "obfsparam"
-                | "obfspassword"
-                | "email"
-                | "url"
-                | "path"
-        )
-        || ["token", "secret", "credential"]
-            .iter()
-            .any(|word| normalized.contains(word))
+    key.starts_with("x-") || matches!(normalized.as_str(),
+        "auth" | "authentication" | "authorization" | "proxyauthorization"
+        | "headers" | "header" | "cookie" | "username" | "uuid" | "id"
+        | "password" | "passwd" | "passphrase" | "privatekey" | "presharedkey" | "clientkey" | "key" | "apikey"
+        | "psk" | "shortid" | "obfsparam" | "obfspassword" | "email" | "url" | "path"
+    ) || ["token", "secret", "credential"].iter().any(|word| normalized.contains(word))
 }
 
 #[cfg(test)]
@@ -88,15 +61,7 @@ mod tests {
             "x-user-option":{"description":"private-extension"},
         });
         let yaml = super::redacted_yaml(compiled.to_string()).unwrap();
-        for private in [
-            "private:login",
-            "proxy-password",
-            "abcd",
-            "private-url",
-            "private-cookie",
-            "private-dns",
-            "private-extension",
-        ] {
+        for private in ["private:login", "proxy-password", "abcd", "private-url", "private-cookie", "private-dns", "private-extension"] {
             assert!(!yaml.contains(private));
         }
         let visible = flclash_profile_codec::parse(&yaml).unwrap();

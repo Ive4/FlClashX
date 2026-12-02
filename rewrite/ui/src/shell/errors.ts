@@ -34,6 +34,48 @@ export function errorMessage(error: unknown) {
   if (error.field === 'systemProxyListenerChanged') {
     return '新配置会改变系统代理使用的端口或认证。请断开连接后应用。';
   }
+  if (error.field === 'backupDestination') return '无法写入备份文件，请选择可写入的 ZIP 保存位置。';
+  if (error.field === 'backupSize') return '备份超过可恢复的 ZIP 大小或文件数上限。';
+  switch (error.field) {
+    case 'subscriptionClipboard': return '无法写入剪贴板，请重试。';
+    case 'subscriptionQrSize': return '订阅链接太长，无法生成二维码。可以复制订阅链接分享。';
+    case 'profileExport': return '这份订阅没有可导出的配置，请先更新或保存配置。';
+    case 'profileExportDestination': return '无法保存配置，请确认文件扩展名与保存对话框显示的类型一致，并选择可写入的位置。';
+    case 'webDavUrl': return '请输入有效的 WebDAV 地址，并在单独的字段填写账号和密码。';
+    case 'webDavFileName': return '请填写文件名，文件名中不能包含路径。';
+    case 'webDavUsername': return '请检查 WebDAV 用户名。';
+    case 'webDavPassword': return '请重新填写与此 WebDAV 地址和用户名对应的密码。';
+    case 'webDavAuthentication': return 'WebDAV 拒绝了请求，请检查账号密码和目录权限。';
+    case 'webDavBackupMissing': return '未找到 WebDAV 备份，请检查地址和文件名。';
+    case 'webDavBackupChanged': return '远端备份已变化，请重新检查后再上传。';
+    case 'webDavAccount': return 'WebDAV 设置已变化，请重新读取。';
+    case 'webDavRedirect': return '服务器重定向了请求，请填写最终的 WebDAV 地址。';
+    case 'webDavNetwork': return '无法完成 WebDAV 请求，请检查服务地址和网络。';
+    case 'snippetToken': return '请输入有效的个人访问令牌。';
+    case 'snippetAuthentication': return '提供方拒绝了请求，请检查令牌和代码片段权限。';
+    case 'snippetAccount': return '账号已变化，请重新读取或连接账号。';
+    case 'snippetBackup': return '备份格式无效，或文件不属于当前账号。';
+    case 'snippetBackupMissing': return '未找到远端备份，请刷新备份列表。';
+    case 'snippetBackupChanged': return '远端备份已变化，请刷新列表后重试。';
+    case 'snippetBackupSize': return '备份超过云端上传或下载的大小上限。';
+    case 'snippetListSize': return '代码片段数量超过读取上限。';
+    case 'snippetPassword': return '请检查备份密码。创建备份时需输入 12 到 1024 个字符。';
+    case 'snippetDecryption': return '无法解密备份，请检查密码或备份文件。';
+    case 'snippetRateLimit': return '请求过于频繁，请稍后重试。';
+    case 'snippetAuthorizationConfiguration': return '此版本未配置浏览器授权。可使用个人访问令牌。';
+    case 'snippetAuthorizationNetwork': return '授权服务暂不可用，请检查网络连接。';
+    case 'snippetAuthorizationExpired': return '授权已过期，请重新连接账号。';
+    case 'snippetAuthorizationDenied': return '授权申请已被拒绝。';
+    case 'snippetAuthorizationScope': return '授权缺少代码片段或账号访问权限。';
+    case 'snippetAuthorizationCancelled': return '授权已取消。';
+    case 'snippetAuthorizationBrowser': return '无法打开浏览器，可以重试或使用个人访问令牌。';
+    case 'legacySchema': return '所选备份的数据库结构暂不支持合并。';
+    case 'legacyBackupVersion': return '所选备份的配置版本暂不支持合并。';
+    case 'legacyDatabase':
+    case 'legacyArchive': return '所选备份的文件或数据有损坏，无法合并。';
+    case 'snippetNetwork':
+    case 'snippetRedirect': return '无法访问云端备份服务，请检查网络连接。';
+  }
   if (error.code === 'validation_failed') {
     if (error.field === 'overrides.mixedPort') return '请输入 1 至 65535 之间的端口号。';
     if (error.field === 'overrides.dns.servers') return '请检查上游 DNS，每行只能填写一个地址。';

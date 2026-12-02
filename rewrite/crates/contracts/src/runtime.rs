@@ -221,6 +221,10 @@ pub struct Capabilities {
     pub android_package_lists: bool,
     pub qr_image_import: bool,
     pub qr_camera_import: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subscription_link_copy: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subscription_qr_share: bool,
     pub background_controls: bool,
 }
 

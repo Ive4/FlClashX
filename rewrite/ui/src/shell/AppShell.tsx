@@ -1,7 +1,7 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow, type Window as TauriWindow } from '@tauri-apps/api/window';
 import { ChevronLeft, X } from 'lucide-react';
-import { createContext, type MouseEvent, type ReactNode, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, type MouseEvent, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router';
 
 import { Button } from '../components/ui/button';
@@ -17,7 +17,7 @@ const DesktopChromeContext = createContext<DesktopChrome | null>(null);
 export function PageTitle({ children, actions, back }: {
   children: ReactNode;
   actions?: ReactNode;
-  back?: { to: string; label: string };
+  back?: { to: string; label: string } | undefined;
 }) {
   const chrome = useContext(DesktopChromeContext);
   return (
@@ -32,7 +32,7 @@ export function PageTitle({ children, actions, back }: {
         {(actions || chrome) && <div className="page-header-actions">
           {actions}
           {chrome && <Button variant="icon" className="desktop-close-window" aria-label="关闭窗口"
-            title="关闭窗口，保留后台运行" onClick={chrome.close}>
+            title="关闭窗口" onClick={chrome.close}>
             <X className="size-5" aria-hidden="true" />
           </Button>}
         </div>}
@@ -46,20 +46,13 @@ export function AppShell({ children, navigation = true }: { children: ReactNode;
   const mainRef = useRef<HTMLElement>(null);
   const positions = useRef(new Map<string, number>());
   const previousPath = useRef(pathname);
-  const [desktopWindow, setDesktopWindow] = useState<TauriWindow | null>(null);
-  const [windowError, setWindowError] = useState('');
-
-  useEffect(() => {
+  const [desktopWindow] = useState<TauriWindow | null>(() => {
     if (!isTauri() || !/\b(?:Windows|Macintosh)\b/.test(navigator.userAgent)
-      || /\b(?:Android|Mobile)\b/.test(navigator.userAgent)) return;
+      || /\b(?:Android|Mobile)\b/.test(navigator.userAgent)) return null;
     const appWindow = getCurrentWindow();
-    if (appWindow.label !== 'main') return;
-    let mounted = true;
-    void appWindow.setDecorations(false).then(() => {
-      if (mounted) setDesktopWindow(appWindow);
-    }, () => {});
-    return () => { mounted = false; };
-  }, []);
+    return appWindow.label === 'main' ? appWindow : null;
+  });
+  const [windowError, setWindowError] = useState('');
 
   const chrome: DesktopChrome | null = desktopWindow && {
     drag(event) {

@@ -6,15 +6,13 @@ use std::{
 use flclash_config_data::{LegacyAgeMigration, ProfileStore};
 use flclash_contracts::{
     backup::{
-        ApplicationRuleSyncMode, BackupLocation, ConflictPolicy, RestorePreview, RestorePreviewId,
-        RestoreReceipt, RestoreRequest, RestoreScope,
+        ApplicationRuleSyncMode, ConflictPolicy, RestorePreview, RestorePreviewId, RestoreReceipt,
+        RestoreRequest, RestoreScope,
     },
     model::{AppError, ErrorCode, ProfileRevision, RequestId},
 };
 use tokio::time::Instant;
 use uuid::Uuid;
-
-use crate::{composition::profile_codec, profile_io::NativeProfileIo};
 
 const PREVIEW_TTL: Duration = Duration::from_secs(300);
 
@@ -38,7 +36,10 @@ impl Drop for Pending {
     }
 }
 
-fn supported(scope: &RestoreScope, policy: ConflictPolicy) -> Result<(), AppError> {
+pub(crate) fn validate_restore_scope(
+    scope: &RestoreScope,
+    policy: ConflictPolicy,
+) -> Result<(), AppError> {
     if (scope.profiles || scope.settings)
         && !scope.application_rules
         && policy == ConflictPolicy::KeepExisting
@@ -60,18 +61,13 @@ fn stale_preview() -> AppError {
 impl LegacyRestores {
     pub fn preview(
         self: &Arc<Self>,
-        io: &NativeProfileIo,
         store: &ProfileStore,
-        source: BackupLocation,
         scope: RestoreScope,
         policy: ConflictPolicy,
+        stage: impl FnOnce() -> Result<LegacyAgeMigration, AppError>,
     ) -> Result<RestorePreview, AppError> {
-        supported(&scope, policy)?;
-        let BackupLocation::LocalFile { grant } = source else {
-            return Err(AppError::new(ErrorCode::UnsupportedConfig));
-        };
         self.0.lock().unwrap().take();
-        let migration = io.stage_legacy(&grant, profile_codec(), scope.profiles)?;
+        let migration = stage()?;
         let mut issues = migration.archive_issues(scope.settings);
         let settings_revision = if scope.settings {
             migration.validate_archive_settings()?;
@@ -165,7 +161,7 @@ impl LegacyRestores {
         id: RequestId,
         request: &RestoreRequest,
     ) -> Result<RestoreReceipt, AppError> {
-        supported(&request.scope, request.policy)?;
+        validate_restore_scope(&request.scope, request.policy)?;
         if request.application_rule_sync_mode != ApplicationRuleSyncMode::LocalOnly {
             return Err(AppError::new(ErrorCode::UnsupportedConfig));
         }

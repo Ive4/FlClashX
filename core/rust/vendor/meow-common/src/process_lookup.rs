@@ -552,10 +552,16 @@ mod platform {
     use super::{Network, ProcessInfo, SocketAddr};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use tracing::trace;
-    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, INVALID_HANDLE_VALUE,
+    };
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID,
         MIB_UDP6ROW_OWNER_PID, MIB_UDPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
@@ -568,20 +574,39 @@ mod platform {
     const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
     pub fn find_process(network: Network, local: SocketAddr) -> Option<ProcessInfo> {
-        let pid = match (network, local.is_ipv4()) {
-            (Network::Tcp, true) => walk_tcp_table::<MIB_TCPROW_OWNER_PID>(AF_INET, local),
-            (Network::Tcp, false) => walk_tcp_table::<MIB_TCP6ROW_OWNER_PID>(AF_INET6, local),
-            (Network::Udp, true) => walk_udp_table::<MIB_UDPROW_OWNER_PID>(AF_INET, local),
-            (Network::Udp, false) => walk_udp_table::<MIB_UDP6ROW_OWNER_PID>(AF_INET6, local),
+        let pid = socket_owner(network, local)?;
+        let (name, path) = match process_path(pid) {
+            Ok(path) => {
+                let name = std::path::Path::new(&path)
+                    .file_name()?
+                    .to_string_lossy()
+                    .into_owned();
+                (name, path)
+            }
+            Err(ERROR_ACCESS_DENIED) => {
+                let name = process_basename(pid)?;
+                if socket_owner(network, local) != Some(pid) {
+                    return None;
+                }
+                (name, String::new())
+            }
+            Err(_) => return None,
         };
-        let pid = pid?;
-        let (name, path) = get_process_info(pid)?;
         trace!(pid, name, path, "process_lookup: matched via Win32 API");
         Some(ProcessInfo {
             name,
             path,
             uid: None,
         })
+    }
+
+    fn socket_owner(network: Network, local: SocketAddr) -> Option<u32> {
+        match (network, local.is_ipv4()) {
+            (Network::Tcp, true) => walk_tcp_table::<MIB_TCPROW_OWNER_PID>(AF_INET, local),
+            (Network::Tcp, false) => walk_tcp_table::<MIB_TCP6ROW_OWNER_PID>(AF_INET6, local),
+            (Network::Udp, true) => walk_udp_table::<MIB_UDPROW_OWNER_PID>(AF_INET, local),
+            (Network::Udp, false) => walk_udp_table::<MIB_UDP6ROW_OWNER_PID>(AF_INET6, local),
+        }
     }
 
     // ── Unified table walk ──────────────────────────────────────────────
@@ -755,11 +780,11 @@ mod platform {
     /// Use `QueryFullProcessImageNameW` with `PROCESS_QUERY_LIMITED_INFORMATION`.
     /// Per MSDN, this API is *documented* to work with a limited handle
     /// (unlike `GetModuleFileNameExW` which requires `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ`).
-    fn get_process_info(pid: u32) -> Option<(String, String)> {
+    fn process_path(pid: u32) -> Result<String, u32> {
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if handle.is_null() {
-                return None;
+                return Err(GetLastError());
             }
 
             let mut buf = [0u16; 1024];
@@ -767,20 +792,54 @@ mod platform {
             let ok =
                 QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size);
 
+            let result = if ok == 0 {
+                Err(GetLastError())
+            } else {
+                Ok(String::from_utf16_lossy(&buf[..size as usize]))
+            };
             let _ = CloseHandle(handle);
+            result
+        }
+    }
 
-            if ok == 0 {
+    fn process_basename(pid: u32) -> Option<String> {
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
                 return None;
             }
-
-            let path_str = String::from_utf16_lossy(&buf[..size as usize]);
-            let name = std::path::Path::new(&path_str)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-
-            Some((name, path_str))
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut has_entry = Process32FirstW(snapshot, &mut entry);
+            let name = loop {
+                if has_entry == 0 {
+                    break None;
+                }
+                if entry.th32ProcessID == pid {
+                    let name = entry
+                        .szExeFile
+                        .split(|code| *code == 0)
+                        .next()
+                        .unwrap_or_default();
+                    break (!name.is_empty()).then(|| String::from_utf16_lossy(name));
+                }
+                has_entry = Process32NextW(snapshot, &mut entry);
+            };
+            let _ = CloseHandle(snapshot);
+            name
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn snapshot_contains_the_live_executable_basename() {
+        let executable = std::env::current_exe().unwrap();
+        assert_eq!(
+            process_basename(std::process::id()).as_deref(),
+            executable.file_name().unwrap().to_str(),
+        );
     }
 }
 

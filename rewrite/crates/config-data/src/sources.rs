@@ -121,6 +121,7 @@ pub struct GrantedFile {
 pub struct Download {
     pub body: Box<dyn Read + Send>,
     pub disposition: Option<String>,
+    pub profile_title: Option<String>,
     pub subscription_userinfo: Option<String>,
 }
 
@@ -264,6 +265,7 @@ impl ProfileCounts {
 pub(crate) struct ValidatedSource {
     pub original: Vec<u8>,
     pub content: String,
+    pub suggested_label: Option<String>,
     pub format: ConfigFormat,
     pub hash: String,
     pub counts: ProfileCounts,
@@ -278,6 +280,7 @@ impl ValidatedSource {
             hash: hex::encode(Sha256::digest(&original)),
             original,
             content: String::new(),
+            suggested_label: None,
             format: ConfigFormat::Yaml,
             counts: ProfileCounts::default(),
             resources: Vec::new(),
@@ -350,10 +353,9 @@ impl ProfileStore {
         if let Some(reference) = &cache.credential {
             remote.age_credential = Some(reference.clone());
         }
-        let label = download
-            .disposition
-            .as_deref()
-            .and_then(disposition_name)
+        let label = cache.suggested_label.clone()
+            .or_else(|| download.profile_title.as_deref().and_then(profile_title))
+            .or_else(|| download.disposition.as_deref().and_then(disposition_name))
             .unwrap_or_else(|| remote.host_label());
         Ok((
             Candidate {
@@ -399,6 +401,7 @@ impl ProfileStore {
         Ok(ValidatedSource {
             original,
             content: template,
+            suggested_label: None,
             format: ConfigFormat::Yaml,
             hash,
             counts,
@@ -480,11 +483,23 @@ impl ProfileStore {
             },
         };
         let counts = ProfileCounts::from_document(&document, allow_empty)?;
+        let suggested_label = [
+            document.get("name"),
+            document.get("profile-name"),
+            document.pointer("/profile/name"),
+            document.pointer("/profile/title"),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find_map(clean_label)
+        .or_else(|| document_title_comment(text));
         let hash = hex::encode(Sha256::digest(&original));
         Ok((
             ValidatedSource {
                 original,
                 content,
+                suggested_label,
                 format,
                 hash,
                 counts,
@@ -603,6 +618,34 @@ fn disposition_name(header: &str) -> Option<String> {
         }
     }
     filename
+}
+
+fn document_title_comment(text: &str) -> Option<String> {
+    text.trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with('#') || *line == "---")
+        .find_map(|line| {
+            let (key, value) = line.strip_prefix('#')?.split_once(':')?;
+            if !key.trim().eq_ignore_ascii_case("profile-title") {
+                return None;
+            }
+            profile_title(value)
+        })
+}
+
+fn profile_title(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.len() > MAX_HEADER_BYTES {
+        return None;
+    }
+    if let Some((encoding, encoded)) = value.split_once(':')
+        && encoding.eq_ignore_ascii_case("base64")
+    {
+        let decoded = STANDARD.decode(encoded.trim()).ok()?;
+        return clean_label(std::str::from_utf8(&decoded).ok()?);
+    }
+    clean_label(value)
 }
 
 pub(crate) fn file_label(text: &str) -> Option<String> {

@@ -32,6 +32,7 @@ export default defineConfig(({ command, mode }) => ({
       output: {
         manualChunks(id) {
           if (id.endsWith('/api/generated.validators.js')) return 'contract-validators';
+          if (/\/node_modules\/(react|react-dom|scheduler|react-router)\//.test(id)) return 'react-vendor';
         },
       },
     },

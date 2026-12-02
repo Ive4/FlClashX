@@ -1,21 +1,24 @@
 use crate::{
     ProfileMetadata, ProfileStore, RemoteSubscription, SourceKind,
+    imports::unwrap_subscription_link,
     profiles::{
         Candidate, REMOTE_FIELDS, all_rows, conflict, db, decimal_number, json_encode, metadata,
         missing_profile, now, profile_error, profile_number, put_cache, remote_row, storage_error,
+        write_remote_settings,
     },
     refresh_workers::{RefreshWorker, RefreshWorkers},
     requests::RequestBatch,
-    sources::{FetchFailure, IdentitySelector, ImportIdentity, SourceAccessError},
+    sources::{FetchFailure, IdentitySelector, ImportIdentity, SourceAccessError, invalid},
 };
 use flclash_contracts::{
     config::ProfileSummary,
     model::{AppError, ProfileId, ProfileRevision, RequestId},
     wire::ProfileWriteReply,
 };
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,7 +120,97 @@ enum Claim {
     Busy,
 }
 
+pub enum SubscriptionIdentityChange<'a> {
+    Paste(&'a str),
+    File(&'a dyn Fn() -> Result<ImportIdentity, SourceAccessError>),
+}
+
+pub struct SubscriptionRepair<'a> {
+    pub id: &'a ProfileId,
+    pub expected: &'a ProfileRevision,
+    pub url: Option<&'a str>,
+    pub identity: Option<SubscriptionIdentityChange<'a>>,
+}
+
 impl ProfileStore {
+    pub fn repair_subscription(
+        &self,
+        request_id: RequestId,
+        repair: SubscriptionRepair<'_>,
+        authorize: impl Fn() -> Result<(), AppError>,
+    ) -> Result<ProfileSummary, AppError> {
+        let SubscriptionRepair { id, expected, url, identity } = repair;
+        if url.is_none() && identity.is_none() {
+            return Err(profile_error(invalid("remoteConnection"), id));
+        }
+        let number = profile_number(id)?;
+        let intent = match &identity {
+            None => ("keep", None),
+            Some(SubscriptionIdentityChange::Paste(secret)) => ("paste", Some(*secret)),
+            Some(SubscriptionIdentityChange::File(_)) => ("file", None),
+        };
+        authorize()?;
+        let batch = RequestBatch::bind(self, request_id, &("repairSubscription/v1", id, expected, url, intent))?;
+        let base = match self.read(|db| {
+            if let Some(reply) = batch.result(db, 0)? {
+                return Ok(Err(reply));
+            }
+            verify_repair_target(db, id, number, expected).map(Ok)
+        })? {
+            Ok(base) => base,
+            Err(reply) => return Ok(reply),
+        };
+        let mut proposed = base.clone();
+        if let Some(url) = url {
+            proposed.url = unwrap_subscription_link(url.trim()).map_err(|error| profile_error(error, id))?.into_owned();
+            proposed.authentication = None;
+        }
+        if identity.is_some() {
+            proposed.age_credential = None;
+        }
+        let select = || match &identity {
+            Some(SubscriptionIdentityChange::Paste(secret)) => Ok(ImportIdentity::New(Zeroizing::new((*secret).to_owned()))),
+            Some(SubscriptionIdentityChange::File(select)) => select(),
+            None => Err(SourceAccessError::PermissionDenied),
+        };
+        let (protected, auth) = self.protect_remote(proposed).map_err(|error| profile_error(error, id))?;
+        let (mut candidate, age) = self.fetch_import(&protected, identity.as_ref().map(|_| &select as IdentitySelector<'_>))
+            .map_err(|failure| profile_error(failure.error, id))?;
+        if identity.is_some() && candidate.cache.credential.is_none() {
+            return Err(profile_error(invalid("subscriptionPlaintext"), id));
+        }
+        let (reply, committed) = self.write(|tx| {
+            authorize()?;
+            if let Some(reply) = batch.result(tx, 0)? {
+                return Ok((reply, false));
+            }
+            let current = verify_repair_target(tx, id, number, expected)?;
+            if current.url != base.url || current.age_credential != base.age_credential
+                || current.authentication != base.authentication
+            {
+                return Err(profile_error(conflict("remoteConnection"), id));
+            }
+            let remote = candidate.remote.as_mut().ok_or_else(storage_error)?;
+            remote.auto_update = current.auto_update;
+            remote.interval = current.interval;
+            write_remote_settings(tx, id, number, remote, true)?;
+            let generation = db(tx.query_row(
+                "UPDATE profiles SET last_attempt = ?1 WHERE id = ?2 RETURNING refresh_attempt",
+                params![now(), number], |row| row.get(0),
+            ))?;
+            let outcome = finish_refresh(tx, 0, id, number, generation, Ok(candidate))?;
+            let reply = outcome.profile.ok_or_else(storage_error)?;
+            batch.save(tx, 0, &reply)?;
+            Ok((reply, true))
+        })?;
+        if committed {
+            for credential in [auth, age].into_iter().flatten() {
+                credential.retain();
+            }
+        }
+        Ok(reply)
+    }
+
     /// Refresh explicit sources. An empty list refreshes all remote profiles.
     pub fn refresh(&self, ids: Vec<ProfileId>) -> Result<Vec<RefreshOutcome>, AppError> {
         let ids = if ids.is_empty() {
@@ -380,6 +473,18 @@ impl ProfileStore {
         }
         Ok(outcome)
     }
+}
+
+fn verify_repair_target(
+    connection: &Connection, id: &ProfileId, number: i64, expected: &ProfileRevision,
+) -> Result<RemoteSubscription, AppError> {
+    let current = metadata(connection, number)?.ok_or_else(|| missing_profile(id))?;
+    if &current.summary.draft_revision != expected {
+        return Err(profile_error(conflict("remoteConnection"), id));
+    }
+    let sql = format!("SELECT {REMOTE_FIELDS} FROM profiles WHERE id = ?1");
+    db(connection.query_row(&sql, [number], remote_row))?
+        .ok_or_else(|| profile_error(invalid("remote"), id))
 }
 
 fn claim_refresh(

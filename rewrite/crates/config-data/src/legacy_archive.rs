@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File},
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -21,11 +21,11 @@ const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
 const DATABASE: &str = "database.sqlite";
 const CONFIG: &str = "config.json";
 const PROFILES: &str = "profiles";
-const MAX_EXPANDED: u64 = 128 * 1024 * 1024;
-const MAX_ARCHIVE: u64 = MAX_EXPANDED + 1024 * 1024;
+pub(crate) const MAX_EXPANDED: u64 = 128 * 1024 * 1024;
+pub(crate) const MAX_ARCHIVE: u64 = MAX_EXPANDED + 1024 * 1024;
 const MAX_XZ_MEMORY: u64 = 32 * 1024 * 1024;
-const MAX_CONFIG: u64 = 1024 * 1024;
-const MAX_ENTRIES: usize = u16::MAX as usize - 1;
+pub(crate) const MAX_CONFIG: u64 = 1024 * 1024;
+pub(crate) const MAX_ENTRIES: usize = u16::MAX as usize - 1;
 const MAX_ENTRY_NAME: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,14 +47,35 @@ pub struct LegacyArchive {
     format: LegacyArchiveFormat,
     omitted: LegacyArchiveOmissions,
     pub(crate) scripts: HashMap<i64, Arc<str>>,
+    pub(crate) retained: BTreeMap<String, RetainedFile>,
+}
+
+pub(crate) struct RetainedFile {
+    pub name: String,
+    pub path: PathBuf,
+    pub size: u64,
 }
 
 impl LegacyArchive {
+    pub const MAX_INPUT_BYTES: u64 = MAX_ARCHIVE;
+
     pub fn read(source: impl Read) -> Result<Self, AppError> {
         Self::read_selected(source, true)
     }
 
-    pub fn read_selected(mut source: impl Read, include_profiles: bool) -> Result<Self, AppError> {
+    pub fn read_selected(source: impl Read, include_profiles: bool) -> Result<Self, AppError> {
+        Self::read_archive(source, include_profiles, false)
+    }
+
+    pub(crate) fn read_for_merge(source: impl Read) -> Result<Self, AppError> {
+        Self::read_archive(source, true, true)
+    }
+
+    fn read_archive(
+        mut source: impl Read,
+        include_profiles: bool,
+        retain: bool,
+    ) -> Result<Self, AppError> {
         let mut magic = [0; 6];
         source.read_exact(&mut magic).map_err(|_| archive_error())?;
         let format = match magic.as_slice() {
@@ -75,7 +96,7 @@ impl LegacyArchive {
             builder.permissions(fs::Permissions::from_mode(0o700));
         }
         let root = builder.tempdir().map_err(|_| storage_error())?;
-        if include_profiles {
+        if include_profiles && !retain {
             fs::create_dir(root.path().join(PROFILES)).map_err(|_| storage_error())?;
         }
         let mut staged = ArchiveStage {
@@ -87,6 +108,7 @@ impl LegacyArchive {
             database: false,
             omitted: LegacyArchiveOmissions::default(),
             scripts: HashMap::new(),
+            retained: retain.then(BTreeMap::new),
         };
         match format {
             LegacyArchiveFormat::TarXz => staged.read_tar(expand_xz(archive)?)?,
@@ -97,11 +119,13 @@ impl LegacyArchive {
         }
         let omitted = staged.omitted;
         let scripts = staged.scripts;
+        let retained = staged.retained.unwrap_or_default();
         Ok(Self {
             root,
             format,
             omitted,
             scripts,
+            retained,
         })
     }
 
@@ -127,6 +151,7 @@ struct ArchiveStage<'a> {
     database: bool,
     omitted: LegacyArchiveOmissions,
     scripts: HashMap<i64, Arc<str>>,
+    retained: Option<BTreeMap<String, RetainedFile>>,
 }
 
 impl ArchiveStage<'_> {
@@ -229,10 +254,33 @@ impl ArchiveStage<'_> {
                 Err(archive_error())
             };
         }
-        if let Some(target) = target {
-            if name == CONFIG && size > MAX_CONFIG {
-                return Err(size_error());
+        if name == CONFIG && size > MAX_CONFIG {
+            return Err(size_error());
+        }
+        if let Some(files) = &mut self.retained {
+            let key = name.to_ascii_lowercase();
+            if matches!(
+                key.as_str(),
+                "database.sqlite-wal" | "database.sqlite-shm" | "database.sqlite-journal"
+            ) {
+                return Err(archive_error());
             }
+            let path = self.root.join(files.len().to_string());
+            let mut output = File::create_new(&path).map_err(|_| storage_error())?;
+            read_entry(reader, &mut output, size)?;
+            files.insert(
+                key,
+                RetainedFile {
+                    name: name.into(),
+                    path,
+                    size,
+                },
+            );
+            self.config |= name == CONFIG;
+            self.database |= name == DATABASE;
+            return Ok(());
+        }
+        if let Some(target) = target {
             if self.include_profiles || name == CONFIG {
                 let mut output = File::create_new(target).map_err(|_| storage_error())?;
                 read_entry(reader, &mut output, size)?;

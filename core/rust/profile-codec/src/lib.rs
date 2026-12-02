@@ -4,6 +4,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 mod age_identity;
+pub mod backup_envelope;
 pub mod links;
 
 pub const MAX_PROFILE_BYTES: u64 = 128 * 1024 * 1024;

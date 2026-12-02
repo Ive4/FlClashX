@@ -55,15 +55,7 @@ async fn core_process_preserves_config_and_spills_large_responses() {
         .into_owned();
     #[cfg(unix)]
     let server = tokio::net::UnixListener::bind(&address).unwrap();
-    #[cfg(windows)]
-    let executable = {
-        let path = directory.path().join("FlClashCore.exe");
-        std::fs::copy(env!("CARGO_BIN_EXE_FlClashCore"), &path).unwrap();
-        path
-    };
-    #[cfg(unix)]
-    let executable = env!("CARGO_BIN_EXE_FlClashCore");
-    let mut child = Command::new(executable)
+    let mut child = Command::new(env!("CARGO_BIN_EXE_FlClashCore"))
         .arg(&address)
         .kill_on_drop(true)
         .spawn()

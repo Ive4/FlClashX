@@ -1,4 +1,4 @@
-use crate::model::{AppError, FileGrant, ProfileId, ProfileRevision, uuid_string};
+use crate::model::{AppError, FileGrant, ProfileId, ProfileRevision, RequestId, uuid_string};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,88 @@ pub enum BackupLocation {
 
 uuid_string!(CloudAccountId);
 uuid_string!(RestorePreviewId);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum SnippetProvider {
+    Github,
+    Gitee,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SnippetBackup {
+    pub id: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SnippetAccount {
+    pub id: CloudAccountId,
+    pub provider: SnippetProvider,
+    pub login: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SnippetAuthorization {
+    pub id: RequestId,
+    pub provider: SnippetProvider,
+    pub user_code: String,
+    pub retry_after_ms: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct SnippetSecret(pub String);
+
+impl std::fmt::Debug for SnippetSecret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SnippetSecret(..)")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SnippetUploadReceipt {
+    pub account: CloudAccountId,
+    pub backup: SnippetBackup,
+    pub written_profiles: u32,
+    pub issues: Vec<AppError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WebDavAccount {
+    pub id: CloudAccountId,
+    pub base_url: String,
+    pub file_name: String,
+    pub username: String,
+    pub has_password: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WebDavAccountInput {
+    pub expected: Option<CloudAccountId>,
+    pub base_url: String,
+    pub file_name: String,
+    pub username: String,
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for WebDavAccountInput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("WebDavAccountInput(..)")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WebDavFile {
+    pub etag: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -80,4 +162,6 @@ pub struct RestoreReceipt {
 pub struct ExportReceipt {
     pub destination: BackupLocation,
     pub written_profiles: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<AppError>,
 }

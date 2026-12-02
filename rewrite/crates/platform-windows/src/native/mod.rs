@@ -2,6 +2,7 @@ use std::{ffi::OsStr, io, os::windows::ffi::OsStrExt};
 
 pub(crate) mod dns;
 pub(crate) mod identity;
+pub(crate) mod login;
 pub(crate) mod pipe;
 pub(crate) mod proxy;
 

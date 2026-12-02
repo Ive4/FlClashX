@@ -1,19 +1,18 @@
-import { Activity, ArchiveRestore, CircleHelp, FileClock, Filter, Moon, Network, Route, Settings2, Workflow } from 'lucide-react';
+import { Activity, ArchiveRestore, CircleHelp, Cloud, FileClock, Filter, Layers3, Moon, Network, Route, Settings2 } from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
 
 import type { AppClient } from '../api/bridge';
 import type {
-  AppSnapshot, ApplyReceipt, Mode, ProfileRevision, SessionId, SettingsPatch, SubscriptionUserAgent, Theme,
+  AppSnapshot, ApplyReceipt, Capabilities, Mode, ProfileRevision, SessionId, SettingsPatch, SubscriptionUserAgent, Theme,
 } from '../api/generated';
 import { isAppError } from '../api/generated.validators';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { IosGroupedSection, IosGroupLink, IosGroupTile } from '../components/ui/ios-grouped';
 import { Switch } from '../components/ui/switch';
-import { modeLabels } from '../home/connection-state';
 import { PageTitle } from '../shell/AppShell';
 import { errorMessage } from '../shell/errors';
-import { ModeTile, ReconnectSheet, TunTile, useSettingsView } from './SettingsControls';
+import { applicationRuleCountLabel, ModeTile, ReconnectSheet, TunTile, useSettingsView } from './SettingsControls';
 
 const appearanceOptions: ReadonlyArray<{ value: Theme; label: string }> = [
   { value: 'system', label: '跟随系统' },
@@ -38,19 +37,29 @@ export const HostAppearance = memo(function HostAppearance({
   return null;
 });
 
-export const SettingsPage = memo(function SettingsPage({ mode }: { mode: Mode | undefined }) {
+export const SettingsPage = memo(function SettingsPage({ client, session, enabled, capabilities }: {
+  client: AppClient; session: SessionId | null; enabled: boolean; capabilities: Capabilities | undefined;
+}) {
+  const { settings } = useSettingsView(client, session, enabled && !!capabilities?.desktopAppRoutes);
   return (
     <>
       <PageTitle>设置</PageTitle>
       <div className="ios-stack">
         <IosGroupedSection title="连接与代理">
           <IosGroupLink to="/settings/connection" icon={Network} label="连接控制" detail="出站模式、TUN、订阅下载" />
+          <IosGroupLink to="/settings/network" icon={Settings2} label="网络覆写" detail="混合端口、IPv6、DNS" />
           <IosGroupLink to="/settings/appearance" icon={Moon} label="外观" />
         </IosGroupedSection>
         <IosGroupedSection title="分流与规则">
-          <IosGroupLink to="/settings/rules" icon={Route} label="应用与分流" detail={mode ? modeLabels[mode] : undefined} />
+          <IosGroupLink to="/settings/applications" icon={Route} label="应用代理"
+            detail={applicationRuleCountLabel(settings?.applicationRules.rules.length)} />
+          <IosGroupLink to="/settings/resources" icon={Layers3} label="资源" detail="规则集、订阅脚本" />
         </IosGroupedSection>
         <IosGroupedSection title="数据恢复">
+          <IosGroupLink to="/settings/local-backup" icon={ArchiveRestore} label="本地备份" detail="导出和恢复" />
+          <IosGroupLink to="/settings/webdav" icon={Cloud} label="WebDAV" detail="云端备份" />
+          <IosGroupLink to="/settings/github" icon={Cloud} label="GitHub" detail="云端备份" />
+          <IosGroupLink to="/settings/gitee" icon={Cloud} label="Gitee" detail="云端备份" />
           <IosGroupLink to="/settings/legacy-restore" icon={ArchiveRestore} label="恢复旧版订阅" />
         </IosGroupedSection>
         <IosGroupedSection title="日志与诊断">
@@ -68,7 +77,7 @@ export const SettingsPage = memo(function SettingsPage({ mode }: { mode: Mode | 
 const back = { to: '/settings', label: '设置' };
 const subscriptionUserAgentPresets: readonly string[] = ['clash-verge/v2.4.2', 'ClashforWindows/0.19.23'];
 type SettingsView = ReturnType<typeof useSettingsView>;
-type ConnectionSetting = 'shortcut' | 'userAgent';
+type ConnectionSetting = 'startup' | 'shortcut' | 'userAgent';
 
 function SubscriptionDownloadSettings({
   view, enabled,
@@ -198,6 +207,48 @@ function ConnectionShortcutSettings({
   );
 }
 
+function DesktopConnectionSettings({ view, enabled }: { view: SettingsView; enabled: boolean }) {
+  const loginLaunch = view.settings?.loginLaunchStatus;
+  const autoConnect = view.settings?.desktop.autoConnect;
+  const runInBackground = view.settings?.desktop.runInBackground;
+  const silentStart = view.settings?.desktop.silentStart;
+  const disabled = !enabled || view.pending;
+  if (loginLaunch == null && autoConnect == null && runInBackground == null && silentStart == null) return null;
+
+  return (
+    <IosGroupedSection title="启动与关闭" className="mt-4">
+      {loginLaunch && <IosGroupTile
+        label="开机自启动"
+        detail={loginLaunch.kind === 'requiresApproval' ? '请在系统设置的登录项中允许 FlClashX。'
+          : loginLaunch.kind === 'unavailable' ? errorMessage(loginLaunch.error)
+          : '登录系统后打开应用。系统设置可管理启动项。'}
+        trailing={<Switch
+          aria-label="开机自启动"
+          checked={loginLaunch.kind === 'registered' || loginLaunch.kind === 'requiresApproval'}
+          disabled={disabled || loginLaunch.kind === 'unavailable'}
+          onCheckedChange={(enabled) => void view.setLaunchAtLogin(enabled)}
+        />}
+      />}
+      {typeof autoConnect === 'boolean' && <IosGroupTile
+        label="启动时自动连接" detail="下次打开应用时启动本地代理。"
+        trailing={<Switch aria-label="启动时自动连接" checked={autoConnect} disabled={disabled}
+          onCheckedChange={(autoConnect) => void view.save({ desktop: { autoConnect } })} />}
+      />}
+      {typeof silentStart === 'boolean' && <IosGroupTile
+        label="静默启动" detail="下次启动时隐藏主窗口，可从托盘或程序坞打开。"
+        trailing={<Switch aria-label="静默启动" checked={silentStart} disabled={disabled}
+          onCheckedChange={(silentStart) => void view.save({ desktop: { silentStart } })} />}
+      />}
+      {typeof runInBackground === 'boolean' && <IosGroupTile
+        label="关闭窗口时保持运行" detail="开启后，关闭窗口会保留连接。退出应用会停止连接。"
+        trailing={<Switch aria-label="关闭窗口时保持运行" checked={runInBackground} disabled={disabled}
+          onCheckedChange={(runInBackground) => void view.save({ desktop: { runInBackground } })} />}
+      />}
+      {view.error && <p className="ios-tile text-error" role="alert">{view.error}</p>}
+    </IosGroupedSection>
+  );
+}
+
 export function ConnectionSettings({
   client, session, enabled, mode, ready, tun, supportsTun, reconnect, onTunReconnect,
 }: {
@@ -243,46 +294,11 @@ export function ConnectionSettings({
         />}
         {!session && <p className="ios-tile text-muted">暂无法读取连接设置</p>}
       </IosGroupedSection>
+      <DesktopConnectionSettings view={settingView('startup')} enabled={enabled} />
       <ConnectionShortcutSettings view={settingView('shortcut')} enabled={enabled} />
       <SubscriptionDownloadSettings key={session} view={settingView('userAgent')} enabled={enabled} />
     </>
   );
-}
-
-export function RulesSettings({
-  client, session, enabled, supported,
-}: { client: AppClient; session: SessionId | null; enabled: boolean; supported: boolean }) {
-  const { settings, read, reload } = useSettingsView(client, session, enabled);
-  const rules = settings?.applicationRules;
-  const routes = { profile: '配置规则', direct: '直连', reject: '拒绝', group: '指定策略组' };
-
-  return (
-    <>
-      <PageTitle back={back}>应用与分流</PageTitle>
-      <div className="ios-stack">
-        <IosGroupedSection title="应用规则">
-          {rules ? (
-            <>
-              <IosGroupTile icon={Workflow} label="默认分流" trailing={routes[rules.defaultRoute.kind]} />
-              <IosGroupTile label="已配置规则" trailing={<span className="tabular-nums">{rules.rules.length}</span>} />
-            </>
-          ) : (
-            <IosGroupTile label={read.kind === 'loading' ? '正在读取规则' : '暂无法读取规则'} />
-          )}
-        </IosGroupedSection>
-        <IosGroupedSection title="网络覆写">
-          <IosGroupTile label="允许局域网" trailing={settingLabel(settings?.network.overrides?.allowLan)} />
-          <IosGroupTile label="IPv6" trailing={settingLabel(settings?.network.overrides?.ipv6)} />
-        </IosGroupedSection>
-        {!supported && <p className="ios-detail px-3">此设备暂不支持应用级分流。</p>}
-        {read.kind === 'error' && <Button variant="outline" onClick={reload} disabled={!enabled}>重新读取</Button>}
-      </div>
-    </>
-  );
-}
-
-function settingLabel(value?: boolean | null) {
-  return typeof value === 'boolean' ? value ? '开启' : '关闭' : '—';
 }
 
 export function AppearanceSettings({

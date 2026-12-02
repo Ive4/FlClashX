@@ -49,7 +49,15 @@ try {
     }
 
     $hook = Join-Path $work 'takeover.nsh'
-    Set-Content -LiteralPath $hook -Value '!define FLCLASHX_TUN_PACKAGE' -Encoding ascii
+    $installerHelper = (Join-Path $stage 'flclash-helper.exe').Replace('$', '$$')
+    $pins = 'flclash-helper.exe', 'flclash-tauri.exe', 'FlClashCore.exe' | ForEach-Object {
+        (Get-FileHash -LiteralPath (Join-Path $stage $_)).Hash.ToLowerInvariant()
+    }
+    @(
+        '!define FLCLASHX_TUN_PACKAGE'
+        ('!define FLCLASHX_TUN_HELPER_SOURCE "{0}"' -f $installerHelper)
+        ('!define FLCLASHX_TUN_PINS "{0}"' -f ($pins -join ' '))
+    ) | Set-Content -LiteralPath $hook -Encoding utf8BOM
     $resources = @{}
     foreach ($name in 'FlClashCore.exe', 'flclash-helper.exe', 'wintun.dll') {
         $resources[(Join-Path $stage $name)] = $name

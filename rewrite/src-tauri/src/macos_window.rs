@@ -49,7 +49,11 @@ pub(super) fn setup(app: &AppHandle) -> tauri::Result<()> {
     )?)?;
     app.set_menu(menu)?;
     app.manage(ViewerReadiness::default());
-    open(app)
+    if app.state::<RuntimeHost>().service.starts_hidden() {
+        Ok(())
+    } else {
+        open(app)
+    }
 }
 
 fn exiting(app: &AppHandle) -> bool {
@@ -71,9 +75,12 @@ fn open(app: &AppHandle) -> tauri::Result<()> {
     readiness.opening(session.credential);
     let result = (|| {
         let credential = serde_json::to_string(&session.credential)?;
-        let builder = builder.visible(false).initialization_script(format!(
-            "Object.defineProperty(window,'__FLCLASH_VIEWER__',{{value:{credential}}});"
-        ));
+        let builder = builder
+            .decorations(false)
+            .visible(false)
+            .initialization_script(format!(
+                "Object.defineProperty(window,'__FLCLASH_VIEWER__',{{value:{credential}}});"
+            ));
         let window =
             with_editor_pages(builder, readiness.inner().clone(), Some(session.credential))
                 .build()?;
@@ -174,7 +181,11 @@ pub(super) fn handle_event(app: &AppHandle, event: &RunEvent) -> bool {
             ..
         } if label == "main" => {
             api.prevent_close();
-            close(app);
+            if app.state::<RuntimeHost>().service.keeps_running_on_close() {
+                close(app);
+            } else {
+                request_exit(app, 0);
+            }
         }
         RunEvent::WindowEvent {
             label,

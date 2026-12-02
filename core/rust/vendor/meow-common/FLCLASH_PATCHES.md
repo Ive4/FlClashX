@@ -1,9 +1,16 @@
-# FlClash TCP socket policy patch
+# FlClash meow-common patches
 
-Source: the exact crates.io `meow-common` 0.28.0 package, upstream revision
-`80816302e7ad8f868fdf1619a11bf3c8121696dd` (`crates/meow-common`). The included
-MIT notice is the upstream workspace notice. Registry sources otherwise remain
-unchanged outside the files listed below.
+The sources follow the FlClash fork revision
+`53fdb6bc95ee0faa218cf77f93779067ca555ba1` (`crates/meow-common`). The original
+package metadata and MIT notice come from the crates.io `meow-common` 0.28.0
+package.
+
+On Windows, when access to the owning process image is denied, the lookup
+reads its executable name from the process list and rechecks the socket owner.
+The fallback leaves the executable path empty, so only name-based rules can
+match the result.
+
+## TCP socket policy
 
 - `Cargo.toml` makes the existing socket2 0.5 dependency available on every
   target so the TCP policy callback has one portable socket type.

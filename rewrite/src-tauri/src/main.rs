@@ -63,6 +63,17 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                 DesktopService::open_native(core, startup.home, safe_mode).await
             })?;
             let events = service.events();
+            match service.admit_startup_connection() {
+                Ok(Some(start)) => {
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(error) = start.await {
+                            eprintln!("Automatic connection failed: {:?}", error.code);
+                        }
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("Cannot request automatic connection: {:?}", error.code),
+            }
             let handle = app.handle().clone();
             let publisher = tauri::async_runtime::spawn(async move {
                 #[cfg(windows)]

@@ -7,11 +7,16 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+aes-gcm = "0.10"
 base64 = "0.22"
 meow-common = { git = "https://github.com/Ive4/meow-rs.git", rev = "53fdb6bc95ee0faa218cf77f93779067ca555ba1" }
 regex = "1"
+pbkdf2 = "0.12"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde-saphyr = "=2.0.0"
+sha2 = "0.10"
 url = "2"
 zeroize = "1"
 age = { version = "0.11", features = ["armor"] }

@@ -386,6 +386,19 @@ fn check_protected(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn open_protected_file(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    check_protected(&file)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
 struct VerifiedImage {
     path: PathBuf,
     file: File,
@@ -400,17 +413,8 @@ impl VerifiedImage {
     }
 
     fn open(path: PathBuf, pin: Option<&str>) -> Result<Self, AppError> {
-        let file = OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&path)
-            .map_err(|_| signature_error())?;
-        check_protected(&file).map_err(|_| signature_error())?;
+        let file = open_protected_file(&path).map_err(|_| signature_error())?;
         let metadata = file.metadata().map_err(|_| signature_error())?;
-        if !metadata.is_file() {
-            return Err(signature_error());
-        }
         if let Some(pin) = pin {
             Sha256Pin::parse(pin)?.verify(&file)?;
         }
@@ -485,7 +489,7 @@ impl Bundle {
         Ok(bundle)
     }
 
-    fn from_root(root: PackageRoot, pins: [Option<&str>; 3]) -> Result<Self, AppError> {
+    pub(crate) fn from_root(root: PackageRoot, pins: [Option<&str>; 3]) -> Result<Self, AppError> {
         let helper = VerifiedImage::open(root.helper_path(), pins[0])?;
         let host = VerifiedImage::open(root.directory.join(HOST_EXE), pins[1])?;
         let core = VerifiedImage::open(root.directory.join(CORE_EXE), pins[2])?;

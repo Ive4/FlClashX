@@ -1,13 +1,15 @@
 use crate::{
     DownloadSettings,
-    profiles::{ProfileStore, column_exists, conflict, db, json_column, json_encode, storage_error},
+    profiles::{
+        ProfileStore, column_exists, conflict, db, json_column, json_encode, storage_error,
+    },
     requests::RequestBatch,
     sources::invalid,
 };
 use flclash_contracts::{
     config::{
-        AppearanceSettings, ApplicationRoute, ApplicationRules, ApplyEffect, ApplyReceipt,
-        DesktopSettings, NetworkSettings, SettingsOverrides, SettingsPatch, SettingsState, SubscriptionUserAgent,
+        AppearanceSettings, ApplicationRules, ApplyEffect, ApplyReceipt, DesktopSettings,
+        NetworkSettings, SettingsOverrides, SettingsPatch, SettingsState, SubscriptionUserAgent,
         Theme,
     },
     model::{AppError, ErrorCode, ProfileRevision, RequestId},
@@ -22,10 +24,14 @@ struct SavedSettings {
     agent: SubscriptionUserAgent,
     presets: Vec<String>,
     shortcut: Option<String>,
+    auto_connect: bool,
+    run_in_background: bool,
+    silent_start: bool,
     check_certificate: bool,
     theme: Option<Theme>,
-    tun: Option<bool>,
+    application_rules: ApplicationRules,
     network_overrides: SettingsOverrides,
+    tun: Option<bool>,
 }
 
 pub(crate) fn install_schema(tx: &Transaction<'_>) -> Result<(), AppError> {
@@ -41,6 +47,24 @@ pub(crate) fn install_schema(tx: &Transaction<'_>) -> Result<(), AppError> {
              CHECK (theme IN ('system', 'light', 'dark'));",
         ))?;
     }
+    if !column_exists(tx, "subscription_settings", "desktop_auto_connect")? {
+        db(tx.execute_batch(
+            "ALTER TABLE subscription_settings ADD COLUMN desktop_auto_connect INTEGER NOT NULL DEFAULT 0
+             CHECK (desktop_auto_connect IN (0, 1));",
+        ))?;
+    }
+    if !column_exists(tx, "subscription_settings", "desktop_run_in_background")? {
+        db(tx.execute_batch(
+            "ALTER TABLE subscription_settings ADD COLUMN desktop_run_in_background INTEGER NOT NULL DEFAULT 1
+             CHECK (desktop_run_in_background IN (0, 1));",
+        ))?;
+    }
+    if !column_exists(tx, "subscription_settings", "desktop_silent_start")? {
+        db(tx.execute_batch(
+            "ALTER TABLE subscription_settings ADD COLUMN desktop_silent_start INTEGER NOT NULL DEFAULT 0
+             CHECK (desktop_silent_start IN (0, 1));",
+        ))?;
+    }
     if !column_exists(tx, "subscription_settings", "network_tun")? {
         db(tx.execute_batch(
             "ALTER TABLE subscription_settings ADD COLUMN network_tun INTEGER
@@ -51,27 +75,37 @@ pub(crate) fn install_schema(tx: &Transaction<'_>) -> Result<(), AppError> {
 }
 
 fn current(connection: &Connection) -> Result<SavedSettings, AppError> {
-    let (revision, agent, shortcut, presets, check_certificate, theme, tun, network_overrides): (_, _, _, Option<String>, _, Option<String>, _, _) = db(connection.query_row(
-        "SELECT revision, user_agent, toggle_connection_shortcut, user_agent_presets, check_certificate, theme, network_tun, network_overrides
+    let (revision, agent, shortcut, presets, check_certificate, theme, application_rules, network_overrides,
+        auto_connect, run_in_background, silent_start, tun): (_, _, _, Option<String>, _, Option<String>, _, _, _, _, _, _) = db(connection.query_row(
+        "SELECT revision, user_agent, toggle_connection_shortcut, user_agent_presets, check_certificate, theme,
+                application_rules, network_overrides, desktop_auto_connect, desktop_run_in_background,
+                desktop_silent_start, network_tun
          FROM subscription_settings WHERE singleton = 1",
         [],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?,
-            json_column::<SettingsOverrides>(row, "network_overrides")?.unwrap_or_default())),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?,
+            json_column::<ApplicationRules>(row, "application_rules")?.unwrap_or_default(),
+            json_column::<SettingsOverrides>(row, "network_overrides")?.unwrap_or_default(),
+            row.get("desktop_auto_connect")?, row.get("desktop_run_in_background")?,
+            row.get("desktop_silent_start")?, row.get("network_tun")?)),
     ))?;
     Ok(SavedSettings {
         revision,
-        network_overrides,
         agent: user_agent(agent),
-        tun,
         presets: presets
             .map(|value| serde_json::from_str(&value).map_err(|_| storage_error()))
             .transpose()?
             .unwrap_or_default(),
         shortcut,
+        auto_connect,
+        run_in_background,
+        silent_start,
         check_certificate,
         theme: theme
             .map(|value| theme_from_name(&value).ok_or_else(storage_error))
             .transpose()?,
+        application_rules,
+        network_overrides,
+        tun,
     })
 }
 
@@ -216,7 +250,7 @@ fn update(
         network,
         desktop,
         appearance,
-        application_rules: None,
+        application_rules,
         resources: None,
     } = patch
     else {
@@ -246,15 +280,6 @@ fn update(
         else {
             return Err(AppError::new(ErrorCode::UnsupportedConfig));
         };
-        current.tun = tun.or(current.tun);
-        if let Some(overrides) = overrides {
-            validate_network_overrides(overrides)?;
-            current.network_overrides = overrides.clone();
-            current.network_overrides.dns = current
-                .network_overrides
-                .dns
-                .filter(|dns| !dns.servers.is_empty() || !dns.hosts.is_empty());
-        }
         if let Some(agent) = subscription_user_agent {
             if let SubscriptionUserAgent::Custom { value } = agent
                 && !valid_user_agent(value)
@@ -266,16 +291,26 @@ fn update(
         if let Some(check_certificate) = subscription_check_certificate {
             current.check_certificate = *check_certificate;
         }
+        current.tun = tun.or(current.tun);
+        if let Some(overrides) = overrides {
+            validate_network_overrides(overrides)?;
+            current.network_overrides = overrides.clone();
+            current.network_overrides.dns = current
+                .network_overrides
+                .dns
+                .filter(|dns| !dns.servers.is_empty() || !dns.hosts.is_empty());
+        }
     }
     if let Some(desktop) = desktop {
         let DesktopSettings {
             toggle_connection_shortcut,
-            run_in_background: None,
-            silent_start: None,
-        } = desktop
-        else {
-            return Err(AppError::new(ErrorCode::UnsupportedConfig));
-        };
+            auto_connect,
+            run_in_background,
+            silent_start,
+        } = desktop;
+        current.auto_connect = auto_connect.unwrap_or(current.auto_connect);
+        current.run_in_background = run_in_background.unwrap_or(current.run_in_background);
+        current.silent_start = silent_start.unwrap_or(current.silent_start);
         if let Some(shortcut) = toggle_connection_shortcut {
             if shortcut.len() > 128 || !shortcut.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
                 return Err(invalid("toggleConnectionShortcut"));
@@ -285,6 +320,9 @@ fn update(
             prepare_shortcut(shortcut)?;
             current.shortcut = shortcut.map(str::to_owned);
         }
+    }
+    if let Some(rules) = application_rules {
+        current.application_rules = rules.clone();
     }
     Ok(current)
 }
@@ -317,35 +355,42 @@ impl ProfileStore {
     }
 
     pub fn settings(&self) -> Result<SettingsState, AppError> {
-        let current = self.read(current)?;
-        Ok(SettingsState {
-            revision: ProfileRevision(current.revision.to_string()),
-            appearance: AppearanceSettings {
-                theme: current.theme,
-                ..Default::default()
-            },
-            application_rules: ApplicationRules {
-                default_route: ApplicationRoute::Profile {},
-                rules: vec![],
-            },
-            network: NetworkSettings {
-                overrides: (current.network_overrides != SettingsOverrides::default()).then_some(current.network_overrides),
-                tun: current.tun,
-                subscription_user_agent: Some(current.agent),
-                subscription_user_agent_presets: (!current.presets.is_empty())
-                    .then_some(current.presets),
-                subscription_check_certificate: Some(current.check_certificate),
-                ..Default::default()
-            },
-            resources: Default::default(),
-            desktop: DesktopSettings {
-                toggle_connection_shortcut: current.shortcut,
-                ..Default::default()
-            },
-            connection_shortcut_status: None,
-        })
+        self.read(read_settings)
     }
+}
 
+pub(crate) fn read_settings(connection: &Connection) -> Result<SettingsState, AppError> {
+    let current = current(connection)?;
+    Ok(SettingsState {
+        revision: ProfileRevision(current.revision.to_string()),
+        appearance: AppearanceSettings {
+            theme: current.theme,
+            ..Default::default()
+        },
+        application_rules: current.application_rules,
+        network: NetworkSettings {
+            subscription_user_agent: Some(current.agent),
+            subscription_user_agent_presets: (!current.presets.is_empty())
+                .then_some(current.presets),
+            subscription_check_certificate: Some(current.check_certificate),
+            tun: current.tun,
+            overrides: (current.network_overrides != SettingsOverrides::default())
+                .then_some(current.network_overrides),
+            ..Default::default()
+        },
+        resources: Default::default(),
+        desktop: DesktopSettings {
+            toggle_connection_shortcut: current.shortcut,
+            auto_connect: Some(current.auto_connect),
+            run_in_background: Some(current.run_in_background),
+            silent_start: Some(current.silent_start),
+        },
+        connection_shortcut_status: None,
+        login_launch_status: None,
+    })
+}
+
+impl ProfileStore {
     pub fn save_settings(
         &self,
         id: RequestId,
@@ -377,13 +422,18 @@ impl ProfileStore {
                         return Ok(result);
                     }
                 };
-                let overrides_changed = next.network_overrides != current.network_overrides;
+                let config_changed = next.application_rules != current.application_rules
+                    || next.network_overrides != current.network_overrides;
                 let tun_changed = next.tun != current.tun;
                 if next.agent != current.agent
                     || next.shortcut != current.shortcut
+                    || next.auto_connect != current.auto_connect
+                    || next.run_in_background != current.run_in_background
+                    || next.silent_start != current.silent_start
                     || next.check_certificate != current.check_certificate
                     || next.theme != current.theme
-                    || tun_changed || overrides_changed
+                    || config_changed
+                    || tun_changed
                 {
                     let custom = match next.agent {
                         SubscriptionUserAgent::Default => None,
@@ -396,7 +446,9 @@ impl ProfileStore {
                     db(tx.execute(
                         "UPDATE subscription_settings
                          SET revision = ?1, user_agent = ?2, toggle_connection_shortcut = ?3,
-                             check_certificate = ?4, theme = ?5, network_tun = ?6, network_overrides = ?7
+                             check_certificate = ?4, theme = ?5, application_rules = ?6, network_overrides = ?7,
+                             desktop_auto_connect = ?8, desktop_run_in_background = ?9, desktop_silent_start = ?10,
+                             network_tun = ?11
                          WHERE singleton = 1",
                         params![
                             revision,
@@ -404,12 +456,16 @@ impl ProfileStore {
                             next.shortcut,
                             next.check_certificate,
                             next.theme.map(theme_name),
-                            next.tun,
+                            json_encode(&next.application_rules)?,
                             overrides,
+                            next.auto_connect,
+                            next.run_in_background,
+                            next.silent_start,
+                            next.tun,
                         ],
                     ))?;
                 }
-                if overrides_changed {
+                if config_changed {
                     db(tx.execute(
                         "UPDATE profile_config_versions SET saved_revision = saved_revision + 1 WHERE singleton = 1",
                         [],
@@ -419,7 +475,7 @@ impl ProfileStore {
                     saved_revision: ProfileRevision(revision.to_string()),
                     effect: if tun_changed && active.running_revision.is_some() {
                         ApplyEffect::ReconnectRequired
-                    } else if tun_changed || overrides_changed {
+                    } else if config_changed || tun_changed {
                         ApplyEffect::DraftOnly
                     } else {
                         ApplyEffect::LiveUpdate

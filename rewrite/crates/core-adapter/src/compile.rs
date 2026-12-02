@@ -1,6 +1,6 @@
-use crate::CoreRpc;
+use crate::{CoreRpc, app_routes};
 use flclash_contracts::{
-    config::{ApplicationRoute, ProfileInputs, SettingsOverrides},
+    config::{ProfileInputs, SettingsOverrides},
     model::{AppError, ErrorCode, ProfileId},
     ports::PreparedConfig,
 };
@@ -29,17 +29,7 @@ pub(crate) async fn prepare(
     if enabled.len() != inputs.enabled_ids.len() {
         return Err(error(ErrorCode::ValidationFailed, "enabledIds"));
     }
-    if !matches!(
-        inputs.application_rules.default_route,
-        ApplicationRoute::Profile {}
-    ) || inputs
-        .application_rules
-        .rules
-        .iter()
-        .any(|rule| !matches!(rule.route, ApplicationRoute::Profile {}))
-    {
-        return Err(error(ErrorCode::UnsupportedConfig, "applicationRules"));
-    }
+    let routes = app_routes::project(&inputs.application_rules)?;
 
     let selected = inputs
         .sources
@@ -73,7 +63,7 @@ pub(crate) async fn prepare(
     let reply = rpc
         .call(
             "buildProfile",
-            json!({"rewrite":{"sources":sources,"overrides":overrides}}),
+            json!({"rewrite":{"sources":sources,"overrides":overrides,"application-routes":routes}}),
         )
         .await
         .map_err(AppError::from)?;

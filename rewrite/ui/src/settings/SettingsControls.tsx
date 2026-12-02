@@ -91,6 +91,7 @@ export function useSettingsView(client: AppClient, session: SessionId | null, en
     try {
       const answer = await client.write({ requestId: newRequestId(), action: { kind: 'settings', action } });
       if (answer.kind !== 'settings') return null;
+      if (answer.reply.kind === 'setLaunchAtLogin') return null;
       if (answer.reply.receipt.issues.length) {
         setError(errorMessage(answer.reply.receipt.issues[0]));
         return null;
@@ -111,6 +112,7 @@ export function useSettingsView(client: AppClient, session: SessionId | null, en
     save: (patch: SettingsPatch) => settings
       ? submit({ kind: 'save', expected: settings.revision, patch })
       : Promise.resolve(null),
+    setLaunchAtLogin: (enabled: boolean) => submit({ kind: 'setLaunchAtLogin', enabled }),
     confirmReconnect: (receipt: ApplyReceipt) => submit({
       kind: 'confirmReconnect', revision: receipt.savedRevision,
     }),

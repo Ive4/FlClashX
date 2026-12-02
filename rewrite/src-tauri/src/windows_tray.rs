@@ -70,6 +70,7 @@ fn attach(background: &BackgroundHost) -> Result<AttachedSession, io::Error> {
 fn create_window(app: &AppHandle, session: &AttachedSession) -> tauri::Result<WebviewWindow> {
     let credential = serde_json::to_string(&session.credential)?;
     let builder = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+        .decorations(false)
         .visible(false)
         .initialization_script(format!(
             "Object.defineProperty(window,'__FLCLASH_VIEWER__',{{value:{credential}}});"
@@ -118,43 +119,51 @@ pub(super) fn setup(app: &AppHandle) -> Result<(), Box<dyn Error>> {
     }) {
         shortcuts.issue = Some(error);
     }
-    let session = attach(&background)?;
     let readiness = ViewerReadiness::default();
-    readiness.opening(session.credential);
     app.manage(readiness.clone());
-    let window = create_window(app, &session).inspect_err(|_| {
-        readiness.clear();
-        background.detach(session.window, true);
-    })?;
     let tray = create_tray(app, background.clone())
         .map_err(|error| eprintln!("Tray unavailable: {error}"))
         .ok();
-    let credential = session.credential;
-    let token = session.window;
     let mut shell = Shell {
         background,
         readiness: readiness.clone(),
         tray,
         shortcuts,
-        viewer: Viewer::Open(session),
+        viewer: Viewer::Detached,
         fallback_exit: None,
         activation: None,
     };
-    let prepare = if shell.tray.is_none() {
-        shell.install_exit_menu(&window)
+    let credential = if !host.service.starts_hidden() || shell.tray.is_none() {
+        let session = attach(&shell.background)?;
+        readiness.opening(session.credential);
+        let window = create_window(app, &session).inspect_err(|_| {
+            readiness.clear();
+            shell.background.detach(session.window, true);
+        })?;
+        let prepare = if shell.tray.is_none() {
+            shell.install_exit_menu(&window)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = prepare.and_then(|_| window.show()) {
+            readiness.clear();
+            shell.background.detach(session.window, true);
+            return Err(error.into());
+        }
+        let credential = session.credential;
+        shell.viewer = Viewer::Open(session);
+        Some(credential)
     } else {
-        Ok(())
+        None
     };
-    if let Err(error) = prepare.and_then(|_| window.show()) {
-        readiness.clear();
-        shell.background.detach(token, true);
-        return Err(error.into());
-    }
+    shell.refresh();
     SHELL.with_borrow_mut(|current| *current = Some(shell));
     let controller: Arc<dyn ConnectionShortcut> = controller;
     host.service
         .install_connection_shortcut(Arc::downgrade(&controller));
-    readiness.opened(credential);
+    if let Some(credential) = credential {
+        readiness.opened(credential);
+    }
     Ok(())
 }
 
@@ -656,7 +665,10 @@ pub(super) fn handle_event(app: &AppHandle, event: &RunEvent) -> bool {
                 event: WindowEvent::CloseRequested { api, .. },
                 ..
             } if label == "main" => {
-                if !shell.close(app) {
+                if shell.tray.is_none() || !app.state::<RuntimeHost>().service.keeps_running_on_close() {
+                    api.prevent_close();
+                    request_exit(app, 0);
+                } else if !shell.close(app) {
                     api.prevent_close();
                 }
             }

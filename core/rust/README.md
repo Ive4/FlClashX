@@ -1,11 +1,14 @@
 # FlClash Rust Core
 
-This crate provides the selectable Rust backend alongside Go mihomo. It uses the MIT-licensed meow-rs 0.28.0 crates. Cargo.lock pins registry
-checksums; the corresponding upstream source revision is `80816302e7ad8f868fdf1619a11bf3c8121696dd`.
-`vendor/meow-listener` contains that release with the narrow task-ownership patch documented in
-`FLCLASH-PATCHES.md`: listener stop cancels and joins accepted clients and UDP relays before rebinding.
+This crate provides the selectable Rust backend alongside Go mihomo. It uses the MIT-licensed meow-rs 0.28.0
+crates. The Core manifest pins the fork revision, and Cargo.lock records the resolved dependency graph.
+`vendor/meow-listener` follows the pinned fork source and adds plain HTTP connection history when connection
+notes are enabled. Both Core and the fork's API resolve this listener from the repository.
+[Listener provenance and patches](vendor/meow-listener/FLCLASH-PATCHES.md)
 `vendor/meow-common` and `vendor/meow-anytls` carry the documented TCP socket-policy hooks, including preservation
 of supplied keepalive idle/interval/disable values through the AnyTLS connection setup.
+`vendor/meow-common` also supports Windows process-name rules when the socket owner is known and Windows denies access
+to its full executable path. [Common crate provenance and patches](vendor/meow-common/FLCLASH_PATCHES.md)
 `vendor/meow-dns` adds a scoped preferred DoH transport hook. With `dns.prefer-h3`, the wrapper attempts verified
 HTTP/3 through the selected upstream proxy, then falls back to the original verified TLS DoH transport on failure.
 An attempt is bounded to 1.2 seconds and failing endpoints back off for 30 seconds. UDP sockets retain platform

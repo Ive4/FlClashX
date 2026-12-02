@@ -1,15 +1,15 @@
 use flclash_config_data::{
     Download, DownloadRequest, DownloadSettings, GrantedFile, ImportOptions, ImportStatus,
     LocalProxy, LocalProxyKind, MAX_PROFILE_BYTES, ProfileCodec, ProfileIo, ProfileStore,
-    RefreshStatus, RemoteSubscription, SourceAccessError, SourceKind, SubscriptionRoute,
-    clipboard_items,
+    RefreshStatus, RemoteSubscription, SourceAccessError, SourceKind, SubscriptionIdentityChange,
+    SubscriptionRepair, SubscriptionRoute, clipboard_items,
 };
 use flclash_contracts::{
     config::{
-        ApplicationRoute, ApplicationRules, ConfigFormat, ImportItem, ProfileDraft,
+        ApplicationRoute, ApplicationRules, ApplyEffect, ApplyReceipt, ConfigFormat, ImportItem, ProfileDraft,
         SettingsOverrides,
     },
-    model::{CredentialRef, ErrorCode, FileGrant, Mode, ProfileId, ProfileRevision, RequestId},
+    model::{CredentialRef, DurationSeconds, ErrorCode, FileGrant, Mode, ProfileId, ProfileRevision, RequestId},
     wire::ProfileWriteReply,
 };
 use serde_json::{Value, json};
@@ -125,12 +125,15 @@ impl ProfileIo for FixtureIo {
         &self,
         reference: &CredentialRef,
     ) -> Result<Zeroizing<String>, SourceAccessError> {
-        self.identities
+        let existing = self.identities
             .lock()
             .unwrap()
             .get(reference)
-            .map(|identity| Zeroizing::new((*identity).into()))
-            .ok_or(SourceAccessError::PermissionDenied)
+            .map(|identity| Zeroizing::new((*identity).into()));
+        match existing {
+            Some(identity) => Ok(identity),
+            None => self.resolve_credential(reference),
+        }
     }
 
     fn store_credential(&self, value: &str) -> Result<CredentialRef, SourceAccessError> {
@@ -289,7 +292,55 @@ fn download(bytes: &[u8]) -> Download {
         body: Box::new(Cursor::new(bytes.to_vec())),
         disposition: None,
         subscription_userinfo: None,
+        profile_title: None,
     }
+}
+
+#[test]
+fn repairing_a_subscription_commits_only_after_validating_the_replacement() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("profiles.sqlite");
+    let io = Arc::new(FixtureIo::default());
+    let store = ProfileStore::open(&path, io.clone(), codec()).unwrap();
+    io.queue(ALPHA, Ok(download(GOOD)));
+    let id = store.import_selecting_identity(request(1), vec![url(ALPHA)], Some("Keep this name".into()), &|_| {
+        panic!("plain import must not request a credential")
+    }).unwrap().remove(0).profile_id.unwrap();
+    store.set_enabled(std::slice::from_ref(&id)).unwrap();
+    let before = store.metadata(&id).unwrap();
+    let revision = store.profile_config_revisions().unwrap().0;
+    store.apply_enabled_request(request(2), &revision, &ApplyReceipt {
+        saved_revision: revision.clone(), running_revision: None, active_source_ids: vec![],
+        effect: ApplyEffect::DraftOnly, issues: vec![],
+    }).unwrap();
+    let deep_link = format!("clash://install-config?url={}", url::form_urlencoded::byte_serialize(BETA.as_bytes()).collect::<String>());
+    let repair = |secret| SubscriptionRepair {
+        id: &id, expected: &before.summary.draft_revision, url: Some(&deep_link),
+        identity: Some(SubscriptionIdentityChange::Paste(secret)),
+    };
+    io.queue(BETA, Ok(download(ENCRYPTED)));
+    let wrong = store.repair_subscription(request(3), repair("wrong identity"), || Ok(())).unwrap_err();
+    assert_eq!(wrong.field.as_deref(), Some("ageCredential"));
+    assert_eq!(store.share_url(&id).unwrap().as_deref(), Some(ALPHA));
+    assert_eq!(store.cache(&id).unwrap().unwrap().original, GOOD);
+    assert!(io.credentials.lock().unwrap().values.is_empty());
+
+    io.queue(BETA, Ok(download(ENCRYPTED)));
+    let verified = store.repair_subscription(request(4), repair("test identity"), || Ok(())).unwrap();
+    assert_eq!(verified.id, id);
+    assert_eq!(verified.label, before.summary.label);
+    assert!(store.metadata(&id).unwrap().enabled);
+    assert_eq!(store.share_url(&id).unwrap().as_deref(), Some(BETA));
+    assert_eq!(store.cache(&id).unwrap().unwrap().original, ENCRYPTED);
+    assert_eq!(store.config_source(&id).unwrap().unwrap().content.as_bytes(), GOOD);
+    assert_eq!(store.profile_config_revisions().unwrap().1, Some(revision));
+    assert_eq!(store.applied_inputs(SettingsOverrides::default()).unwrap().unwrap().sources[0].revision,
+        before.cached_revision.unwrap());
+
+    drop(store);
+    let reopened = ProfileStore::open(&path, io, codec()).unwrap();
+    assert_eq!(reopened.repair_subscription(request(4), repair("test identity"), || Ok(())).unwrap(), verified);
+    assert_eq!(reopened.repair_subscription(request(5), repair("test identity"), || Ok(())).unwrap_err().code, ErrorCode::VersionConflict);
 }
 
 fn codec() -> ProfileCodec {
@@ -562,6 +613,43 @@ fn refresh_request_can_resume_after_process_exit() {
 }
 
 #[test]
+fn schedule_updates_leave_manual_refresh_available_and_reject_stale_writers() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("profiles.sqlite");
+    let io = Arc::new(FixtureIo::default());
+    let store = ProfileStore::open(&path, io.clone(), codec()).unwrap();
+    let id = seed_remote(&store, &io);
+    let enabled = store.profile_list().unwrap().subscription_schedules.remove(0);
+    assert!(enabled.auto_update);
+    let revisions = store.profile_config_revisions().unwrap();
+    let disabled = store.save_subscription_schedule(request(50), &enabled, false, None).unwrap();
+    assert!(!disabled.auto_update);
+    assert_eq!(disabled.interval_seconds, enabled.interval_seconds);
+    assert_eq!(store.profile_config_revisions().unwrap(), revisions);
+    let stale = store.save_subscription_schedule(request(51), &enabled, true, None).unwrap_err();
+    assert_eq!(stale.code, ErrorCode::VersionConflict);
+    let invalid = store.save_subscription_schedule(
+        request(52), &disabled, true, Some(DurationSeconds("0".into())),
+    ).unwrap_err();
+    assert_eq!(invalid.field.as_deref(), Some("intervalSeconds"));
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute("UPDATE profiles SET last_success=0 WHERE id=?1", [&id.0]).unwrap();
+    assert!(store.refresh_due().unwrap().is_empty());
+    io.queue(ALPHA, Ok(download(NEW)));
+    assert_eq!(store.refresh(vec![id]).unwrap()[0].status, RefreshStatus::Updated);
+    let faster = store.save_subscription_schedule(
+        request(53), &disabled, true, Some(DurationSeconds("2700".into())),
+    ).unwrap();
+    assert!(faster.auto_update);
+    drop(store);
+
+    let reopened = ProfileStore::open(&path, io, codec()).unwrap();
+    assert_eq!(reopened.save_subscription_schedule(request(50), &enabled, false, None).unwrap(), disabled);
+    assert_eq!(reopened.profile_list().unwrap().subscription_schedules, vec![faster]);
+}
+
+#[test]
 fn due_failure_retries_on_the_next_poll_based_on_last_success() {
     let temp = tempdir().unwrap();
     let db = temp.path().join("profiles.sqlite");
@@ -775,6 +863,84 @@ fn authenticated_subscriptions_keep_distinct_accounts_and_scope_credentials_to_t
         Some("url")
     );
     assert_eq!(store.share_url(id).unwrap().as_deref(), Some(first));
+}
+
+#[test]
+fn downloaded_profile_uses_its_declared_name_unless_the_user_names_it() {
+    let temp = tempdir().unwrap();
+    let io = Arc::new(FixtureIo::default());
+    let store =
+        ProfileStore::open(&temp.path().join("profiles.sqlite"), io.clone(), codec()).unwrap();
+    let named = "name: 港湾网络\nrules: ['MATCH,DIRECT']";
+    let mut first = download(named.as_bytes());
+    first.disposition = Some("attachment; filename=generic.yaml".into());
+    first.profile_title = Some("Ignored response title".into());
+    io.queue(ALPHA, Ok(first));
+    let result = store.import(request(1), vec![url(ALPHA)]).unwrap();
+    let id = result[0].profile_id.as_ref().unwrap();
+    assert_eq!(store.metadata(id).unwrap().summary.label, "港湾网络");
+
+    io.queue(
+        BETA,
+        Ok(download("profile:\n  name: 下载时填写\nrules: ['MATCH,DIRECT']".as_bytes())),
+    );
+    let result = store
+        .import_with_options(
+            request(2),
+            vec![url(BETA)],
+            vec![ImportOptions {
+                label: Some("我的订阅".into()),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+    let id = result[0].profile_id.as_ref().unwrap();
+    assert_eq!(store.metadata(id).unwrap().summary.label, "我的订阅");
+    io.queue(
+        BETA,
+        Ok(download("#profile-title: 更新后的名称\nrules: ['MATCH,DIRECT']".as_bytes())),
+    );
+    let refresh = store.refresh(vec![id.clone()]).unwrap();
+    assert_eq!(refresh[0].status, RefreshStatus::Updated);
+    assert_eq!(store.metadata(id).unwrap().summary.label, "我的订阅");
+}
+
+#[test]
+fn imported_title_uses_file_metadata_then_response_metadata_and_keeps_fallbacks() {
+    let temp = tempdir().unwrap();
+    let io = Arc::new(FixtureIo::default());
+    let store =
+        ProfileStore::open(&temp.path().join("profiles.sqlite"), io.clone(), codec()).unwrap();
+
+    let mut from_file = download(
+        b"# exported subscription\n\n# Profile-Title: File title\nrules: ['MATCH,DIRECT']",
+    );
+    from_file.profile_title = Some("Response title".into());
+    io.queue(ALPHA, Ok(from_file));
+
+    let mut from_header = download(GOOD);
+    from_header.profile_title = Some("base64:5riv5rm+".into());
+    from_header.disposition = Some("attachment; filename=generic.yaml".into());
+    io.queue(BETA, Ok(from_header));
+
+    let invalid_url = "https://gamma.example.invalid/profile";
+    let mut unusable = download(NEW);
+    unusable.profile_title = Some("base64:not-valid!".into());
+    unusable.disposition = Some("attachment; filename=fallback.yaml".into());
+    io.queue(invalid_url, Ok(unusable));
+
+    let result = store
+        .import(request(1), vec![url(ALPHA), url(BETA), url(invalid_url)])
+        .unwrap();
+    let expected_labels = ["File title", "港湾", "fallback.yaml"];
+    assert_eq!(result.len(), expected_labels.len());
+    for (item, expected) in result.iter().zip(expected_labels) {
+        assert_eq!(item.status, ImportStatus::Imported);
+        assert_eq!(
+            store.metadata(item.profile_id.as_ref().unwrap()).unwrap().summary.label,
+            expected
+        );
+    }
 }
 
 #[test]
@@ -1348,6 +1514,11 @@ fn local_proxy_validates_real_password_when_placeholder_would_fail() {
     let cache = store.cache(&id).unwrap().unwrap();
     let redacted: Value = serde_json::from_slice(&cache.original).unwrap();
     assert_eq!(redacted["proxies"][0]["password"], "<stored credential>");
+    let expected = store.detail(&id).unwrap().summary.draft_revision;
+    let (_, extension, bytes) = store.export_profile(&id, &expected).unwrap();
+    assert_eq!(extension, "yaml");
+    let exported: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(exported["proxies"][0]["password"], secret);
     assert_eq!(io.credentials.lock().unwrap().next, 1);
 }
 
@@ -1568,6 +1739,7 @@ fn gzip_and_bounded_reads_preserve_cache_on_oversized_response() {
         body: Box::new(std::io::repeat(0).take(MAX_PROFILE_BYTES as u64 + 1)),
         disposition: None,
         subscription_userinfo: None,
+        profile_title: None,
     };
     io.queue(ALPHA, Ok(large));
     let failed = store.refresh(vec![id.clone()]).unwrap().remove(0);
