@@ -23,7 +23,7 @@ pub use native::proxy::WinInetProxy;
 pub use pac::PacServer;
 pub use reconcile::{WindowsTakeover, WindowsTargets};
 #[cfg(windows)]
-pub use service::{WindowsHelper, helper_command};
+pub use service::{TunAuthorization, WindowsHelper, helper_command};
 pub use system_state::{ProxyConfig, ProxyOptions, ProxyOs, ProxyPatch, ProxyTakeover};
 pub use tun::{AdapterDns, DnsTakeover, TunPort, TunTarget, adapter_alias};
 

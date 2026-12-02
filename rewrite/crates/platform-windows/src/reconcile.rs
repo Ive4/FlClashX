@@ -159,9 +159,24 @@ impl<P: ProxyOs, T: TunPort> WindowsTakeover<P, T> {
         intent: TakeoverIntent,
         confirmed_listener: Option<SocketAddr>,
     ) -> Result<TakeoverReport, AppError> {
-        let desired = intent.desired;
-        if desired.tun || desired.vpn || desired.vpn_http_proxy {
+        if intent.desired.tun {
             return Err(issue(ErrorCode::UnsupportedConfig, "systemProxy", false));
+        }
+        self.reconcile_core(intent, confirmed_listener, None).await
+    }
+
+    pub async fn reconcile_core(
+        &self,
+        intent: TakeoverIntent,
+        confirmed_listener: Option<SocketAddr>,
+        tun: Option<TunTarget>,
+    ) -> Result<TakeoverReport, AppError> {
+        let desired = intent.desired;
+        if desired.vpn || desired.vpn_http_proxy {
+            return Err(issue(ErrorCode::UnsupportedConfig, "systemProxy", false));
+        }
+        if desired.tun != tun.is_some() || (desired.tun && !desired.local_listener) {
+            return Err(issue(ErrorCode::ValidationFailed, "tun", false));
         }
         if (!desired.local_listener && (desired.system_proxy || confirmed_listener.is_some()))
             || confirmed_listener
@@ -170,12 +185,12 @@ impl<P: ProxyOs, T: TunPort> WindowsTakeover<P, T> {
             return Err(issue(ErrorCode::ValidationFailed, "systemProxy", false));
         }
         let targets = WindowsTargets {
-            listener_ready: confirmed_listener.is_some(),
+            listener_ready: confirmed_listener.is_some() || tun.is_some(),
             proxy: confirmed_listener.map(|endpoint| ProxyConfig::Manual {
                 endpoint,
                 bypass: Vec::new(),
             }),
-            tun: None,
+            tun,
         };
         self.reconcile_targets(intent, Some(targets)).await
     }

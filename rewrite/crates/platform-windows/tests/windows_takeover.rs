@@ -387,6 +387,86 @@ async fn denied_tun_keeps_an_existing_proxy_and_reports_the_capability_error() {
 }
 
 #[tokio::test]
+async fn confirmed_tun_is_released_with_optional_system_proxy() {
+    #[derive(Clone, Default)]
+    struct RecordingTun(Arc<Mutex<Vec<Option<TunTarget>>>>);
+
+    #[async_trait::async_trait]
+    impl TunPort for RecordingTun {
+        async fn reconcile(
+            &self,
+            session_id: &SessionId,
+            _sequence: &Sequence,
+            target: Option<&TunTarget>,
+        ) -> Result<(), AppError> {
+            assert_eq!(*session_id, session());
+            self.0.lock().unwrap().push(target.cloned());
+            Ok(())
+        }
+    }
+
+    let scratch = Scratch::new();
+    let mut os = FakeProxy::new();
+    let original = os.read().unwrap();
+    let tun = RecordingTun::default();
+    let takeover = WindowsTakeover::new(
+        ProxyTakeover::open(os.clone(), scratch.path()).unwrap(),
+        tun.clone(),
+    );
+    takeover.bind_session(session()).unwrap();
+    let target = TunTarget {
+        resolver: None,
+        ..target(Uuid::from_u128(10))
+    };
+    let tunnel_only = || {
+        let mut intent = intent(session(), 1, false, true);
+        intent.desired.local_listener = true;
+        intent
+    };
+    assert_eq!(
+        takeover
+            .reconcile_core(tunnel_only(), None, None)
+            .await
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::ValidationFailed
+    );
+    let report = takeover
+        .reconcile_core(tunnel_only(), None, Some(target.clone()))
+        .await
+        .unwrap();
+    assert_eq!(report.status.local_listener, TakeoverStatus::On);
+    assert_eq!(report.status.tun, TakeoverStatus::On);
+    assert_eq!(report.status.system_proxy, TakeoverStatus::Off);
+    assert_eq!(os.read().unwrap(), original);
+
+    let report = takeover
+        .reconcile_core(
+            intent(session(), 2, true, true),
+            Some("127.0.0.1:7890".parse().unwrap()),
+            Some(target.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.status.tun, TakeoverStatus::On);
+    assert_eq!(report.status.system_proxy, TakeoverStatus::On);
+    assert_eq!(os.read().unwrap().server, "127.0.0.1:7890");
+
+    let report = takeover
+        .reconcile_core(intent(session(), 3, false, false), None, None)
+        .await
+        .unwrap();
+    assert_eq!(report.status.tun, TakeoverStatus::Off);
+    assert_eq!(report.status.system_proxy, TakeoverStatus::Off);
+    assert_eq!(os.read().unwrap(), original);
+    assert_eq!(
+        *tun.0.lock().unwrap(),
+        vec![Some(target.clone()), Some(target), None]
+    );
+}
+
+#[tokio::test]
 async fn startup_recovers_an_owned_proxy_before_returning_an_inactive_adapter() {
     let scratch = Scratch::new();
     let mut os = FakeProxy::new();

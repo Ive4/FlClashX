@@ -1,5 +1,6 @@
 use std::{
     ffi::{OsStr, OsString},
+    num::NonZeroU32,
     os::windows::io::AsRawHandle,
     path::Path,
     sync::OnceLock,
@@ -57,10 +58,57 @@ const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, Default)]
 pub struct WindowsHelper;
 
-impl WindowsHelper {
-    pub async fn probe(&self) -> Result<(), AppError> {
-        exchange(Action::Probe {}).await
+pub struct TunAuthorization {
+    _bundle: Bundle,
+    helper: Process,
+    session: SessionId,
+}
+
+impl TunAuthorization {
+    pub async fn authorize_core(&self, pid: NonZeroU32) -> Result<(), AppError> {
+        self.request(Some(pid)).await
     }
+
+    async fn request(&self, core_pid: Option<NonZeroU32>) -> Reply {
+        exchange(
+            Action::AuthorizeTun {
+                session: self.session.clone(),
+                core_pid,
+            },
+            Some(self.helper.pid),
+        )
+        .await
+    }
+}
+
+impl WindowsHelper {
+    pub async fn probe_tun(&self, core: &Path) -> Result<(), AppError> {
+        let (_bundle, helper) = verified_helper(core).await?;
+        exchange(Action::Probe {}, Some(helper.pid)).await
+    }
+
+    pub async fn authorize_tun(
+        &self,
+        core: &Path,
+        session: &SessionId,
+    ) -> Result<TunAuthorization, AppError> {
+        validate_session(session)?;
+        let (bundle, helper) = verified_helper(core).await?;
+        let authorization = TunAuthorization {
+            _bundle: bundle,
+            helper,
+            session: session.clone(),
+        };
+        authorization.request(None).await?;
+        Ok(authorization)
+    }
+}
+
+async fn verified_helper(core: &Path) -> Result<(Bundle, Process), AppError> {
+    let core = core.to_path_buf();
+    tokio::task::spawn_blocking(move || authorized_helper(&core))
+        .await
+        .map_err(|_| unavailable("helper"))?
 }
 
 #[async_trait]
@@ -71,20 +119,26 @@ impl TunPort for WindowsHelper {
         sequence: &Sequence,
         target: Option<&TunTarget>,
     ) -> Result<(), AppError> {
-        exchange(Action::Reconcile {
-            session: session.clone(),
-            sequence: sequence.clone(),
-            target: target.cloned(),
-        })
+        exchange(
+            Action::Reconcile {
+                session: session.clone(),
+                sequence: sequence.clone(),
+                target: target.cloned(),
+            },
+            None,
+        )
         .await
     }
 }
 
-async fn exchange(action: Action) -> Reply {
+async fn exchange(action: Action, verified_pid: Option<u32>) -> Reply {
     timeout(ipc::DEADLINE, async move {
-        let pid = tokio::task::spawn_blocking(running_pid)
-            .await
-            .map_err(|_| unavailable("helper"))??;
+        let pid = match verified_pid {
+            Some(pid) => pid,
+            None => tokio::task::spawn_blocking(running_pid)
+                .await
+                .map_err(|_| unavailable("helper"))??,
+        };
         let mut pipe = loop {
             match pipe::client() {
                 Ok(pipe) => break pipe,
@@ -118,9 +172,11 @@ async fn exchange(action: Action) -> Reply {
 }
 
 fn running_pid() -> Result<u32, AppError> {
-    let status = open_service(ServiceAccess::QUERY_STATUS)?
-        .query_status()
-        .map_err(scm_error)?;
+    service_pid(&open_service(ServiceAccess::QUERY_STATUS)?)
+}
+
+fn service_pid(service: &Service) -> Result<u32, AppError> {
+    let status = service.query_status().map_err(scm_error)?;
     if status.current_state == ServiceState::Stopped
         && status.exit_code == ServiceExitCode::ServiceSpecific(2)
     {
@@ -129,8 +185,32 @@ fn running_pid() -> Result<u32, AppError> {
     status
         .process_id
         .filter(|pid| *pid != 0)
-        .filter(|_| status.service_type == ServiceType::OWN_PROCESS)
+        .filter(|_| {
+            status.service_type == ServiceType::OWN_PROCESS
+                && status.current_state == ServiceState::Running
+        })
         .ok_or_else(|| issue(ErrorCode::PermissionDenied, "helper", true))
+}
+
+fn authorized_helper(core: &Path) -> Result<(Bundle, Process), AppError> {
+    let bundle = Bundle::open_for_host(core)?;
+    let service = open_service(ServiceAccess::QUERY_STATUS | ServiceAccess::QUERY_CONFIG)?;
+    let configured = configured_arguments(&service, &bundle.root)?;
+    let [_, _, helper_pin, host_pin, core_pin] = configured.as_slice() else {
+        return Err(signature_error());
+    };
+    bundle.verify_pins([helper_pin.as_os_str(), host_pin.as_os_str(), core_pin.as_os_str()])?;
+    let pid = service_pid(&service)?;
+    let process = Process::open(pid).map_err(|_| unavailable("helper"))?;
+    bundle.verify_helper(&process)?;
+    Ok((bundle, process))
+}
+
+fn validate_session(session: &SessionId) -> Reply {
+    if session.0.is_nil() {
+        return Err(issue(ErrorCode::ValidationFailed, "helper", false));
+    }
+    Ok(())
 }
 
 struct Lease {
@@ -173,17 +253,30 @@ impl Broker {
         if request.version != ipc::VERSION {
             return Err(issue(ErrorCode::VersionConflict, "helper", false));
         }
-        let Action::Reconcile {
-            session,
-            sequence,
-            target,
-        } = request.action
-        else {
-            return Ok(());
+        let (session, sequence, target) = match request.action {
+            Action::Probe {} => return Ok(()),
+            Action::AuthorizeTun { session, core_pid } => {
+                validate_session(&session)?;
+                if let Some(lease) = &self.lease
+                    && !lease.owner.exited().map_err(|_| unavailable("helper"))?
+                {
+                    lease.cursor.check_owner((peer.pid, peer.born), &session)?;
+                }
+                if let Some(pid) = core_pid {
+                    let core = self.bundle.verified_core(pid.get(), &self.owner_sid)?;
+                    if !core.elevated().unwrap_or(false) {
+                        return Err(issue(ErrorCode::PermissionDenied, "tun", false));
+                    }
+                }
+                return Ok(());
+            }
+            Action::Reconcile {
+                session,
+                sequence,
+                target,
+            } => (session, sequence, target),
         };
-        if session.0.is_nil() {
-            return Err(issue(ErrorCode::ValidationFailed, "helper", false));
-        }
+        validate_session(&session)?;
         self.maintain()?;
         let cursor = Cursor {
             process: (peer.pid, peer.born),

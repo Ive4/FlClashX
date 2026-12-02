@@ -1,6 +1,7 @@
 use std::{
+    ffi::OsStr,
     fs::{File, OpenOptions},
-    io,
+    io::{self, Seek, SeekFrom},
     mem::size_of,
     os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
@@ -20,7 +21,8 @@ use windows_sys::Win32::{
         ACCESS_ALLOWED_ACE, ACE_HEADER,
         Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT},
         DACL_SECURITY_INFORMATION, GetAce, GetTokenInformation, INHERIT_ONLY_ACE, IsWellKnownSid,
-        OWNER_SECURITY_INFORMATION, PSID, RevertToSelf, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        OWNER_SECURITY_INFORMATION, PSID, RevertToSelf, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+        TokenElevation, TokenUser,
         WinBuiltinAdministratorsSid, WinLocalSystemSid,
         WinTrust::{
             WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
@@ -54,8 +56,8 @@ use crate::{
 use super::{last_error_if_zero, status, wide, wide_string};
 
 pub(crate) const HELPER_EXE: &str = "flclash-helper.exe";
-const HOST_EXE: &str = "flclash-desktop.exe";
-const CORE_EXE: &str = "FlClashCoreRust.exe";
+const HOST_EXE: &str = "flclash-tauri.exe";
+const CORE_EXE: &str = "FlClashCore.exe";
 
 struct LocalAllocation(*mut std::ffi::c_void);
 
@@ -104,6 +106,26 @@ impl Process {
             OpenProcessToken(self.handle.as_raw_handle(), TOKEN_QUERY, &mut token)
         })?;
         token_user(own_handle(token)?)
+    }
+
+    pub(crate) fn elevated(&self) -> io::Result<bool> {
+        let mut token = null_mut();
+        last_error_if_zero(unsafe {
+            OpenProcessToken(self.handle.as_raw_handle(), TOKEN_QUERY, &mut token)
+        })?;
+        let token = own_handle(token)?;
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut returned = 0;
+        last_error_if_zero(unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenElevation,
+                (&raw mut elevation).cast(),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut returned,
+            )
+        })?;
+        Ok(elevation.TokenIsElevated != 0)
     }
 
     fn image(&self) -> io::Result<PathBuf> {
@@ -297,12 +319,12 @@ fn check_protected(file: &File) -> io::Result<()> {
 
 struct VerifiedImage {
     path: PathBuf,
-    _file: File,
+    file: File,
     last_write: u64,
 }
 
 impl VerifiedImage {
-    fn open(path: PathBuf, pin: &str) -> Result<Self, AppError> {
+    fn open(path: PathBuf, pin: Option<&str>) -> Result<Self, AppError> {
         let file = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ)
@@ -314,12 +336,14 @@ impl VerifiedImage {
         if !metadata.is_file() {
             return Err(signature_error());
         }
-        Sha256Pin::parse(pin)?.verify(&file)?;
+        if let Some(pin) = pin {
+            Sha256Pin::parse(pin)?.verify(&file)?;
+        }
         authenticode(&path, &file)?;
         let last_write = metadata.last_write_time();
         Ok(Self {
             path,
-            _file: file,
+            file,
             last_write,
         })
     }
@@ -362,7 +386,7 @@ fn authenticode(path: &Path, file: &File) -> Result<(), AppError> {
 
 pub(crate) struct Bundle {
     pub root: PackageRoot,
-    _helper: VerifiedImage,
+    helper: VerifiedImage,
     host: VerifiedImage,
     core: VerifiedImage,
 }
@@ -371,16 +395,45 @@ impl Bundle {
     pub(crate) fn open(pins: &[String; 3]) -> Result<Self, AppError> {
         let root = PackageRoot::open().map_err(|_| signature_error())?;
         root.check_running_helper()?;
-        let helper = VerifiedImage::open(root.helper_path(), &pins[0])?;
-        helper.check(&Process::open(std::process::id()).map_err(|_| signature_error())?)?;
-        let host = VerifiedImage::open(root.directory.join(HOST_EXE), &pins[1])?;
-        let core = VerifiedImage::open(root.directory.join(CORE_EXE), &pins[2])?;
+        let bundle = Self::from_root(root, pins.each_ref().map(|pin| Some(pin.as_str())))?;
+        bundle.verify_helper(&Process::open(std::process::id()).map_err(|_| signature_error())?)?;
+        Ok(bundle)
+    }
+
+    pub(crate) fn open_for_host(core: &Path) -> Result<Self, AppError> {
+        let root = PackageRoot::open().map_err(|_| signature_error())?;
+        if !same_path(core, &root.directory.join(CORE_EXE)) {
+            return Err(signature_error());
+        }
+        let bundle = Self::from_root(root, [None; 3])?;
+        bundle.verify_host(&Process::open(std::process::id()).map_err(|_| signature_error())?)?;
+        Ok(bundle)
+    }
+
+    fn from_root(root: PackageRoot, pins: [Option<&str>; 3]) -> Result<Self, AppError> {
+        let helper = VerifiedImage::open(root.helper_path(), pins[0])?;
+        let host = VerifiedImage::open(root.directory.join(HOST_EXE), pins[1])?;
+        let core = VerifiedImage::open(root.directory.join(CORE_EXE), pins[2])?;
         Ok(Self {
             root,
-            _helper: helper,
+            helper,
             host,
             core,
         })
+    }
+
+    pub(crate) fn verify_pins(&self, pins: [&OsStr; 3]) -> Result<(), AppError> {
+        for (image, pin) in [&self.helper, &self.host, &self.core].into_iter().zip(pins) {
+            let pin = pin.to_str().ok_or_else(signature_error)?;
+            let mut file = &image.file;
+            file.seek(SeekFrom::Start(0)).map_err(|_| signature_error())?;
+            Sha256Pin::parse(pin)?.verify(file)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify_helper(&self, process: &Process) -> Result<(), AppError> {
+        self.helper.check(process)
     }
 
     pub(crate) fn verify_host(&self, process: &Process) -> Result<(), AppError> {

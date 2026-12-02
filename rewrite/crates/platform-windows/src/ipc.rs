@@ -21,6 +21,11 @@ pub(crate) struct Request {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Action {
     Probe {},
+    AuthorizeTun {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        core_pid: Option<std::num::NonZeroU32>,
+    },
     Reconcile {
         session: SessionId,
         sequence: Sequence,
@@ -38,11 +43,16 @@ pub(crate) struct Cursor {
 }
 
 impl Cursor {
+    pub(crate) fn check_owner(&self, process: (u32, u64), session: &SessionId) -> Reply {
+        if self.process != process || self.session != *session {
+            return Err(issue(ErrorCode::StaleSession, "helper", false));
+        }
+        Ok(())
+    }
+
     pub(crate) fn check(&self, next: &Self) -> Reply {
-        if next.process != self.process
-            || next.session != self.session
-            || next.sequence < self.sequence
-        {
+        self.check_owner(next.process, &next.session)?;
+        if next.sequence < self.sequence {
             return Err(issue(ErrorCode::StaleSession, "helper", false));
         }
         if next.sequence == self.sequence && next.target != self.target {
