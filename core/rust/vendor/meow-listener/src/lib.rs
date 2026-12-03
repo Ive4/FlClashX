@@ -45,6 +45,8 @@ pub use sniffer::SnifferRuntime;
 pub use tproxy::TProxyListener;
 #[cfg(feature = "listener-tun")]
 pub use tun::{OutboundBinding, TunListener, TunListenerConfig, TunReady, TunRouteScope};
+#[cfg(all(feature = "listener-tun", any(target_os = "macos", target_os = "windows")))]
+pub use tun::MissingIpv4DefaultRoute;
 
 #[cfg(all(
     test,

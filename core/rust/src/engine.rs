@@ -696,6 +696,8 @@ impl Engine {
         if let Some(routes) = route_plan {
             listener = listener.with_route_plan(routes)?;
         }
+        #[cfg(target_os = "windows")]
+        listener.prepare_outbound_binding().map_err(tun_outbound_binding_error)?;
         let task = tokio::spawn(async move {
             if let Err(error) = listener.run().await {
                 tracing::error!("TUN listener failed: {error}");
@@ -887,6 +889,16 @@ async fn reject_controller_config_mutation(
         })),
     )
         .into_response()
+}
+
+#[cfg(target_os = "windows")]
+fn tun_outbound_binding_error(error: std::io::Error) -> anyhow::Error {
+    if error.get_ref().is_some_and(|cause| cause.is::<meow_listener::MissingIpv4DefaultRoute>()) {
+        return crate::protocol::MethodError::new("tun_default_route_missing", error)
+            .details(json!({"path":"tunDefaultRoute"}))
+            .into();
+    }
+    anyhow!(error).context("Bind Windows TUN outbound interface")
 }
 
 pub(crate) async fn validate_offline_config(document: &Value, home: &Path) -> Result<()> {

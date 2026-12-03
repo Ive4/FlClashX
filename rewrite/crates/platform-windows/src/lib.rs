@@ -6,6 +6,8 @@ mod journal;
 #[cfg(windows)]
 mod native;
 mod pac;
+#[cfg(windows)]
+mod power;
 mod reconcile;
 #[cfg(windows)]
 mod service;
@@ -21,8 +23,10 @@ pub use native::dns::session_adapter_id;
 #[cfg(windows)]
 pub use native::login::WindowsLoginItem;
 #[cfg(windows)]
-pub use native::proxy::WinInetProxy;
+pub use native::proxy::{WinInetProxy, proxy_recovery_command};
 pub use pac::PacServer;
+#[cfg(windows)]
+pub use power::PowerNotifications;
 pub use reconcile::{WindowsTakeover, WindowsTargets};
 #[cfg(windows)]
 pub use service::{TunAuthorization, TunRegistration, WindowsHelper, helper_command};

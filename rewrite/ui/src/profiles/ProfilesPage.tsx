@@ -377,7 +377,7 @@ export const ProfilesPage = memo(function ProfilesPage({
   const resourcesBack = resourceProfile
     ? `/settings/resources?profile=${encodeURIComponent(resourceProfile)}` : '/settings/resources';
   const [reload, setReload] = useState(0);
-  const [picker, setPicker] = useState(from === 'rules' || from === 'resources');
+  const [picker, setPicker] = useState(from === 'rules' || from === 'resources' || from === 'restore');
   const [editing, setEditing] = useState<ProfileSummary>();
   const [menu, setMenu] = useState<ProfileSummary>();
   const [listAction, setListAction] = useState<{ session: SessionId; edit: ProfileListEdit }>();

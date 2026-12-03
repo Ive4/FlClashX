@@ -16,12 +16,37 @@ The build installs the locked npm dependencies, tests the package verifier and b
 
 The verifier checks each archive's complete entry list, the x64 PE architecture, both executable digests and the Core's Visual C++ runtime imports. The manifest records the checked-out app commit, the resolved fork commit from both lockfiles, package and portable hashes, executable hashes, unsigned status, trace digest, process count and ETW logfile counters for lost events and buffers. Actions also records the run ID and attempt. The ETW trace covers the build process and descendants by process sequence number regardless of event delivery order. A missing compiler driver or packager in the trace, unavailable loss counters, lost buffers or events, or observed Go or gomobile invocation fails the build. The retained trace contains executable basenames and process IDs. The raw machine-wide ETL is temporary.
 
+## Assemble the Windows ARM64 installer and portable ZIP
+
+Use the unsigned ARM64 host and Core built from the same checkout, with 7-Zip and `dumpbin.exe` on PATH and the locked npm dependencies installed in `rewrite/`. The assembler also supports x64 and is called by the traced x64 build.
+
+```powershell
+pwsh -NoProfile -File rewrite/scripts/assemble-windows-candidate.ps1 `
+  -Target aarch64-pc-windows-msvc -HostExecutable $hostExe -CoreExecutable $coreExe `
+  -OutputDirectory ../candidate-windows-arm64
+```
+
+The current-user installer and the portable ZIP carry the same host and Core bytes. The assembly manifest records the target and the binary and package hashes. It carries no build trace or checkout attestation. Use the per-machine package below for privileged TUN testing.
+
+## Sign the Windows current-user installer and portable payloads
+
+Run the assembler with the original unsigned host and Core from the candidate build. The signing identity must be available in the build account's `CurrentUser\\My` certificate store and the timestamp URL must be an RFC 3161 endpoint.
+
+```powershell
+pwsh -NoProfile -File rewrite/scripts/assemble-windows-candidate.ps1 `
+  -Target x86_64-pc-windows-msvc -HostExecutable $hostExe -CoreExecutable $coreExe `
+  -PublisherThumbprint $publisherThumbprint -TimestampServer $timestampServer `
+  -SignTool $signToolExe -OutputDirectory ../candidate-windows-x64-signed
+```
+
+The assembler signs the staged Core. Tauri signs the host, NSIS installer and uninstaller with the same identity. The assembler extracts the signed host for the portable ZIP. SignTool verifies the installer and both payloads with a trusted chain and timestamp before the assembler compares the final archives. The manifest records the publisher and the hashes of the unsigned inputs, signed payloads and final packages. In installed acceptance, verify the uninstaller's signature and timestamp from its actual install location. Keep the original build trace alongside the signed assembly manifest to link the inputs to their build.
+
 ## Target evidence
 
 | Target | Candidate coverage | Evidence required for stable cutover |
 | --- | --- | --- |
 | Windows x64 | Unsigned NSIS and portable ZIP, static archive inspection and traced build | Signed artifacts and installed native acceptance on supported Windows versions |
-| Windows ARM64 | Blocked pending native build, toolchain and payload validation on `windows-11-vs2026-arm` | ARM64 Core and host, signed installer and portable acceptance on ARM64 |
+| Windows ARM64 | Cross-built current-user installer, per-machine TUN installer and portable ZIP with verified ARM64 payloads. Test-signed packages, including the embedded uninstallers, passed signature checks and both setup files rejected x64. | Native build and installation, signed installer and portable acceptance on ARM64 |
 | macOS Intel | Blocked pending a native DMG build and trace on `macos-15-intel` | Intel slices, notarized DMG and installation on Intel |
 | macOS Apple silicon | Blocked pending a native DMG build and trace on `macos-15` | arm64 slices, notarized DMG and installation on Apple silicon |
 
@@ -36,7 +61,18 @@ Build the Windows TUN helper in the MSVC x64 developer environment with `pwsh -N
 
 Place the same `wintun.dll` used to build `FlClashCore.exe` beside it in the protected installation directory. The bound Core compares every byte against its embedded driver and holds a read-only handle that denies writes and deletion until exit. It uses the verified absolute path and restricts the default search for DLL dependencies to System32. Record the installed driver's SHA-256 with the signed candidate evidence. [Windows DLL search rules](https://learn.microsoft.com/en-us/windows/win32/api/LibLoaderAPI/nf-libloaderapi-setdefaultdlldirectories)
 
-Run `rewrite/scripts/package-windows-takeover.ps1` from the Windows x64 MSVC developer environment with `-HostExecutable`, `-CoreExecutable`, `-HelperExecutable`, `-WintunDll`, `-PublisherThumbprint` and `-OutputDirectory`. Supply the signed host, Core and Helper from the specified publisher and the driver from the Core build. The assembler verifies the signatures, checks the Core and Helper runtime imports, and checks the exact four installed payload hashes against the NSIS archive. The per-machine installer uses `%ProgramFiles%\FlClashX` and rejects alternate directories. Sign the resulting setup executable and record its final hash before release. Use the explicit `-UnsignedQa` parameter set for isolated installation tests.
+Run the TUN packager from the Windows x64 MSVC developer environment. Supply the host, Core and Helper signed by the specified publisher with RFC 3161 timestamps, and the Wintun driver from the Core build.
+
+```powershell
+pwsh -NoProfile -File rewrite/scripts/package-windows-takeover.ps1 `
+  -HostExecutable $hostExe -CoreExecutable $coreExe -HelperExecutable $helperExe -WintunDll $wintunDll `
+  -PublisherThumbprint $publisherThumbprint -TimestampServer $timestampServer `
+  -SignTool $signToolExe -OutputDirectory ../candidate-windows-x64-tun-signed
+```
+
+The packager signs the setup executable and uninstaller while preserving the four pinned payloads. It verifies the setup signature and timestamp, validates the Core and Helper runtime imports, and compares the four file hashes against the NSIS archive. The final installer hash and publisher are recorded in `takeover-package-manifest.json`. During installed acceptance, verify the signature and timestamp of the uninstaller under `%ProgramFiles%\FlClashX`. The packager also supports staging a setup with verified payloads for external signing by passing `-PublisherThumbprint` alone. Use `-UnsignedQa` for isolated unsigned tests.
+
+For the ARM64 per-machine package, prepare the MSVC ARM64 tools, Windows SDK, and LLVM required by the ARM64 build. Set `MEOW_WINTUN_DLL` to `wintun/bin/arm64/wintun.dll` from the verified Wintun archive when building the ARM64 Core. Build the host and Core for `aarch64-pc-windows-msvc`, then pass `-Target aarch64-pc-windows-msvc` to both the Helper builder and the takeover packager. The archive verifier requires ARM64 machine headers for all four payloads and the same Wintun bytes embedded in the Core. Both ARM64 installers check the native processor architecture before making installation changes. The traced `package-windows.ps1` workflow still targets x64.
 
 On first enabling TUN in settings, the host verifies the protected package and requests elevation to register the Helper if needed. It saves the setting after the Helper answers its authenticated probe. Include approval, cancellation and retry from a normal desktop session in acceptance.
 

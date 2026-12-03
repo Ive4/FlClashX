@@ -181,6 +181,7 @@ impl PermissionPort for Permission {
 struct Takeover {
     enabled: AtomicBool,
     fail_next_enable: AtomicBool,
+    failed_restores_remaining: AtomicU32,
     pause_after_enable: AtomicBool,
     after_enable: Gate,
     starts: AtomicU32,
@@ -204,6 +205,14 @@ impl TakeoverPort for Takeover {
         };
         if pause {
             self.gate.pause().await;
+        }
+        if intent.desired == TakeoverRequirements::default()
+            && self
+                .failed_restores_remaining
+                .try_update(Relaxed, Relaxed, |remaining| remaining.checked_sub(1))
+                .is_ok()
+        {
+            return Err(AppError::new(ErrorCode::NetworkUnavailable));
         }
         let failed = intent.desired.system_proxy && self.fail_next_enable.swap(false, Relaxed);
         let system_proxy = intent.desired.system_proxy && !failed;
@@ -1073,6 +1082,54 @@ async fn user_resume_preserves_sleep_observed_after_suspend() {
     f.host.request(id(4), HostIntent::Exit).await.unwrap();
 }
 
+#[cfg(windows)]
+#[tokio::test(start_paused = true)]
+async fn windows_tun_wake_waits_for_suspend_cleanup_before_starting() {
+    let mut config = boot();
+    config.takeover.tun = true;
+    config.capabilities.tun = true;
+    let f = fixture(config, 2, false);
+    f.host.request(id(1), HostIntent::Start).await.unwrap();
+    let sleeping_core = f.host.process_lease().unwrap();
+
+    *f.takeover.stall_at.lock().unwrap() = Some(false);
+    sleep_changed(&f.host, true);
+    f.takeover.gate.entered.notified().await;
+    sleep_changed(&f.host, false);
+    tokio::time::advance(Duration::from_secs(13)).await;
+    assert_eq!(f.host.process_lease().as_ref(), Some(&sleeping_core));
+    assert_eq!(f.processes.spawned.load(Relaxed), 1);
+
+    f.takeover.gate.release.notify_one();
+    tokio::time::sleep(4 * TICK).await;
+    assert_eq!(f.host.snapshot().state.phase, RuntimePhase::Running {});
+    assert_eq!(f.host.snapshot().state.takeover.tun, TakeoverStatus::On);
+    assert_ne!(f.host.process_lease().as_ref(), Some(&sleeping_core));
+    assert_eq!(f.processes.spawned.load(Relaxed), 2);
+    f.host.request(id(2), HostIntent::Exit).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn wake_retries_failed_takeover_restore_after_confirming_old_core_exit() {
+    let f = fixture(boot(), 2, false);
+    f.host.request(id(1), HostIntent::Start).await.unwrap();
+    let old_core = f.host.process_lease().unwrap();
+    f.takeover.failed_restores_remaining.store(2, Relaxed);
+    f.processes.may_exit.store(false, Relaxed);
+
+    sleep_changed(&f.host, true);
+    settled(|| f.processes.termination_attempts.load(Relaxed) == 1).await;
+    sleep_changed(&f.host, false);
+    f.processes.may_exit.store(true, Relaxed);
+    tokio::time::sleep(8 * TICK).await;
+
+    assert_eq!(f.host.snapshot().state.phase, RuntimePhase::Running {});
+    assert_eq!(f.host.snapshot().state.takeover.local_listener, TakeoverStatus::On);
+    assert_ne!(f.host.process_lease().as_ref(), Some(&old_core));
+    assert_eq!(f.processes.spawned.load(Relaxed), 2);
+    f.host.request(id(2), HostIntent::Exit).await.unwrap();
+}
+
 fn start_task(f: &Fixture) -> tokio::task::JoinHandle<Result<HostReceipt, AppError>> {
     let host = f.host.clone();
     tokio::spawn(async move { host.request(id(1), HostIntent::Start).await })
@@ -1809,6 +1866,102 @@ async fn start_deadline_bounds_authorization_and_preserves_the_replayed_error() 
         error
     );
     assert_eq!(f.processes.spawned.load(Relaxed), 0);
+    f.host.request_new(HostIntent::Exit).await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(start_paused = true)]
+async fn windows_auto_connect_allows_slow_local_core_launch() {
+    let f = fixture(boot(), 1, false);
+    let launch = Arc::new(Gate::default());
+    *f.processes.launch_gate.lock().unwrap() = Some(launch.clone());
+    let first = tokio::spawn(f.host.admit_startup().unwrap());
+    launch.entered.notified().await;
+
+    tokio::time::advance(Duration::from_secs(13)).await;
+    tokio::task::yield_now().await;
+    assert!(!first.is_finished(), "{:?}", f.host.snapshot().state.phase);
+    launch.release.notify_one();
+
+    first.await.unwrap().unwrap();
+    assert_eq!(f.host.snapshot().state.takeover.local_listener, TakeoverStatus::On);
+    assert_eq!(f.processes.spawned.load(Relaxed), 1);
+    f.host.request_new(HostIntent::Exit).await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(start_paused = true)]
+async fn windows_tun_auto_connect_uses_the_existing_authorization_deadline() {
+    let mut config = boot();
+    config.takeover.tun = true;
+    config.capabilities.tun = true;
+    let f = fixture(config, 0, false);
+    let start = tokio::spawn(f.host.admit_startup().unwrap());
+    f.permission.entered.notified().await;
+
+    let error = tokio::time::timeout(Duration::from_secs(151), start)
+        .await
+        .expect("automatic TUN startup must finish by its existing deadline")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("startDeadline"));
+    assert_eq!(f.processes.spawned.load(Relaxed), 0);
+    f.host.request_new(HostIntent::Exit).await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(start_paused = true)]
+async fn windows_tun_start_can_join_while_waiting_for_user_confirmation() {
+    let mut config = boot();
+    config.takeover.tun = true;
+    config.capabilities.tun = true;
+    let f = fixture(config, 1, false);
+    let launch = Arc::new(Gate::default());
+    *f.processes.launch_gate.lock().unwrap() = Some(launch.clone());
+    let admitted = tokio::time::Instant::now();
+    let first = start_task(&f);
+    launch.entered.notified().await;
+
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !first.is_finished(),
+        "startup finished after {:?} in phase {:?}",
+        admitted.elapsed(),
+        f.host.snapshot().state.phase
+    );
+    let mut second = Box::pin(f.host.request(id(2), HostIntent::Start));
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(second.as_mut().poll(cx).is_pending()))
+            .await
+    );
+    launch.release.notify_one();
+
+    first.await.unwrap().unwrap();
+    second.await.unwrap();
+    assert_eq!(f.processes.spawned.load(Relaxed), 1);
+    assert_eq!(f.host.snapshot().state.takeover.tun, TakeoverStatus::On);
+    f.host.request_new(HostIntent::Exit).await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test(start_paused = true)]
+async fn windows_tun_start_waits_for_the_adapter_to_finish_starting() {
+    let mut config = boot();
+    config.takeover.tun = true;
+    config.capabilities.tun = true;
+    let f = fixture(config, 1, false);
+    *f.takeover.stall_at.lock().unwrap() = Some(true);
+    let first = start_task(&f);
+    f.takeover.gate.entered.notified().await;
+
+    tokio::time::advance(Duration::from_secs(8)).await;
+    tokio::task::yield_now().await;
+    assert!(!first.is_finished());
+    f.takeover.gate.release.notify_one();
+
+    first.await.unwrap().unwrap();
+    assert_eq!(f.host.snapshot().state.takeover.tun, TakeoverStatus::On);
     f.host.request_new(HostIntent::Exit).await.unwrap();
 }
 

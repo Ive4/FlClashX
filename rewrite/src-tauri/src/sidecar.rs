@@ -47,6 +47,8 @@ pub(crate) type WindowsProxy = flclash_platform_windows::WindowsTakeover<
 >;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(4);
+#[cfg(windows)]
+const TUN_LISTENER_START_TIMEOUT: Duration = Duration::from_secs(20);
 const RECENT_ARCHIVE_TIMEOUT: Duration = Duration::from_millis(500);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(185);
 const PROFILE_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(60);
@@ -108,7 +110,20 @@ impl Sidecar {
         let has_child = self.child.lock().unwrap().is_some();
         if has_child || running {
             let method = if running { "startListener" } else { "stopListener" };
-            if self.rpc(pid).await?.call(method, Value::Null).await? != true {
+            let deadline = RPC_TIMEOUT;
+            #[cfg(windows)]
+            let deadline = if running && pid.is_some() {
+                TUN_LISTENER_START_TIMEOUT
+            } else {
+                deadline
+            };
+            if self
+                .rpc(pid)
+                .await?
+                .call_with_deadline(method, Value::Null, deadline)
+                .await?
+                != true
+            {
                 return Err(RpcError::Protocol.into());
             }
         }
@@ -248,6 +263,23 @@ impl LeaseRpc {
     pub(crate) fn disconnected(&self) -> bool {
         self.0.disconnected.load(Ordering::Relaxed)
     }
+
+    async fn call_with_deadline(
+        &self,
+        method: &'static str,
+        arguments: Value,
+        deadline: Duration,
+    ) -> Result<Value, RpcError> {
+        let result = self
+            .0
+            .rpc
+            .call_with_deadline(method, arguments, deadline)
+            .await;
+        if matches!(result, Err(RpcError::Transport)) {
+            self.0.disconnected.store(true, Ordering::Relaxed);
+        }
+        result
+    }
 }
 
 #[async_trait]
@@ -261,15 +293,7 @@ impl CoreRpc for LeaseRpc {
             "rollbackRewriteActivation" => PROFILE_ACTIVATION_TIMEOUT,
             _ => RPC_TIMEOUT,
         };
-        let result = self
-            .0
-            .rpc
-            .call_with_deadline(method, arguments, deadline)
-            .await;
-        if matches!(result, Err(RpcError::Transport)) {
-            self.0.disconnected.store(true, Ordering::Relaxed);
-        }
-        result
+        self.call_with_deadline(method, arguments, deadline).await
     }
 }
 

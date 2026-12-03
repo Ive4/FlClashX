@@ -27,6 +27,7 @@ export default defineConfig(({ command, mode }) => ({
     port: 1420,
     strictPort: true,
   },
+  optimizeDeps: { include: ['yaml'] },
   build: {
     rollupOptions: {
       output: {

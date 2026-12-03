@@ -16,7 +16,6 @@ $name = "FlClashX-$([guid]::NewGuid().ToString('N'))"
 $etl = Join-Path $work 'build.etl'
 try {
     $stage = Join-Path $work 'candidate'
-    New-Item -Path $stage -ItemType Directory | Out-Null
     & logman.exe start $name -p Microsoft-Windows-Kernel-Process 0x10 4 -o $etl -bs 128 -nb 64 512 -ets
     try {
         $child = Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -PassThru -ArgumentList @(
@@ -66,6 +65,8 @@ try {
     $manifestPath = Join-Path $stage 'package-manifest.json'
     $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json -AsHashtable
     $manifest.appCommit = $commit
+    $manifest.npm = '12.2.0'
+    $manifest.rust = '1.100.0'
     $manifest.traceHash = (Get-FileHash -LiteralPath $trace).Hash.ToLowerInvariant()
     $manifest.processCount = (Get-Content -Raw -LiteralPath $trace | ConvertFrom-Json).Count
     $manifest.eventsLost = [int]$counters.EventsLost

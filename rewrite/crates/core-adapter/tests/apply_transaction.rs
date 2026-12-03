@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use flclash_contracts::{
     config::{ApplyEffect, ProfileInputs},
-    model::{ErrorCode, ProfileId, ProfileRevision},
+    model::{AppError, ErrorCode, ProfileId, ProfileRevision},
     ports::CorePort,
     runtime::CoreSnapshot,
 };
@@ -45,6 +45,18 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const A: &str = "9007199254740993";
 const B: &str = "9007199254740995";
+
+#[test]
+fn missing_tun_default_route_is_retryable_and_keeps_its_diagnostic_field() {
+    let error = AppError::from(RpcError::Remote {
+        code: "tun_default_route_missing".into(),
+        details: json!({"path": "tunDefaultRoute"}),
+    });
+
+    assert_eq!(error.code, ErrorCode::NetworkUnavailable);
+    assert_eq!(error.field.as_deref(), Some("tunDefaultRoute"));
+    assert!(error.retryable);
+}
 
 fn inputs(revision: &str) -> ProfileInputs {
     serde_json::from_value(json!({

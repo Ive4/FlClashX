@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import {
-  selectWindowsBuildTrace, verifyBuildTrace, verifyEmbeddedWintun, verifyWindowsPayload, windowsTakeoverPayload,
+  selectWindowsBuildTrace, verifyBuildTrace, verifyEmbeddedWintun, verifyWindowsMachine, verifyWindowsPayload,
+  windowsTakeoverPayload,
 } from './verify-package.mjs';
 
 const binaries = ['flclash-tauri.exe', 'FlClashCore.exe'];
@@ -29,6 +30,23 @@ test('requires the exact packaged host and single pinned Core', (t) => {
   assert.deepEqual(verifyWindowsPayload(root, hashes), hashes);
   writeFileSync(join(root, 'FlClashCore.exe'), 'stale sidecar');
   assert.throws(() => verifyWindowsPayload(root, hashes), /binary_digest_mismatch/);
+});
+
+test('requires Windows payloads to match the requested processor architecture', () => {
+  const x64 = 'x86_64-pc-windows-msvc';
+  const arm64 = 'aarch64-pc-windows-msvc';
+  const image = Buffer.alloc(0x46);
+  image.writeUInt16LE(0x5a4d, 0);
+  image.writeUInt32LE(0x40, 0x3c);
+  image.writeUInt32LE(0x4550, 0x40);
+  image.writeUInt16LE(0x8664, 0x44);
+  verifyWindowsMachine(image, x64, 'FlClashCore.exe');
+  assert.throws(() => verifyWindowsMachine(image, arm64, 'FlClashCore.exe'), /Expected PE image for aarch64.*FlClashCore/);
+  image.writeUInt16LE(0xaa64, 0x44);
+  verifyWindowsMachine(image, arm64, 'wintun.dll');
+  assert.throws(() => verifyWindowsMachine(image, x64, 'wintun.dll'), /Expected PE image for x86_64.*wintun/);
+  image.writeUInt32LE(0xffff, 0x3c);
+  assert.throws(() => verifyWindowsMachine(image, arm64, 'wintun.dll'), /Expected PE image for aarch64.*wintun/);
 });
 
 test('the Windows takeover helper verifies the packaged host and Core names', (t) => {

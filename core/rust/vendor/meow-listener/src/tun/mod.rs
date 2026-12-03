@@ -118,6 +118,8 @@ const TUN_FIRST_READ: usize = 256;
 use route::RouteGuard;
 
 pub use outbound_binding::OutboundBinding;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub use route::MissingIpv4DefaultRoute;
 
 /// Process-global serialization point for lwIP generations (issue #514).
 /// `NetStack::new` must not run while a previous core is still tearing
@@ -391,6 +393,18 @@ impl TunListener {
         self
     }
 
+    pub fn prepare_outbound_binding(&mut self) -> io::Result<()> {
+        if self.needs_outbound_binding() && self.outbound_binding.is_none() {
+            self.outbound_binding = Some(OutboundBinding::install(self.cfg.outbound_interface.as_deref())?);
+        }
+        Ok(())
+    }
+
+    fn needs_outbound_binding(&self) -> bool {
+        self.cfg.auto_route
+            && (self.cfg.route_scope == TunRouteScope::Global || self.route_plan.is_some())
+    }
+
     pub fn with_route_plan(mut self, routes: Vec<ipnet::IpNet>) -> io::Result<Self> {
         if !self.cfg.auto_route {
             return Err(io::Error::new(
@@ -639,9 +653,7 @@ impl TunListener {
         // reload before the reload's first dial; issue #695).
         // Fail closed — a global default route without working loop
         // avoidance would blackhole the host's connectivity.
-        let iface_guard = if cfg.auto_route
-            && (cfg.route_scope == TunRouteScope::Global || self.route_plan.is_some())
-        {
+        let iface_guard = if self.needs_outbound_binding() {
             Some(match preinstalled {
                 Some(binding) => binding,
                 None => OutboundBinding::install(cfg.outbound_interface.as_deref())?,

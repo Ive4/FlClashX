@@ -223,6 +223,9 @@ export function LegacyRestorePage({ client, enabled, onThemeSaved, cloudAccount,
       {stage.kind === 'done' && <>
         {stage.scope.profiles && <>
           <p role="status">已恢复 {stage.receipt.restoredProfileIds.length} 个配置</p>
+          {stage.receipt.restoredProfileIds.length > 0 && (
+            <Button asChild><Link to="/profiles?from=restore">选择并应用配置</Link></Button>
+          )}
           <Button asChild variant="outline"><Link to="/profiles">查看配置</Link></Button>
         </>}
         {stage.scope.settings && <Button asChild variant="outline"><Link to="/settings/connection">查看订阅下载设置</Link></Button>}

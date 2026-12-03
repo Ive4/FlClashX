@@ -14,8 +14,8 @@ use std::{
 use flclash_contracts::model::{AppError, ErrorCode};
 use windows_sys::Win32::{
     Foundation::{
-        FILETIME, GENERIC_ALL, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
-        WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, FILETIME, GENERIC_ALL, GENERIC_WRITE, HANDLE,
+        INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER,
@@ -26,8 +26,7 @@ use windows_sys::Win32::{
         },
         DACL_SECURITY_INFORMATION, GetAce, GetTokenInformation, INHERIT_ONLY_ACE, IsWellKnownSid,
         OWNER_SECURITY_INFORMATION, PSID, RevertToSelf, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
-        TokenElevation, TokenUser,
-        WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        TokenElevation, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
         WinTrust::{
             WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
             WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
@@ -42,6 +41,10 @@ use windows_sys::Win32::{
     },
     System::{
         Com::CoTaskMemFree,
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
         Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient},
         SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE},
         Threading::{
@@ -63,6 +66,7 @@ use super::{last_error_if_zero, status, wide, wide_string};
 pub(crate) const HELPER_EXE: &str = "flclash-helper.exe";
 const HOST_EXE: &str = "flclash-tauri.exe";
 const CORE_EXE: &str = "FlClashCore.exe";
+pub(crate) const INSTALLER_PAYLOAD: [&str; 4] = [HELPER_EXE, HOST_EXE, CORE_EXE, "wintun.dll"];
 
 struct LocalAllocation(*mut std::ffi::c_void);
 
@@ -267,15 +271,7 @@ pub(crate) struct PackageRoot {
 impl PackageRoot {
     pub(crate) fn open() -> io::Result<Self> {
         let directory = known_folder(&FOLDERID_ProgramFiles)?.join("FlClashX");
-        let handle = OpenOptions::new()
-            .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&directory)?;
-        if !handle.metadata()?.is_dir() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        check_protected(&handle)?;
+        let handle = open_protected_directory(&directory)?;
         Ok(Self {
             directory,
             _directory_handle: handle,
@@ -286,6 +282,18 @@ impl PackageRoot {
         self.directory.join(HELPER_EXE)
     }
 
+    pub(crate) fn check_app_stopped(&self) -> Result<(), AppError> {
+        let unavailable = |_| crate::unavailable("installer");
+        if installed_app_running(&self.directory).map_err(unavailable)? {
+            return Err(issue(
+                ErrorCode::VersionConflict,
+                "installerAppRunning",
+                true,
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_running_helper(&self) -> Result<(), AppError> {
         let path = std::env::current_exe().map_err(|_| signature_error())?;
         if same_path(&path, &self.helper_path()) {
@@ -293,6 +301,43 @@ impl PackageRoot {
         } else {
             Err(signature_error())
         }
+    }
+}
+
+fn installed_app_running(directory: &Path) -> io::Result<bool> {
+    let snapshot = own_handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut next = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
+    while next != 0 {
+        let length = entry
+            .szExeFile
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..length]);
+        if [HOST_EXE, CORE_EXE]
+            .iter()
+            .any(|candidate| name.eq_ignore_ascii_case(candidate))
+        {
+            match Process::open(entry.th32ProcessID).and_then(|process| process.image()) {
+                Ok(path) if same_path(&path, &directory.join(&name)) => return Ok(true),
+                Ok(_) => {}
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        || error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        next = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) };
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+        Ok(false)
+    } else {
+        Err(error)
     }
 }
 
@@ -386,6 +431,19 @@ fn check_protected(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn open_protected_directory(path: &Path) -> io::Result<File> {
+    let handle = OpenOptions::new()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if !handle.metadata()?.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    check_protected(&handle)?;
+    Ok(handle)
+}
+
 pub(crate) fn open_protected_file(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
@@ -399,6 +457,23 @@ pub(crate) fn open_protected_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+pub(crate) fn verify_installer_payload(
+    directory: &Path,
+    pins: [&str; 4],
+    require_signatures: bool,
+) -> Result<(), AppError> {
+    for (index, (name, pin)) in INSTALLER_PAYLOAD.into_iter().zip(pins).enumerate() {
+        let path = directory.join(name);
+        if require_signatures && index < 3 {
+            VerifiedImage::open(path, Some(pin))?;
+        } else {
+            let file = open_protected_file(&path).map_err(|_| signature_error())?;
+            Sha256Pin::parse(pin)?.verify(file)?;
+        }
+    }
+    Ok(())
+}
+
 struct VerifiedImage {
     path: PathBuf,
     file: File,
@@ -408,7 +483,8 @@ struct VerifiedImage {
 impl VerifiedImage {
     fn rewind(&self) -> Result<&File, AppError> {
         let mut file = &self.file;
-        file.seek(SeekFrom::Start(0)).map_err(|_| signature_error())?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|_| signature_error())?;
         Ok(file)
     }
 

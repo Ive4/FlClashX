@@ -132,6 +132,26 @@ Var VersionCompareResult
 ; Functions built on top of the macros above
 !include "shortcuts.nsh"
 
+!ifdef FLCLASHX_TUN_PACKAGE
+  !define TUN_SHORTCUT_NAME "${PRODUCTNAME} (Rust).lnk"
+
+  !macro CreateTunShortcut Link
+    ${IfNot} ${FileExists} "${Link}"
+      CreateShortcut "${Link}" "$INSTDIR\${MAINBINARYNAME}.exe"
+      !insertmacro SetLnkAppUserModelId "${Link}"
+    ${EndIf}
+  !macroend
+
+  !macro RemoveTunShortcut Link
+    !insertmacro IsShortcutTarget "${Link}" "$INSTDIR\${MAINBINARYNAME}.exe"
+    Pop $ShortcutTargetMatches
+    ${If} $ShortcutTargetMatches = 1
+      !insertmacro UnpinShortcut "${Link}"
+      Delete "${Link}"
+    ${EndIf}
+  !macroend
+!endif
+
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
 OutFile "${OUTFILE}"
@@ -312,6 +332,14 @@ LangString choowHowToInstall 0 ""
 {{/each}}
 
 Function .onInit
+  !if "${ARCH}" == "arm64"
+    ${IfNot} ${IsNativeARM64}
+      MessageBox MB_ICONSTOP|MB_OK "This FlClashX installer requires Windows on ARM64." /SD IDOK
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+  !endif
+
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -365,6 +393,11 @@ Function .onInit
 
   !ifdef FLCLASHX_TUN_PACKAGE
     Call CheckTunInstallDirectory
+    ${If} $UpdateMode = 1
+      StrCpy $NoShortcutMode 1
+    ${EndIf}
+    ; The TUN package uses the same file transaction for installation and update.
+    StrCpy $UpdateMode 1
   !endif
 
   ; Abort downgrades if they are disabled, in the modes that skip the reinstall page choice:
@@ -471,7 +504,11 @@ Var InstalledDirCount
     Pop $1
     DetailPrint "TUN Helper (${Command}): $1"
     ${If} $0 != 0
-      MessageBox MB_ICONSTOP "FlClashX could not update the TUN Helper. Close FlClashX and retry setup or uninstall.$\r$\n$\r$\n$1" /SD IDOK
+      !if "${Command}" == "installer-apply"
+        MessageBox MB_ICONSTOP "FlClashX setup failed. Close FlClashX and retry with a verified installer.$\r$\n$\r$\n$1" /SD IDOK
+      !else
+        MessageBox MB_ICONSTOP "FlClashX could not update the TUN Helper. Close FlClashX and retry setup or uninstall.$\r$\n$\r$\n$1" /SD IDOK
+      !endif
       SetErrorLevel 2
       Abort
     ${EndIf}
@@ -494,11 +531,20 @@ Section Install
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
-  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !ifndef FLCLASHX_TUN_PACKAGE
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !endif
 
   !ifdef FLCLASHX_TUN_PACKAGE
-    !insertmacro RunTunMaintenance installer-prepare ""
-    SetOutPath $INSTDIR
+    ClearErrors
+    SetOutPath "$PLUGINSDIR"
+    ${If} ${Errors}
+      DetailPrint "FlClashX setup could not open the temporary directory."
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+    SetOverwrite try
+    ClearErrors
   !endif
 
   ; Copy main executable
@@ -518,7 +564,13 @@ Section Install
   {{/each}}
 
   !ifdef FLCLASHX_TUN_PACKAGE
-    !insertmacro RunTunMaintenance installer-finish "${FLCLASHX_TUN_PINS}"
+    ${If} ${Errors}
+      MessageBox MB_ICONSTOP "FlClashX setup could not unpack the update. Free some disk space and retry with a verified installer." /SD IDOK
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+    !insertmacro RunTunMaintenance installer-apply '"$PLUGINSDIR" ${FLCLASHX_TUN_TRUST} ${FLCLASHX_TUN_PINS}'
+    SetOverwrite on
     SetOutPath $INSTDIR
   !endif
 
@@ -585,7 +637,11 @@ Section Install
 
   ; Create start menu shortcut
   !insertmacro MUI_STARTMENU_WRITE_BEGIN Application
-    Call CreateOrUpdateStartMenuShortcut
+    !ifdef FLCLASHX_TUN_PACKAGE
+      Call CreateTunStartMenuShortcut
+    !else
+      Call CreateOrUpdateStartMenuShortcut
+    !endif
   !insertmacro MUI_STARTMENU_WRITE_END
 
   ; Create desktop shortcut for silent and passive installers
@@ -669,7 +725,9 @@ Section Uninstall
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
-  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !ifndef FLCLASHX_TUN_PACKAGE
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  !endif
 
   !ifdef FLCLASHX_TUN_PACKAGE
     ${If} $UpdateMode = 1
@@ -724,6 +782,13 @@ Section Uninstall
 
     ; Remove start menu shortcut
     !insertmacro MUI_STARTMENU_GETFOLDER Application $AppStartMenuFolder
+    !ifdef FLCLASHX_TUN_PACKAGE
+      !insertmacro RemoveTunShortcut "$SMPROGRAMS\$AppStartMenuFolder\${TUN_SHORTCUT_NAME}"
+      ${If} $ShortcutTargetMatches = 1
+      ${AndIf} $AppStartMenuFolder != ""
+        RMDir "$SMPROGRAMS\$AppStartMenuFolder"
+      ${EndIf}
+    !endif
     !insertmacro IsShortcutTarget "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
     Pop $ShortcutTargetMatches
     ${If} $ShortcutTargetMatches = 1
@@ -739,6 +804,9 @@ Section Uninstall
     ${EndIf}
 
     ; Remove desktop shortcuts
+    !ifdef FLCLASHX_TUN_PACKAGE
+      !insertmacro RemoveTunShortcut "$DESKTOP\${TUN_SHORTCUT_NAME}"
+    !endif
     !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
     Pop $ShortcutTargetMatches
     ${If} $ShortcutTargetMatches = 1
@@ -832,19 +900,34 @@ Function Skip
   Abort
 FunctionEnd
 
+!ifdef FLCLASHX_TUN_PACKAGE
+Function CreateTunStartMenuShortcut
+  ${If} $NoShortcutMode <> 1
+    CreateDirectory "$SMPROGRAMS\$AppStartMenuFolder"
+    !insertmacro CreateTunShortcut "$SMPROGRAMS\$AppStartMenuFolder\${TUN_SHORTCUT_NAME}"
+  ${EndIf}
+FunctionEnd
+!endif
+
 Function CreateOwnedDesktopShortcut
-  ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
-    !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-    Pop $ShortcutTargetMatches
-    ${If} $ShortcutTargetMatches != 1
-      !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\$OldMainBinaryName"
+  !ifdef FLCLASHX_TUN_PACKAGE
+    ${If} $NoShortcutMode <> 1
+      !insertmacro CreateTunShortcut "$DESKTOP\${TUN_SHORTCUT_NAME}"
+    ${EndIf}
+  !else
+    ${If} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+      !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
       Pop $ShortcutTargetMatches
       ${If} $ShortcutTargetMatches != 1
-        Return
+        !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\$OldMainBinaryName"
+        Pop $ShortcutTargetMatches
+        ${If} $ShortcutTargetMatches != 1
+          Return
+        ${EndIf}
       ${EndIf}
     ${EndIf}
-  ${EndIf}
-  Call CreateOrUpdateDesktopShortcut
+    Call CreateOrUpdateDesktopShortcut
+  !endif
 FunctionEnd
 
 Function SkipIfPassive

@@ -35,6 +35,8 @@ pub(crate) enum Diagnostic {
     CoreStopping,
     CoreStopped,
     CoreSuspended,
+    CoreStartTimedOut,
+    CoreExitUnconfirmed,
     CoreFailed(ErrorCode),
     ProfileApply(Result<ApplyEffect, ErrorCode>),
     RecordOperation(RecordOperation, Result<(), ErrorCode>),
@@ -67,7 +69,13 @@ impl From<RuntimePhase> for Diagnostic {
             RuntimePhase::Stopping {} => Self::CoreStopping,
             RuntimePhase::Stopped {} => Self::CoreStopped,
             RuntimePhase::Suspended {} => Self::CoreSuspended,
-            RuntimePhase::Failed { error } => Self::CoreFailed(error.code),
+            RuntimePhase::Failed { error } => match (error.code, error.field.as_deref()) {
+                (ErrorCode::NetworkUnavailable, Some("startDeadline")) => Self::CoreStartTimedOut,
+                (ErrorCode::NetworkUnavailable, Some("processExitUnconfirmed")) => {
+                    Self::CoreExitUnconfirmed
+                }
+                (code, _) => Self::CoreFailed(code),
+            },
         }
     }
 }
@@ -83,6 +91,12 @@ impl Diagnostic {
             Self::CoreStopping => (LogLevel::Info, "内核正在停止"),
             Self::CoreStopped => (LogLevel::Info, "内核已停止"),
             Self::CoreSuspended => (LogLevel::Info, "内核已暂停"),
+            Self::CoreStartTimedOut => {
+                return failure("连接启动超时", ErrorCode::NetworkUnavailable);
+            }
+            Self::CoreExitUnconfirmed => {
+                return failure("旧代理核心尚未确认退出", ErrorCode::NetworkUnavailable);
+            }
             Self::CoreFailed(code) => return failure("内核运行失败", code),
             Self::ProfileApply(Ok(effect)) => match effect {
                 ApplyEffect::DraftOnly => (LogLevel::Info, "配置已保存，等待内核应用"),
@@ -448,6 +462,43 @@ mod tests {
             Some("cursor")
         );
         assert!(diagnostics.detail("log:1").is_err());
+    }
+
+    #[test]
+    fn connection_diagnostics_distinguish_start_timeout_and_unconfirmed_exit() {
+        let diagnostics = Diagnostics::default();
+        for (code, field) in [
+            (ErrorCode::NetworkUnavailable, "startDeadline"),
+            (ErrorCode::NetworkUnavailable, "processExitUnconfirmed"),
+            (ErrorCode::ValidationFailed, "startDeadline"),
+        ] {
+            diagnostics.record(Diagnostic::from(RuntimePhase::Failed {
+                error: AppError {
+                    field: Some(field.into()),
+                    ..AppError::new(code)
+                },
+            }));
+        }
+        let rows = diagnostics.page(page(None, 10)).unwrap().rows;
+        let messages = rows
+            .iter()
+            .map(|row| match row {
+                RecordRow::Log {
+                    redacted_message,
+                    level: LogLevel::Error,
+                    ..
+                } => redacted_message.as_str(),
+                _ => panic!("expected an error log"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            messages,
+            [
+                "连接启动超时 (network_unavailable)",
+                "旧代理核心尚未确认退出 (network_unavailable)",
+                "内核运行失败 (validation_failed)",
+            ]
+        );
     }
 
     #[test]

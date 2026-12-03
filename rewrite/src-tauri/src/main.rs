@@ -26,6 +26,8 @@ struct RuntimeHost {
     exit: AtomicU8,
     #[cfg(windows)]
     activation: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    #[cfg(windows)]
+    _power_notifications: Option<flclash_platform_windows::PowerNotifications>,
 }
 
 struct Startup {
@@ -35,6 +37,16 @@ struct Startup {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    if let Some(result) = flclash_platform_windows::proxy_recovery_command() {
+        return match result {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Windows proxy recovery failed: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     match launch() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
@@ -62,6 +74,18 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
             let service = tauri::async_runtime::block_on(async {
                 DesktopService::open_native(core, startup.home, safe_mode).await
             })?;
+            #[cfg(windows)]
+            let power_notifications = if safe_mode {
+                None
+            } else {
+                match service.windows_power_notifications() {
+                    Ok(notifications) => Some(notifications),
+                    Err(error) => {
+                        eprintln!("Cannot register Windows power notifications: {error}");
+                        None
+                    }
+                }
+            };
             let events = service.events();
             match service.admit_startup_connection() {
                 Ok(Some(start)) => {
@@ -93,6 +117,8 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
                 exit: AtomicU8::new(0),
                 #[cfg(windows)]
                 activation: Mutex::default(),
+                #[cfg(windows)]
+                _power_notifications: power_notifications,
             });
             #[cfg(windows)]
             {

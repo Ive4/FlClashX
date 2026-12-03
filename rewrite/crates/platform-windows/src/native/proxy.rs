@@ -2,8 +2,11 @@ use std::{
     io,
     mem::size_of,
     ptr::{null, null_mut},
+    thread,
+    time::{Duration, Instant},
 };
 
+use flclash_contracts::model::SessionId;
 use windows_sys::Win32::{
     Foundation::GlobalFree, Networking::WinInet::*, UI::Shell::FOLDERID_LocalAppData,
 };
@@ -16,12 +19,34 @@ use crate::{ProxyOptions, ProxyOs, ProxyPatch, ProxyTakeover};
 
 use super::{last_error_if_zero, wide, wide_string};
 
-pub struct WinInetProxy;
+mod recovery;
+use recovery::ProxyRecovery;
+pub use recovery::proxy_recovery_command;
+
+pub struct WinInetProxy {
+    recovery: Option<ProxyRecovery>,
+}
 
 impl WinInetProxy {
+    pub fn current_options() -> io::Result<ProxyOptions> {
+        check_per_user()?;
+        options(INTERNET_PER_CONN_FLAGS_UI).or_else(|_| options(INTERNET_PER_CONN_FLAGS))
+    }
+
     pub fn open_for_current_user() -> io::Result<ProxyTakeover<Self>> {
         let directory = super::identity::known_folder(&FOLDERID_LocalAppData)?;
-        ProxyTakeover::open(Self, &directory.join("FlClashX").join("takeover"))
+        let state_directory = directory.join("FlClashX").join("takeover");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match ProxyTakeover::open(Self { recovery: None }, &state_directory) {
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                result => return result,
+            }
+        }
     }
 }
 
@@ -114,9 +139,18 @@ fn options(flags: u32) -> io::Result<ProxyOptions> {
 }
 
 impl ProxyOs for WinInetProxy {
+    fn prepare_recovery(&mut self, owner: &SessionId) -> io::Result<()> {
+        if let Some(recovery) = &mut self.recovery
+            && recovery.watches(owner)?
+        {
+            return Ok(());
+        }
+        self.recovery = Some(ProxyRecovery::start(owner)?);
+        Ok(())
+    }
+
     fn read(&mut self) -> io::Result<ProxyOptions> {
-        check_per_user()?;
-        options(INTERNET_PER_CONN_FLAGS_UI).or_else(|_| options(INTERNET_PER_CONN_FLAGS))
+        Self::current_options()
     }
 
     fn write(&mut self, patch: &ProxyPatch) -> io::Result<()> {

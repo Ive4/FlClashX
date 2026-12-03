@@ -22,6 +22,13 @@ export const permissionLabels: Record<PermissionCapability, string> = {
 
 export function errorMessage(error: unknown) {
   if (!isAppError(error)) return '操作失败，请重试';
+  if (error.code === 'network_unavailable') {
+    switch (error.field) {
+      case 'coreExit': return '代理核心已意外退出。点击「连接」可重试。';
+      case 'startDeadline': return '连接启动超时。请稍候重试，或打开连接诊断查看详情。';
+      case 'processExitUnconfirmed': return '旧代理核心尚未确认退出。请稍候重试，或打开连接诊断查看详情。';
+    }
+  }
   if (error.code === 'port_in_use' && error.port_conflict) {
     return `本地代理端口 ${error.port_conflict.port} 已被占用`;
   }
@@ -39,6 +46,7 @@ export function errorMessage(error: unknown) {
   switch (error.field) {
     case 'subscriptionClipboard': return '无法写入剪贴板，请重试。';
     case 'subscriptionQrSize': return '订阅链接太长，无法生成二维码。可以复制订阅链接分享。';
+    case 'tunDefaultRoute': return 'Windows 缺少可用的 IPv4 默认路由，无法启动 TUN。请连接网络后重试，或关闭 TUN 后使用本地代理。';
     case 'profileExport': return '这份订阅没有可导出的配置，请先更新或保存配置。';
     case 'profileExportDestination': return '无法保存配置，请确认文件扩展名与保存对话框显示的类型一致，并选择可写入的位置。';
     case 'webDavUrl': return '请输入有效的 WebDAV 地址，并在单独的字段填写账号和密码。';
@@ -108,6 +116,9 @@ export function profileSourceError(error: unknown) {
 }
 
 export function connectionConfigIssue(error: unknown) {
+  if (isAppError(error) && error.code === 'network_unavailable' && error.field === 'tunDefaultRoute') {
+    return { detail: errorMessage(error), to: '/settings/connection', label: '打开连接设置' };
+  }
   if (!isAppError(error) || (error.code !== 'validation_failed' && error.code !== 'unsupported_config')) return;
   const field = error.field ?? '';
   if (field === 'enabledIds') {

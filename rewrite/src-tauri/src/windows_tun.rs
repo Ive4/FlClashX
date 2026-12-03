@@ -88,22 +88,21 @@ impl TunChild {
             unsafe { BorrowedHandle::borrow_raw(server.as_raw_handle()) }.try_clone_to_owned()?;
         let executable = executable.to_owned();
         let consent = ELEVATION.lock().await;
-        let (process, pid) = tokio::task::spawn_blocking(move || {
-            let _consent = consent;
-            elevate(&executable, &parameters)
-        })
-        .await
-        .map_err(io::Error::other)??;
         let (closing, cancelled) = watch::channel(false);
-        Ok((
-            Self {
+        // Returning the owned child keeps cleanup attached to the non-cancellable elevation call.
+        let child = tokio::task::spawn_blocking(move || {
+            let _consent = consent;
+            let (process, pid) = elevate(&executable, &parameters)?;
+            Ok::<_, io::Error>(Self {
                 process,
                 pid,
                 pipe: Some(pipe),
                 closing,
-            },
-            cancelled,
-        ))
+            })
+        })
+        .await
+        .map_err(io::Error::other)??;
+        Ok((child, cancelled))
     }
 
     pub(crate) fn process_id(&self) -> NonZeroU32 {

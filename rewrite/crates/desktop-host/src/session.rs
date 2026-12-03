@@ -32,6 +32,15 @@ use uuid::Uuid;
 const EVENT_CAPACITY: usize = 64;
 const MUTATION_TIMEOUT: Duration = Duration::from_secs(5);
 const START_TIMEOUT: Duration = Duration::from_secs(12);
+const AUTO_START_TIMEOUT: Duration = if cfg!(windows) {
+    Duration::from_secs(30)
+} else {
+    START_TIMEOUT
+};
+#[cfg(windows)]
+pub(crate) const WINDOWS_TUN_START_TIMEOUT: Duration = Duration::from_secs(150);
+#[cfg(windows)]
+const WINDOWS_TUN_TAKEOVER_TIMEOUT: Duration = Duration::from_secs(24);
 const START_DEADLINE_FIELD: &str = "startDeadline";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -153,7 +162,7 @@ impl Drop for Client {
         let mut state = self.shared.state();
         if !state.desired.exiting {
             state.desired.exiting = true;
-            state.replace_operation(false);
+            state.replace_operation(false, START_TIMEOUT);
         }
         self.shared.wake.notify_one();
     }
@@ -254,14 +263,25 @@ impl RequestReply {
     async fn receive(mut self, id: RequestId, shared: &Shared) -> Reply {
         if let Some(operation) = self.operation
             && operation.goal == Goal::Running
-            && timeout_at(
-                operation.deadline,
-                self.completion.wait_for(Option::is_some),
-            )
-            .await
-            .is_err()
         {
-            shared.expire_start(operation);
+            let mut deadline = operation.deadline;
+            while timeout_at(deadline, self.completion.wait_for(Option::is_some))
+                .await
+                .is_err()
+            {
+                let extended = shared
+                    .state()
+                    .pending
+                    .as_ref()
+                    .filter(|pending| pending.work.generation == operation.generation)
+                    .map(|pending| pending.work.deadline)
+                    .filter(|current| *current > deadline);
+                let Some(current) = extended else {
+                    shared.expire_start(operation);
+                    break;
+                };
+                deadline = current;
+            }
         }
         let (disposition, cursor) = self
             .completion
@@ -288,6 +308,7 @@ struct Operation {
     goal: Goal,
     restart: bool,
     deadline: Instant,
+    start_timeout: Duration,
 }
 
 impl Operation {
@@ -306,10 +327,23 @@ impl Operation {
 struct PendingOperation {
     work: Operation,
     completion: Option<watch::Sender<Option<Completion>>>,
+    defer_start_deadline: bool,
 }
 
 impl PendingOperation {
+    fn arm_start_deadline(&mut self) -> Operation {
+        if std::mem::take(&mut self.defer_start_deadline) {
+            self.work.deadline = Instant::now() + self.work.start_timeout;
+        }
+        self.work
+    }
+
+    fn start_expired(&self) -> bool {
+        !self.defer_start_deadline && self.work.start_expired()
+    }
+
     fn join(&mut self) -> RequestReply {
+        let work = self.arm_start_deadline();
         let joined = self.completion.is_some();
         let completion = self
             .completion
@@ -317,7 +351,7 @@ impl PendingOperation {
         RequestReply {
             completion: completion.subscribe(),
             joined,
-            operation: Some(self.work),
+            operation: Some(work),
         }
     }
 
@@ -376,11 +410,11 @@ impl State {
         }
     }
 
-    fn replace_operation(&mut self, restart: bool) {
+    fn replace_operation(&mut self, restart: bool, start_timeout: Duration) -> &mut PendingOperation {
         let result = if self
             .pending
             .as_ref()
-            .is_some_and(|pending| pending.work.start_expired())
+            .is_some_and(PendingOperation::start_expired)
         {
             Err(start_deadline())
         } else {
@@ -388,15 +422,17 @@ impl State {
         };
         self.finish(result);
         self.generation += 1;
-        self.pending = Some(PendingOperation {
+        self.pending.insert(PendingOperation {
             work: Operation {
                 generation: self.generation,
                 goal: self.desired.goal(),
                 restart,
-                deadline: Instant::now() + START_TIMEOUT,
+                deadline: Instant::now() + start_timeout,
+                start_timeout,
             },
             completion: None,
-        });
+            defer_start_deadline: false,
+        })
     }
 
     fn finish(&mut self, result: Result<IntentDisposition, AppError>) {
@@ -414,13 +450,14 @@ impl State {
         if let Some(recorded) = self.replay.lookup(epoch, id, intent)? {
             return Ok(recorded);
         }
-        self.accept_fresh(id, intent)
+        self.accept_fresh(id, intent, START_TIMEOUT)
     }
 
     fn accept_fresh(
         &mut self,
         id: &RequestId,
         intent: HostIntent,
+        start_timeout: Duration,
     ) -> Result<RequestReply, AppError> {
         if self.desired.exiting && intent != HostIntent::Exit {
             return Err(AppError::new(ErrorCode::StaleSession));
@@ -462,10 +499,10 @@ impl State {
             let can_join = self.pending.as_ref().is_some_and(|pending| {
                 goal == pending.work.goal
                     && (!restart || pending.work.restart)
-                    && !pending.work.start_expired()
+                    && !pending.start_expired()
             });
             if !can_join {
-                self.replace_operation(restart);
+                self.replace_operation(restart, start_timeout);
             }
             if let Some(error) = &self.unsettled {
                 RequestReply::ready(Err(error.clone()))
@@ -582,6 +619,22 @@ impl Shared {
         self.state().generation == operation.generation
     }
 
+    #[cfg(windows)]
+    fn extend_windows_tun_start(&self, operation: Operation) -> Result<Option<Operation>, AppError> {
+        let mut state = self.state();
+        let Some(pending) = state
+            .pending
+            .as_mut()
+            .filter(|pending| pending.work.generation == operation.generation)
+        else {
+            return Ok(None);
+        };
+        operation.check_start_deadline()?;
+        pending.work.deadline = operation.deadline + (WINDOWS_TUN_START_TIMEOUT - operation.start_timeout);
+        pending.work.start_timeout = WINDOWS_TUN_START_TIMEOUT;
+        Ok(Some(pending.work))
+    }
+
     fn expire_start(&self, operation: Operation) -> bool {
         let mut state = self.state();
         let Some(pending) = state.pending.as_mut() else {
@@ -604,10 +657,11 @@ impl Shared {
     async fn settle<T>(
         &self,
         field: &str,
+        budget: Duration,
         mutation: impl Future<Output = Result<T, AppError>>,
     ) -> (Result<T, AppError>, Option<AppError>) {
         let mut mutation = pin!(mutation);
-        if let Ok(result) = tokio::time::timeout(MUTATION_TIMEOUT, &mut mutation).await {
+        if let Ok(result) = tokio::time::timeout(budget, &mut mutation).await {
             return (result, None);
         }
 
@@ -848,6 +902,14 @@ impl DesktopHost {
         self.shared().state().request_fence()
     }
 
+    pub fn admit_startup(&self) -> Result<impl Future<Output = Reply> + Send + 'static + use<>, AppError> {
+        let id = RequestId(Uuid::new_v4());
+        let reply = self.shared().state().accept_fresh(&id, HostIntent::Start, AUTO_START_TIMEOUT)?;
+        let host = self.clone();
+        self.shared().wake.notify_one();
+        Ok(async move { reply.receive(id, host.shared()).await })
+    }
+
     /// Reuse the original fence, ID and intent for a retry, even after reconnecting.
     pub async fn request_fenced(
         &self,
@@ -1025,7 +1087,7 @@ impl DesktopHost {
                         cursor: state.snapshot.cursor.clone(),
                     });
                 }
-                state.accept_fresh(id, intent)?
+                state.accept_fresh(id, intent, START_TIMEOUT)?
             }
         };
         self.receive(id.clone(), reply).await
@@ -1184,8 +1246,11 @@ impl DesktopHost {
                 }
                 let previous = state.desired.goal();
                 state.desired.sleeping = sleeping;
-                if state.desired.goal() != previous {
-                    state.replace_operation(false);
+                let goal = state.desired.goal();
+                if goal != previous {
+                    // A wake can arrive while the worker still owns suspend cleanup.
+                    state.replace_operation(false, START_TIMEOUT).defer_start_deadline =
+                        goal == Goal::Running;
                     self.shared().wake.notify_one();
                 }
                 return true;
@@ -1245,13 +1310,14 @@ impl Worker {
     async fn run(mut self) {
         loop {
             let work = {
-                let state = self.shared.state();
+                let mut state = self.shared.state();
                 if state.closed {
                     return;
                 }
-                match &state.pending {
-                    Some(pending) if !state.staging_profile => Some(pending.work),
-                    _ => None,
+                if state.staging_profile {
+                    None
+                } else {
+                    state.pending.as_mut().map(PendingOperation::arm_start_deadline)
                 }
             };
             if let Some(operation) = work {
@@ -1328,6 +1394,15 @@ impl Worker {
             self.fault = Some(error.clone());
             return Err(error);
         }
+        #[cfg(windows)]
+        let operation = if requirements.tun {
+            let Some(extended) = self.shared.extend_windows_tun_start(operation)? else {
+                return Ok(());
+            };
+            extended
+        } else {
+            operation
+        };
         let intent = self.takeover_intent(requirements);
         if let Some(capability) = boot::permission(requirements) {
             self.shared
@@ -1660,6 +1735,7 @@ impl Worker {
             .shared
             .settle(
                 "coreActivateUnsettled",
+                MUTATION_TIMEOUT,
                 core.activate(before.running_revision, candidate),
             )
             .await;
@@ -1817,15 +1893,18 @@ impl Worker {
         Ok(())
     }
 
-    async fn cleanup(&mut self) -> Result<(), AppError> {
-        let takeover = self
-            .reconcile(TakeoverRequirements::default())
+    async fn restore_takeover(&mut self) -> Result<(), AppError> {
+        self.reconcile(TakeoverRequirements::default())
             .await
             .and_then(|report| {
                 self.shared
                     .state()
                     .publish_takeover(&self.shared.events, report)
-            });
+            })
+    }
+
+    async fn cleanup(&mut self) -> Result<(), AppError> {
+        let mut takeover = self.restore_takeover().await;
         let confirmed = if let Some(lease) = &mut self.lease {
             let snapshot = self.shared.state().snapshot.clone();
             let config = &snapshot.state.config;
@@ -1838,6 +1917,10 @@ impl Worker {
                 return Err(retryable("processExitUnconfirmed"));
             }
             self.lease = None;
+            // A dying Core can fail the listener RPC even after Windows restores its network settings.
+            if takeover.is_err() {
+                takeover = self.restore_takeover().await;
+            }
             true
         } else {
             false
@@ -1892,9 +1975,16 @@ impl Worker {
         let intent = self.takeover_intent(desired);
         let session_id = intent.session_id.clone();
         let sequence = intent.sequence.clone();
+        let budget = MUTATION_TIMEOUT;
+        #[cfg(windows)]
+        let budget = if desired.tun {
+            WINDOWS_TUN_TAKEOVER_TIMEOUT
+        } else {
+            budget
+        };
         let (report, timeout) = self
             .shared
-            .settle("takeoverUnsettled", self.takeover.reconcile(intent))
+            .settle("takeoverUnsettled", budget, self.takeover.reconcile(intent))
             .await;
         let report = report?;
         if report.session_id != session_id || report.sequence != sequence {

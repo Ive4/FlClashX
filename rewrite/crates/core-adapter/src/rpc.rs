@@ -41,7 +41,7 @@ impl From<RpcError> for AppError {
             "version_conflict" => ErrorCode::VersionConflict,
             "not_initialized" => ErrorCode::StaleSession,
             "port_in_use" => ErrorCode::PortInUse,
-            "request_error" | "request_bad_response" | "config_rollback_failed" => {
+            "request_error" | "request_bad_response" | "config_rollback_failed" | "tun_default_route_missing" => {
                 ErrorCode::NetworkUnavailable
             }
             _ => ErrorCode::ValidationFailed,

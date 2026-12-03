@@ -814,7 +814,7 @@ fn service_window(service: Arc<DesktopService>) -> (
 #[test]
 #[ignore = "changes current-user WinINet settings in the isolated Windows QA guest"]
 fn windows_system_proxy_requires_opt_in_and_restores_wininet() {
-    use flclash_platform_windows::{ProxyOs, WinInetProxy};
+    use flclash_platform_windows::WinInetProxy;
     use flclash_tauri::{HomeAdmission, LockedHome};
 
     assert_eq!(std::env::var("COMPUTERNAME").as_deref(), Ok("FLCLASHX-QA"));
@@ -826,8 +826,7 @@ fn windows_system_proxy_requires_opt_in_and_restores_wininet() {
         home.path().join("profile.yaml"),
         format!("mixed-port: {}\nrules: ['MATCH,DIRECT']\n", proxy.port()),
     ).unwrap();
-    let mut wininet = WinInetProxy;
-    let before = wininet.read().unwrap();
+    let before = WinInetProxy::current_options().unwrap();
     let HomeAdmission::Owned(owner) = LockedHome::acquire(home.path()).unwrap() else {
         panic!("test home is already owned");
     };
@@ -842,21 +841,21 @@ fn windows_system_proxy_requires_opt_in_and_restores_wininet() {
         assert!(snapshot().capabilities.system_proxy);
         start(710, json!({"kind":"setConnection","running":true}));
         assert_eq!(snapshot().state.takeover.system_proxy, flclash_contracts::runtime::TakeoverStatus::Off);
-        assert_eq!(wininet.read().unwrap(), before);
+        assert_eq!(WinInetProxy::current_options().unwrap(), before);
         start(711, json!({"kind":"setConnection","running":false}));
 
         start(712, json!({"kind":"startWithSystemProxy"}));
         assert_eq!(snapshot().state.takeover.system_proxy, flclash_contracts::runtime::TakeoverStatus::On);
-        let settings = wininet.read().unwrap();
+        let settings = WinInetProxy::current_options().unwrap();
         assert_eq!(settings.server, proxy.to_string());
         assert_ne!(settings.flags & 0x02, 0);
         drop(tunnel(settings.server.parse().unwrap(), target));
         start(713, json!({"kind":"setConnection","running":false}));
-        assert_eq!(wininet.read().unwrap(), before);
+        assert_eq!(WinInetProxy::current_options().unwrap(), before);
     }));
     let stopped = block_on(service.shutdown());
     echo.abort();
-    assert_eq!(wininet.read().unwrap(), before);
+    assert_eq!(WinInetProxy::current_options().unwrap(), before);
     exercise.unwrap();
     stopped.unwrap();
 }

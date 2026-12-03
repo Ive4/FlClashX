@@ -164,6 +164,7 @@ struct FakeProxy(Arc<Mutex<ProxyState>>);
 
 struct ProxyState {
     options: ProxyOptions,
+    fail_recovery_setup: bool,
     fail_after_fields: bool,
     fail_notify: bool,
 }
@@ -177,6 +178,7 @@ impl FakeProxy {
                 bypass: "<local>".into(),
                 pac_url: "https://old.example/proxy.pac".into(),
             },
+            fail_recovery_setup: false,
             fail_after_fields: false,
             fail_notify: false,
         })))
@@ -184,6 +186,13 @@ impl FakeProxy {
 }
 
 impl ProxyOs for FakeProxy {
+    fn prepare_recovery(&mut self, _owner: &SessionId) -> io::Result<()> {
+        if self.0.lock().unwrap().fail_recovery_setup {
+            return Err(io::Error::other("recovery process unavailable"));
+        }
+        Ok(())
+    }
+
     fn read(&mut self) -> io::Result<ProxyOptions> {
         Ok(self.0.lock().unwrap().options.clone())
     }
@@ -222,6 +231,41 @@ fn manual() -> ProxyConfig {
         endpoint: "127.0.0.1:7890".parse().unwrap(),
         bypass: vec!["example.test".into()],
     }
+}
+
+#[test]
+fn unavailable_exit_recovery_leaves_proxy_and_journal_untouched() {
+    let scratch = Scratch::new();
+    let mut os = FakeProxy::new();
+    let original = os.read().unwrap();
+    os.0.lock().unwrap().fail_recovery_setup = true;
+    let mut proxy = ProxyTakeover::open(os.clone(), scratch.path()).unwrap();
+
+    assert!(proxy.apply(&session(), &manual()).unwrap_err().retryable);
+    assert_eq!(os.read().unwrap(), original);
+    assert!(!scratch.path().join("proxy.json").exists());
+}
+
+#[test]
+fn exit_recovery_only_restores_the_matching_session() {
+    let scratch = Scratch::new();
+    let mut os = FakeProxy::new();
+    let original = os.read().unwrap();
+    let mut proxy = ProxyTakeover::open(os.clone(), scratch.path()).unwrap();
+    proxy.apply(&session(), &manual()).unwrap();
+    let applied = os.read().unwrap();
+    drop(proxy);
+
+    let mut recovery = ProxyTakeover::open(os.clone(), scratch.path()).unwrap();
+    recovery
+        .restore_if_owned(&SessionId(Uuid::from_u128(2)))
+        .unwrap();
+    assert_eq!(os.read().unwrap(), applied);
+    assert!(scratch.path().join("proxy.json").is_file());
+
+    recovery.restore_if_owned(&session()).unwrap();
+    assert_eq!(os.read().unwrap(), original);
+    assert!(!scratch.path().join("proxy.json").exists());
 }
 
 #[test]

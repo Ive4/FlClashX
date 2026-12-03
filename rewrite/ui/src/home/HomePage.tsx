@@ -31,10 +31,11 @@ const recentRequest = {
 } satisfies ReadRequest;
 
 function ConnectionCard({
-  snapshot, connection, enabled, localProxy, route, profilePicker, tunControl,
+  snapshot, connection, enabled, localProxy, route, profilePicker, tunControl, setup, onOpenPicker,
 }: {
   snapshot: AppSnapshot; connection: ConnectionActions; enabled: boolean; localProxy: string | undefined;
   route: { to: string; label: string }; profilePicker: ReactNode; tunControl: ReactNode;
+  setup: 'import' | 'select' | 'apply' | undefined; onOpenPicker: () => void;
 }) {
   const [systemProxy, setSystemProxy] = useState(false);
   const [takeoverOpen, setTakeoverOpen] = useState(false);
@@ -80,9 +81,13 @@ function ConnectionCard({
             disabled={!canToggle}
             onChange={(running) => void connection.setRunning(running, offerSystemProxy && systemProxy)}
           />
-        ) : (
+        ) : setup === 'import' ? (
           <Button asChild variant="plain">
             <Link to="/profiles/import"><Plus className="size-4" aria-hidden="true" />添加订阅</Link>
+          </Button>
+        ) : setup && (
+          <Button variant="plain" aria-haspopup="dialog" disabled={!enabled} onClick={onOpenPicker}>
+            {setup === 'apply' ? '应用配置' : '选择订阅'}
           </Button>
         )}
       config={profilePicker}
@@ -102,7 +107,7 @@ function ConnectionCard({
           <div className="ios-list ui-takeover-options">
             {snapshot.capabilities.systemProxy && <IosGroupTile icon={Globe} label="系统代理"
               detail={offerSystemProxy ? '连接时为遵循系统代理的应用启用。'
-                : !configured ? '添加配置后可启用。' : `当前${takeoverStatusLabels[takeover.systemProxy]}，断开后可更改。`}
+                : !configured ? '应用配置后可启用。' : `当前${takeoverStatusLabels[takeover.systemProxy]}，断开后可更改。`}
               trailing={<Switch aria-label="使用 Windows 系统代理" disabled={!enabled || !offerSystemProxy}
                 checked={offerSystemProxy ? systemProxy : takeover.systemProxy === 'on'} onCheckedChange={setSystemProxy} />}
             />}
@@ -118,7 +123,8 @@ function ConnectionCard({
       )}
       {(!configured || stopping || needsStopButton || permission || connection.error || portConflict || configIssue) && (
         <div className="flex flex-wrap items-center gap-2">
-          {!configured && <p className="ios-detail w-full">导入一份配置即可连接。</p>}
+          {!configured && setup === 'import' && <p className="ios-detail w-full">导入一份配置即可连接。</p>}
+          {!configured && setup === 'select' && <p className="ios-detail w-full">选择订阅并应用后即可连接。</p>}
           {requestingStart && <p className="ios-detail w-full" role="status">正在请求连接</p>}
           {connection.pending === 'stop' && phase.kind !== 'stopping' && (
             <p className="ios-detail w-full" role="status">正在请求停止</p>
@@ -254,6 +260,8 @@ export function HomePage({
     : null;
   const list = profiles.kind === 'success' && profiles.reply.kind === 'profiles' && profiles.reply.reply.kind === 'list'
     ? profiles.reply.reply.list : null;
+  const setup = list?.enabledIds.length ? 'apply' : list?.profiles.length ? 'select'
+    : profiles.kind === 'loading' ? undefined : 'import';
   const activeId = currentProfileId(config);
   const pickerId = config?.runningRevision ? activeId : config?.primaryProfile;
   const picked = list?.profiles.find((profile) => profile.id === pickerId);
@@ -320,7 +328,7 @@ export function HomePage({
         {snapshot && (
           <>
             <ConnectionCard snapshot={snapshot} connection={connection} enabled={enabled} localProxy={localProxy}
-              route={route}
+              route={route} setup={setup} onOpenPicker={() => setPickerOpen(true)}
               tunControl={snapshot.capabilities.tun && <TunTile key={snapshot.cursor.sessionId} client={client}
                 session={snapshot.cursor.sessionId} enabled={enabled} supported status={snapshot.state.takeover.tun}
                 reconnect={reconnect} onReconnect={onTunReconnect} />}

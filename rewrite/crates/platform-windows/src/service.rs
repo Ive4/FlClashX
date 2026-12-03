@@ -54,6 +54,8 @@ use crate::{
     unavailable,
 };
 
+mod installer;
+
 const SERVICE: &str = "FlClashXTakeover";
 const SCM_TIMEOUT: Duration = Duration::from_secs(12);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -723,6 +725,7 @@ fn stage_uninstaller() -> Result<Value, AppError> {
 
 fn prepare_installer(directory: &OsStr, uninstall: bool) -> Result<Value, AppError> {
     let root = installer_root(directory)?;
+    root.check_app_stopped()?;
     let mut access = ServiceAccess::STOP;
     if uninstall {
         access |= ServiceAccess::DELETE;
@@ -737,37 +740,6 @@ fn prepare_installer(directory: &OsStr, uninstall: bool) -> Result<Value, AppErr
     } else {
         Ok(json!({"service": "stopped", "tunDns": "restored"}))
     }
-}
-
-fn finish_installer(directory: &OsStr, pins: [&str; 3]) -> Result<Value, AppError> {
-    let root = installer_root(directory)?;
-    let access = ServiceAccess::CHANGE_CONFIG | ServiceAccess::START | ServiceAccess::STOP;
-    let Some(service) = maintenance_service(access)? else {
-        return Ok(json!({"service": "absent"}));
-    };
-    let config = service.query_config().map_err(scm_error)?;
-    let old_arguments = helper_arguments(&config, &root)?;
-    let owner = old_arguments[1].to_str().ok_or_else(signature_error)?;
-    let bundle = Bundle::from_root(root, pins.map(Some))?;
-    let new_arguments = launch_arguments(owner, pins);
-    if old_arguments != new_arguments {
-        quiesce_service(&service, &bundle.root)?;
-        service
-            .change_config(&ServiceInfo {
-                name: SERVICE.into(),
-                display_name: config.display_name,
-                service_type: config.service_type,
-                start_type: config.start_type,
-                error_control: config.error_control,
-                executable_path: bundle.root.helper_path(),
-                launch_arguments: new_arguments,
-                dependencies: config.dependencies,
-                account_name: None,
-                account_password: None,
-            })
-            .map_err(scm_error)?;
-    }
-    start_service(&service)
 }
 
 fn status_json(status: ServiceStatus) -> Value {
@@ -801,9 +773,16 @@ pub fn helper_command(arguments: impl IntoIterator<Item = OsString>) -> Result<V
         [command] if command == "installer-stage-uninstaller" => stage_uninstaller(),
         [command, directory] if command == "installer-prepare" => prepare_installer(directory, false),
         [command, directory] if command == "installer-uninstall" => prepare_installer(directory, true),
-        [command, directory, helper, host, core] if command == "installer-finish" => {
-            let pins = [helper, host, core].map(|pin| pin.to_str().unwrap_or_default());
-            finish_installer(directory, pins)
+        [command, directory, staged, trust, helper, host, core, driver]
+            if command == "installer-apply" =>
+        {
+            let require_signatures = match trust.to_str() {
+                Some("signed") => true,
+                Some("unsigned-qa") => false,
+                _ => return Err(invalid_command()),
+            };
+            let pins = [helper, host, core, driver].map(|pin| pin.to_str().unwrap_or_default());
+            installer::apply(directory, Path::new(staged), pins, require_signatures)
         }
         [command] if command == "recover-proxy" => {
             WinInetProxy::open_for_current_user()

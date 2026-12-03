@@ -19,6 +19,35 @@ test.describe('after first launch', () => {
     await page.addInitScript(() => localStorage.setItem('flclashx.disclaimer', '1'));
   });
 
+  test('offers to apply restored subscriptions from the receipt and dashboard', async ({ page }) => {
+    await page.goto('/settings/local-backup?fixture=empty');
+    await page.getByRole('link', { name: '从本地备份恢复' }).click();
+    await page.getByRole('button', { name: '选择本地备份' }).click();
+    await expect(page.getByText('可恢复 2 个配置')).toBeVisible();
+    await page.getByRole('button', { name: '确认恢复' }).click();
+    await expect(page.getByText('已恢复 2 个配置')).toBeVisible();
+
+    const picker = page.getByRole('dialog', { name: '切换订阅' });
+    await expect(page.getByRole('link', { name: '选择并应用配置' })).toBeVisible();
+    await page.getByRole('link', { name: '选择并应用配置' }).click();
+    await expect(picker.getByRole('switch', { name: '启用青屿网络' })).toBeChecked();
+    await expect(picker.getByRole('button', { name: '应用配置', exact: true })).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await page.getByRole('link', { name: '仪表盘', exact: true }).click();
+
+    await expect(page.getByText('配置已保存，待应用')).toBeVisible();
+    await expect(page.getByText('导入一份配置即可连接。')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: '添加订阅' })).toHaveCount(0);
+    const root = page.locator('html');
+    await expect(root).not.toHaveAttribute('data-profile-command', /.+/);
+    await page.getByRole('button', { name: '应用配置', exact: true }).click();
+    await picker.getByRole('button', { name: '应用配置', exact: true }).click();
+    await expect(root).toHaveAttribute('data-profile-command', 'apply');
+    await expect(picker.getByText('配置将在下次连接时使用')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByText('配置已保存，待应用')).toHaveCount(0);
+  });
+
   test('shows UDP in record details and keeps legacy records readable', async ({ page }) => {
     await page.goto('/records?fixture=diagnostics');
     await page.getByRole('link', { name: /github\.com/ }).click();
@@ -318,6 +347,40 @@ test.describe('after first launch', () => {
     await page.getByRole('link', { name: '手动设置端口' }).click();
     await expect(page.getByRole('textbox', { name: '混合端口' })).toHaveValue('');
     await expect(page.locator('html')).not.toHaveAttribute('data-settings-command');
+  });
+
+  test('explains a confirmed Core exit and offers reconnection', async ({ page }) => {
+    await openHome(page, 'coreExit');
+    await expect(page.getByText('代理核心已意外退出。点击「连接」可重试。')).toBeVisible();
+    const connection = page.getByRole('switch', { name: '连接', exact: true });
+    await expect(connection).not.toBeChecked();
+    await connection.click();
+    await expect(connection).toBeChecked();
+    await expect(page.getByText('本地代理已开启', { exact: true })).toBeVisible();
+
+    await openHome(page, 'coreDisconnected');
+    await expect(page.getByText('网络或宿主暂不可用')).toBeVisible();
+    await expect(page.getByText('代理核心已意外退出。点击「连接」可重试。')).toHaveCount(0);
+  });
+
+  test('explains a connection timeout and lets the user retry', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openHome(page, 'startDeadline');
+    await expect(page.getByText('连接启动超时。请稍候重试，或打开连接诊断查看详情。')).toBeVisible();
+    const connection = page.getByRole('switch', { name: '连接', exact: true });
+    await expect(connection).not.toBeChecked();
+    await connection.click();
+    await expect(connection).toBeChecked();
+    await expect(page.getByText('本地代理已开启', { exact: true })).toBeVisible();
+  });
+
+  test('distinguishes an unconfirmed Core exit from a lost connection', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openHome(page, 'processExitUnconfirmed');
+    await expect(page.getByText('旧代理核心尚未确认退出。请稍候重试，或打开连接诊断查看详情。')).toBeVisible();
+    await expect(page.getByText('代理核心已意外退出。点击「连接」可重试。')).toHaveCount(0);
+    await page.getByRole('link', { name: '查看连接诊断' }).click();
+    await expect(page).toHaveURL(/\/records\?feed=logs/);
   });
 
   test('describes the broken configuration and opens the repair page', async ({ page }) => {

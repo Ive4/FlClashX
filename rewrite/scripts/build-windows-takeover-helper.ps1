@@ -1,10 +1,14 @@
 #Requires -Version 7.4
-param([Parameter(Mandatory)][string]$OutputDirectory)
+param(
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [ValidateSet('x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc')]
+    [string]$Target = 'x86_64-pc-windows-msvc'
+)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $output = [IO.Path]::GetFullPath($OutputDirectory)
-$target = 'x86_64-pc-windows-msvc'
+$Target = $Target.ToLowerInvariant()
 $manifest = Join-Path $PSScriptRoot '../Cargo.toml'
 $rustFlags = $env:RUSTFLAGS
 $encodedRustFlags = $env:CARGO_ENCODED_RUSTFLAGS

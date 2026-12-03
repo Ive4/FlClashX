@@ -69,6 +69,10 @@ impl OutboundBinding {
         let iface = match outbound_interface {
             Some(name) => name.to_owned(),
             None => super::route::default_interface().map_err(|e| {
+                #[cfg(target_os = "windows")]
+                if e.get_ref().is_some_and(|cause| cause.is::<super::route::MissingIpv4DefaultRoute>()) {
+                    return e;
+                }
                 io::Error::other(format!(
                     "tun auto-route (global scope): could not auto-detect the physical \
                      interface ({e}); set tun.outbound-interface explicitly"

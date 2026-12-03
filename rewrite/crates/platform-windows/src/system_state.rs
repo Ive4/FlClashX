@@ -43,6 +43,10 @@ pub struct ProxyPatch {
 }
 
 pub trait ProxyOs: Send + 'static {
+    fn prepare_recovery(&mut self, _owner: &SessionId) -> io::Result<()> {
+        Ok(())
+    }
+
     fn read(&mut self) -> io::Result<ProxyOptions>;
     fn write(&mut self, patch: &ProxyPatch) -> io::Result<()>;
     fn notify(&mut self) -> io::Result<()>;
@@ -198,6 +202,7 @@ impl<P: ProxyOs> ProxyTakeover<P> {
             before,
             applied,
         };
+        self.os.prepare_recovery(session).map_err(proxy_error)?;
         self.journal.write(&change).map_err(proxy_error)?;
         self.change = Some(change);
         let result = self.install(&patch);
@@ -244,6 +249,17 @@ impl<P: ProxyOs> ProxyTakeover<P> {
         }
         self.journal.clear().map_err(proxy_error)?;
         self.change = None;
+        Ok(())
+    }
+
+    pub fn restore_if_owned(&mut self, owner: &SessionId) -> Result<(), AppError> {
+        if self
+            .change
+            .as_ref()
+            .is_some_and(|change| change.owner == *owner)
+        {
+            self.restore()?;
+        }
         Ok(())
     }
 }

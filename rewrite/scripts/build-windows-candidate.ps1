@@ -7,7 +7,6 @@ Set-Location "$PSScriptRoot/.."
 $work = Split-Path $Stage
 $target = 'x86_64-pc-windows-msvc'
 $env:RUSTUP_TOOLCHAIN = "1.100.0-$target"
-$sevenZip = (Get-Command 7z.exe).Source
 $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (!$vs) { throw 'Visual Studio x64 C++ tools required' }
@@ -54,25 +53,4 @@ if ($env:GITHUB_ACTIONS -eq 'true') { & cargo test --workspace --locked }
 $release = Join-Path $env:CARGO_TARGET_DIR 'release'
 $hostBinary = (Get-Item -LiteralPath "$release/flclash-tauri.exe").FullName
 $core = (Get-Item -LiteralPath "src-tauri/binaries/FlClashCore-$target.exe").FullName
-$dependencies = & dumpbin.exe /dependents $core
-if ($dependencies -match '(?:VCRUNTIME|MSVCP)\d.*\.dll') { throw 'Core requires an external Visual C++ runtime' }
-
-$env:CARGO_TARGET_DIR = Join-Path $work 'bundle'
-$bundle = Join-Path $env:CARGO_TARGET_DIR 'release'
-New-Item -Path $bundle -ItemType Directory | Out-Null
-Copy-Item -LiteralPath $hostBinary -Destination $bundle
-& node node_modules/@tauri-apps/cli/tauri.js bundle --ci --no-sign --no-binary-patching --bundles nsis --config src-tauri/tauri.core.conf.json --config '{"bundle":{"active":true}}'
-$installer = @(Get-ChildItem -Path "$bundle/bundle/nsis" -Filter '*-setup.exe' -File)
-if ($installer.Count -ne 1) { throw 'Expected one NSIS installer' }
-$version = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
-$base = 'FlClashX_{0}_windows_x64_unsigned' -f $version
-$setup = Join-Path $Stage "$base-setup.exe"
-$zip = Join-Path $Stage "$base-portable.zip"
-Copy-Item -LiteralPath $installer[0].FullName -Destination $setup
-Copy-Item -LiteralPath $core -Destination "$bundle/FlClashCore.exe"
-Compress-Archive -LiteralPath "$bundle/flclash-tauri.exe","$bundle/FlClashCore.exe" -DestinationPath $zip
-
-foreach ($file in $setup,$hostBinary,$core) {
-    if ((Get-AuthenticodeSignature -LiteralPath $file).Status -ne 'NotSigned') { throw "Unexpected signature status on $(Split-Path $file -Leaf)" }
-}
-& node tools/verify-windows-candidate.mjs packages $sevenZip $setup $zip $hostBinary $core $work
+& "$PSScriptRoot/assemble-windows-candidate.ps1" -HostExecutable $hostBinary -CoreExecutable $core -OutputDirectory $Stage

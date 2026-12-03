@@ -68,6 +68,16 @@ function initialSnapshot(): AppSnapshot {
     case 'diagnosticSafe': return empty;
     case 'denied': return parseSnapshot(scenarios.permissionDenied);
     case 'rollback': return parseSnapshot(scenarios.replacementFailed);
+    case 'startDeadline':
+    case 'processExitUnconfirmed':
+    case 'coreExit':
+    case 'coreDisconnected': return {
+      ...disconnected,
+      state: {
+        ...disconnected.state,
+        phase: { kind: 'failed', error: { ...contractError('network_unavailable', true), field: fixtureName } },
+      },
+    };
     case 'partialApply': {
       const { config, core } = connected.state;
       const activeSourceIds = config.activeSourceIds.filter((id) => id !== config.primaryProfile);
@@ -621,7 +631,7 @@ async function writeConnection(requestId: WriteRequest['requestId'], running: bo
     }
   } else {
     started();
-    if (fixtureName === 'localStart' || fixtureName === 'windowsProxyChoice' || port) {
+    if (fixtureName === 'localStart' || fixtureName === 'startDeadline' || fixtureName === 'coreExit' || fixtureName === 'windowsProxyChoice' || port) {
       emit({ kind: 'takeover', takeover: withTakeover({ localListener: 'on' }).state.takeover });
     }
   }
@@ -1148,6 +1158,18 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       }
       if (action.action.kind === 'restore' && action.action.request.previewId === previewId) {
         const { scope } = action.action.request;
+        const savedRevision = fixtureName === 'empty' && scope.profiles ? nextRevision() : initialRevision();
+        if (fixtureName === 'empty' && scope.profiles) {
+          profiles.set(hongKong.group.sourceId, profileDetail(hongKong.group.sourceId, {
+            label: '青屿网络', format: 'yaml', content: 'mode: rule\n', resources: [],
+          }, savedRevision));
+          profiles.set(tokyo.group.sourceId, profileDetail(tokyo.group.sourceId, {
+            label: '星河网络', format: 'yaml', content: 'mode: rule\n', resources: [],
+          }, savedRevision));
+          enabledIds = [hongKong.group.sourceId];
+          const { config, core } = await client.readState();
+          emit({ kind: 'applied', config: { ...config, savedRevision }, core });
+        }
         const restoreTheme = legacyAppearance && !settings.appearance.theme;
         const settingsIssues = legacyAppearance
           ? [themeIssue(restoreTheme ? 'legacyThemeRestored' : 'legacyThemeExisting')]
@@ -1162,7 +1184,7 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
           };
         }
         return { kind: 'backup', reply: { kind: 'restore', receipt: {
-          previewId, savedRevision: initialRevision(), restoredProfileIds: scope.profiles ? ids : [],
+          previewId, savedRevision, restoredProfileIds: scope.profiles ? ids : [],
           issues: [...(scope.profiles ? [profileIssue] : []), ...(scope.settings ? settingsIssues : [])],
         } } };
       }
@@ -1205,7 +1227,8 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
         scriptGrants.set(grant, action.action.saveFor ?? null);
         return { kind: 'native', reply: { kind: 'file', grant } };
       }
-      if (action.action.kind === 'selectFile' && (legacyAppearance || fixtureName === 'filePending' || fixtureName === 'connected')) {
+      if (action.action.kind === 'selectFile' && (legacyAppearance || fixtureName === 'filePending'
+        || fixtureName === 'connected' || fixtureName === 'empty')) {
         const grant = '3a13cc57-91c5-4fc3-b56c-74ebb6c7910b';
         if (!isFileGrant(grant)) throw new Error('Invalid file grant fixture');
         document.documentElement.dataset.filePicker = 'open';

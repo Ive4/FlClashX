@@ -5,6 +5,20 @@ import { join } from 'node:path';
 const windowsBinaries = ['flclash-tauri.exe', 'FlClashCore.exe'];
 export const windowsTakeoverPayload = [...windowsBinaries, 'flclash-helper.exe', 'wintun.dll'];
 const nativeExtension = /\.(exe|dll|so|dylib|sys|ocx|node|com)$/i;
+const windowsMachine = new Map([
+  ['x86_64-pc-windows-msvc', 0x8664],
+  ['aarch64-pc-windows-msvc', 0xaa64],
+]);
+
+export function verifyWindowsMachine(image, target, name) {
+  const machine = windowsMachine.get(target);
+  if (machine === undefined) throw new Error(`unsupported_windows_target: ${target}`);
+  const offset = image.length >= 0x40 && image.readUInt16LE(0) === 0x5a4d ? image.readUInt32LE(0x3c) : 0;
+  if (offset < 0x40 || offset > image.length - 6 || image.readUInt32LE(offset) !== 0x4550 ||
+      image.readUInt16LE(offset + 4) !== machine) {
+    throw new Error(`Expected PE image for ${target}: ${name}`);
+  }
+}
 
 export function verifyWindowsPayload(root, expectedHashes, payload = windowsBinaries) {
   const expected = new Set(payload.map((name) => name.toLowerCase()));

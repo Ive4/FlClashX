@@ -26,7 +26,11 @@ pub const MAX_FRAME_BYTES: usize = 256 * 1024;
 const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CLIENTS: usize = 16;
 const AUTH_AND_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(not(windows))]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(windows)]
+const REQUEST_TIMEOUT: Duration =
+    crate::session::WINDOWS_TUN_START_TIMEOUT.saturating_add(Duration::from_secs(3));
 const TOKEN_BYTES: usize = 32;
 const NONCE_BYTES: usize = 32;
 const PROOF_BYTES: usize = 32;

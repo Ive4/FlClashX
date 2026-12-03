@@ -741,8 +741,7 @@ impl DesktopService {
         if !self.0.startup_connection.swap(false, Ordering::AcqRel) {
             return Ok(None);
         }
-        let host = &self.0.host;
-        let start = host.admit_fenced(&host.request_fence(), RequestId(uuid::Uuid::new_v4()), HostIntent::Start)?;
+        let start = self.0.host.admit_startup()?;
         Ok(Some(async move { start.await.map(|_| ()) }))
     }
 
@@ -841,6 +840,20 @@ impl DesktopService {
 
     pub fn events(&self) -> broadcast::Receiver<AppEvent> {
         self.0.host.subscribe().events
+    }
+
+    #[cfg(windows)]
+    pub fn windows_power_notifications(
+        &self,
+    ) -> std::io::Result<flclash_platform_windows::PowerNotifications> {
+        let host = self.0.host.clone();
+        let session_id = host.snapshot().cursor.session_id;
+        flclash_platform_windows::PowerNotifications::register(move |sleeping| {
+            host.observe(HostStateEvent::SleepChanged {
+                session_id: session_id.clone(),
+                sleeping,
+            });
+        })
     }
 
     pub async fn shutdown(&self) -> Result<(), AppError> {
