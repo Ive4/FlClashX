@@ -218,6 +218,7 @@ export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boo
         case 'copySubscriptionLink': return result.kind === 'subscriptionLinkCopied' && result.id === action.id;
         case 'showSubscriptionQr': return result.kind === 'subscriptionQr' && result.id === action.id;
         case 'exportProfile': return result.kind === 'profileExported' && result.id === action.id;
+        case 'selectApplication': return result.kind === 'application';
         case 'selectFile':
         case 'selectRuleProviderFile':
         case 'selectScriptFile': return result.kind === 'file';

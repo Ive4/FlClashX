@@ -252,7 +252,7 @@ impl DesktopService {
                     #[cfg(windows)]
                     None,
                     #[cfg(windows)]
-                    false,
+                    None,
                 )
             }
             HomeAdmission::Busy(_) => Err(io::ErrorKind::WouldBlock.into()),
@@ -265,7 +265,7 @@ impl DesktopService {
             #[cfg(windows)]
             None,
             #[cfg(windows)]
-            false,
+            None,
         )
     }
 
@@ -283,8 +283,17 @@ impl DesktopService {
             }
         };
         #[cfg(windows)]
-        let windows_tun = windows_proxy.is_some()
-            && flclash_platform_windows::WindowsHelper.check_tun_package(&executable).await.is_ok();
+        let windows_tun = if safe_mode {
+            None
+        } else if windows_proxy.is_none() {
+            Some(Err(flclash_contracts::runtime::TunUnavailable::SystemIntegrationUnavailable))
+        } else {
+            Some(flclash_platform_windows::WindowsHelper.check_tun_package(&executable).await
+                .map_err(|error| {
+                    eprintln!("Cannot enable Windows TUN: {:?}, field {:?}", error.code, error.field);
+                    flclash_contracts::runtime::TunUnavailable::SignedPackageRequired
+                }))
+        };
         Self::open_owned_with_dialogs(
             executable, owner, safe_mode, Arc::new(SystemProfileDialogs), true,
             #[cfg(windows)]
@@ -301,7 +310,7 @@ impl DesktopService {
         dialogs: Arc<dyn ProfileDialogs>,
         native_login: bool,
         #[cfg(windows)] windows_proxy: Option<crate::sidecar::WindowsProxy>,
-        #[cfg(windows)] windows_tun: bool,
+        #[cfg(windows)] windows_tun: Option<Result<(), flclash_contracts::runtime::TunUnavailable>>,
     ) -> io::Result<Self> {
         let LockedHome {
             path: home,
@@ -360,9 +369,13 @@ impl DesktopService {
                         && cfg!(any(windows, target_os = "macos", target_os = "linux")),
                     system_proxy: core.supports_system_proxy(),
                     #[cfg(windows)]
-                    tun: windows_tun,
+                    tun: windows_tun.is_some_and(|result| result.is_ok()),
                     #[cfg(not(windows))]
                     tun: false,
+                    #[cfg(windows)]
+                    tun_unavailable: windows_tun.and_then(Result::err),
+                    #[cfg(not(windows))]
+                    tun_unavailable: None,
                     managed_per_app_vpn: false,
                     android_package_lists: false,
                     qr_image_import: cfg!(windows),
@@ -1298,7 +1311,7 @@ impl DesktopService {
                 action: SettingsAction::SetLaunchAtLogin { .. } | SettingsAction::ConfirmReconnect { .. },
             } | WriteAction::Native {
                 action: NativeAction::SelectFile {} | NativeAction::SelectScriptFile { .. }
-                    | NativeAction::SelectRuleProviderFile { .. }
+                    | NativeAction::SelectRuleProviderFile { .. } | NativeAction::SelectApplication {}
                     | NativeAction::ExportProfile { .. } | NativeAction::CopySubscriptionLink { .. }
             }
         );
@@ -1440,6 +1453,7 @@ impl DesktopService {
                 action: SettingsAction::SetLaunchAtLogin { .. } | SettingsAction::ConfirmReconnect { .. },
             } | WriteAction::Native {
                 action: NativeAction::Exit {}
+                    | NativeAction::SelectApplication {}
                     | NativeAction::SelectFile {}
                     | NativeAction::SelectScriptFile { .. }
                     | NativeAction::SelectRuleProviderFile { .. }
@@ -1616,6 +1630,9 @@ impl DesktopService {
                             service.clone().preview_backup(source, scope, policy, viewer).await
                         }
                         None => match request.action {
+                            WriteAction::Native { action: NativeAction::SelectApplication {} } => {
+                                service.select_application(viewer).await
+                            }
                             WriteAction::Native { action: NativeAction::ExportProfile { id, expected } } => {
                                 service.clone().export_profile(id, expected, viewer).await
                             }
@@ -1693,6 +1710,38 @@ fn diagnostic_mode_error() -> AppError {
 }
 
 impl Service {
+    async fn select_application(self: Arc<Self>, viewer: Option<AttachmentCredential>) -> WriteResult {
+        blocking(move || {
+            check_viewer(&self.host, viewer)?;
+            self.require_regular_host()?;
+            if !self.host.snapshot().capabilities.desktop_app_routes {
+                return Err(AppError::new(ErrorCode::UnsupportedConfig));
+            }
+            let selection = self.dialogs.select_application();
+            check_viewer(&self.host, viewer)?;
+            self.require_regular_host()?;
+            let application_id = selection
+                .map(|path| {
+                    path.to_str()
+                        .filter(|id| {
+                            path.is_absolute()
+                                && path.is_file()
+                                && id.len() <= 1024
+                                && id.trim() == *id
+                                && !id.chars().any(char::is_control)
+                        })
+                        .map(str::to_owned)
+                        .ok_or_else(|| AppError {
+                            field: Some("applicationRules.application".into()),
+                            ..AppError::new(ErrorCode::ValidationFailed)
+                        })
+                })
+                .transpose()?;
+            Ok(WriteReply::Native { reply: NativeReply::Application { application_id } })
+        })
+        .await
+    }
+
     async fn confirm_tun_reconnect(
         &self,
         id: RequestId,

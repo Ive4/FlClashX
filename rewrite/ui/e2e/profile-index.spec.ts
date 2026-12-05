@@ -1,28 +1,26 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+
+async function openProfileEditor(page: Page) {
+  await page.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '编辑', exact: true }).click();
+}
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('flclashx.disclaimer', '1'));
 });
 
-test('filters the library by source and restores the full list when deselected', async ({ page }) => {
+test('shows the source type on each configuration card', async ({ page }) => {
   await page.goto('/profiles?fixture=subscriptionSchedule&from=home');
-  const files = page.getByRole('article').getByRole('heading');
-  await expect(files).toHaveCount(2);
-  const folders = page.getByRole('group', { name: '配置来源分类' });
-  const remote = folders.getByRole('button', { name: /订阅/ });
-  const local = folders.getByRole('button', { name: /本地配置/ });
-  await remote.click();
-  await expect(files).toHaveCount(1);
-  const remoteName = await files.innerText();
-  await local.click();
-  await expect(files).toHaveCount(1);
-  await expect(files).not.toHaveText(remoteName);
-  await local.click();
-  await expect(files).toHaveCount(2);
-  await expect(page).toHaveURL(/from=home/);
+  await expect(page.getByRole('heading', { level: 1, name: '配置' })).toBeVisible();
+  const profiles = page.getByRole('article');
+  await expect(profiles).toHaveCount(2);
+  await expect(profiles.filter({ hasText: '青屿网络' }).getByText('订阅', { exact: true })).toBeVisible();
+  await expect(profiles.filter({ hasText: '星河网络' }).getByText('本地配置', { exact: true })).toBeVisible();
+  await expect(page.getByRole('group', { name: '配置来源分类' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '切换订阅' })).toHaveCount(0);
 });
 
-test('saves subscription order and keeps it when opening the subscription picker', async ({ page }) => {
+test('saves subscription order and keeps activation on the cards', async ({ page }) => {
   await page.goto('/profiles?fixture=connected');
   const names = page.getByRole('article').getByRole('heading');
   await expect(names).toHaveText(['青屿网络', '星河网络']);
@@ -40,11 +38,10 @@ test('saves subscription order and keeps it when opening the subscription picker
   await expect(dialog).toHaveCount(0);
   await expect(page.locator('html')).toHaveAttribute('data-profile-command', 'reorder');
   await expect(names).toHaveText(['星河网络', '青屿网络']);
-  await page.getByRole('button', { name: '切换订阅' }).click();
-  const picker = page.getByRole('dialog', { name: '切换订阅' });
-  await expect(picker.getByRole('switch')).toHaveCount(2);
-  await expect(picker.getByRole('switch').first()).toHaveAccessibleName('启用星河网络');
-  await expect(picker.getByRole('switch', { name: '启用青屿网络' })).toBeChecked();
+  const switches = page.getByRole('article').getByRole('switch');
+  await expect(switches).toHaveCount(2);
+  await expect(switches.first()).toHaveAccessibleName('启用星河网络');
+  await expect(page.getByRole('switch', { name: '启用青屿网络' })).toBeChecked();
 });
 
 test('requires confirmation before removing the subscription in use', async ({ page }) => {
@@ -144,7 +141,7 @@ test('retries a subscription credential in place without displaying the saved UR
 
 test('completes a YAML word and navigates a block in the current UTF-16 draft', async ({ page }) => {
   await page.goto('/profiles?fixture=connected');
-  await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ }).click();
+  await openProfileEditor(page);
   const dialog = page.getByRole('dialog', { name: '编辑订阅' });
   const content = dialog.getByRole('textbox', { name: '配置内容' });
   const draft = '# 😃\nmode: rule\nroutes:\n  group:\n    primary: direct\nalias: rouXYZ';
@@ -175,7 +172,7 @@ test('completes a YAML word and navigates a block in the current UTF-16 draft', 
 
 test('keeps the existing draft revision when the YAML text is reverted before saving', async ({ page }) => {
   await page.goto('/profiles?fixture=connected');
-  await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ }).click();
+  await openProfileEditor(page);
   const dialog = page.getByRole('dialog', { name: '编辑订阅' });
   const content = dialog.getByRole('textbox', { name: '配置内容' });
   const original = await content.inputValue();
@@ -190,8 +187,7 @@ test('keeps the existing draft revision when the YAML text is reverted before sa
 
 test('collapses and expands a YAML block without changing what is saved', async ({ page }) => {
   await page.goto('/profiles?fixture=connected');
-  const profile = page.getByRole('article').filter({ hasText: '青屿网络' });
-  await profile.getByRole('button', { name: /^编辑/ }).click();
+  await openProfileEditor(page);
   const dialog = page.getByRole('dialog', { name: '编辑订阅' });
   const content = dialog.getByRole('textbox', { name: '配置内容' });
   const draft = `# ${'😃'.repeat(90)} outside preview\nmode: rule\nroutes:\n  group:\n    primary: direct  \nalias: routes\n`;
@@ -222,13 +218,13 @@ test('collapses and expands a YAML block without changing what is saved', async 
   await dialog.getByRole('button', { name: '保存', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.locator('html')).toHaveAttribute('data-profile-command', 'saveDraft');
-  await profile.getByRole('button', { name: /^编辑/ }).click();
+  await openProfileEditor(page);
   await expect(content).toHaveValue(draft);
 });
 
 test('ignores a completion from a superseded draft and keeps overlong prefixes out of IPC', async ({ page }) => {
   await page.goto('/profiles?fixture=editorPending');
-  await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ }).click();
+  await openProfileEditor(page);
   const dialog = page.getByRole('dialog', { name: '编辑订阅' });
   const content = dialog.getByRole('textbox', { name: '配置内容' });
   const complete = dialog.getByRole('button', { name: '词语补全' });
@@ -254,7 +250,7 @@ test('ignores a completion from a superseded draft and keeps overlong prefixes o
 
 test('does not save from a closed editor after an in-flight comparison ends', async ({ page }) => {
   await page.goto('/profiles?fixture=editorPending');
-  await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ }).click();
+  await openProfileEditor(page);
   const dialog = page.getByRole('dialog', { name: '编辑订阅' });
   await expect(dialog.getByRole('button', { name: '跳转到匹配括号' })).toBeEnabled();
   await dialog.getByRole('textbox', { name: '配置内容' }).fill('mode: changed');

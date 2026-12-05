@@ -27,24 +27,23 @@ test.describe('after first launch', () => {
     await page.getByRole('button', { name: '确认恢复' }).click();
     await expect(page.getByText('已恢复 2 个配置')).toBeVisible();
 
-    const picker = page.getByRole('dialog', { name: '切换订阅' });
+    const profile = page.getByRole('article').filter({ hasText: '青屿网络' });
     await expect(page.getByRole('link', { name: '选择并应用配置' })).toBeVisible();
     await page.getByRole('link', { name: '选择并应用配置' }).click();
-    await expect(picker.getByRole('switch', { name: '启用青屿网络' })).toBeChecked();
-    await expect(picker.getByRole('button', { name: '应用配置', exact: true })).toBeEnabled();
-    await page.keyboard.press('Escape');
-    await page.getByRole('link', { name: '仪表盘', exact: true }).click();
+    await expect(profile.getByRole('switch', { name: '启用青屿网络' })).toBeChecked();
+    await expect(profile.getByRole('button', { name: '应用配置', exact: true })).toBeEnabled();
+    await page.getByRole('navigation').getByRole('link', { name: '仪表盘', exact: true }).click();
 
     await expect(page.getByText('配置已保存，待应用')).toBeVisible();
     await expect(page.getByText('导入一份配置即可连接。')).toHaveCount(0);
     await expect(page.getByRole('link', { name: '添加订阅' })).toHaveCount(0);
     const root = page.locator('html');
     await expect(root).not.toHaveAttribute('data-profile-command', /.+/);
-    await page.getByRole('button', { name: '应用配置', exact: true }).click();
-    await picker.getByRole('button', { name: '应用配置', exact: true }).click();
+    await page.getByRole('link', { name: '应用配置', exact: true }).click();
+    await profile.getByRole('button', { name: '应用配置', exact: true }).click();
     await expect(root).toHaveAttribute('data-profile-command', 'apply');
-    await expect(picker.getByText('配置将在下次连接时使用')).toBeVisible();
-    await page.keyboard.press('Escape');
+    await expect(profile.getByText('配置将在下次连接时使用')).toBeVisible();
+    await page.getByRole('navigation').getByRole('link', { name: '仪表盘', exact: true }).click();
     await expect(page.getByText('配置已保存，待应用')).toHaveCount(0);
   });
 
@@ -74,8 +73,7 @@ test.describe('after first launch', () => {
         const currentLink = mainNav.getByRole('link', { name });
         await expect(currentLink).toBeFocused();
         await page.keyboard.press('Enter');
-        const heading = name === '配置' ? '配置资料库' : name;
-        await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+        await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
         await expect(currentLink).toHaveAttribute('aria-current', 'page');
         await expect(currentLink).toBeFocused();
         await expect(mainNav).toBeInViewport();
@@ -463,12 +461,7 @@ test.describe('after first launch', () => {
     await expect(page.getByRole('switch', { name: '连接' })).toBeChecked();
     await expect(page.getByText('部分订阅未生效', { exact: true })).toBeVisible();
     await expect(page.getByText('当前沿用上次成功', { exact: true })).toHaveCount(0);
-    await page.getByRole('button', { name: '当前订阅，星河网络' }).click();
-    const picker = page.getByRole('dialog', { name: '切换订阅' });
-    await expect(picker.getByRole('button', { name: '青屿网络' })).toHaveAttribute('aria-pressed', 'true');
-    await expect(picker.getByRole('button', { name: '星河网络 当前使用' })).toBeVisible();
-    await page.keyboard.press('Escape');
-    await page.getByRole('link', { name: '检查订阅' }).click();
+    await page.getByRole('link', { name: '当前订阅，星河网络' }).click();
     const skipped = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '青屿网络' }) });
     await expect(skipped.getByText('所选订阅的代理组无法加载。请检查代理组引用的节点或代理组。', { exact: true })).toBeVisible();
     await expect(skipped.getByText('当前使用', { exact: true })).toHaveCount(0);
@@ -490,8 +483,8 @@ test.describe('after first launch', () => {
   test('keeps the short-window scroll position and bottom navigation through resize', async ({ page }) => {
     await page.setViewportSize(shortSize);
     await openHome(page, 'connected');
-    await expect(page.getByRole('link', { name: /github\.com/ })).toBeAttached();
     const main = page.getByRole('main');
+    await expect(main.getByRole('link', { name: '当前订阅，青屿网络' })).toBeVisible();
     await main.evaluate((element) => { element.scrollTop = 100; });
     const scroll = await main.evaluate((element) => element.scrollTop);
     expect(scroll).toBeGreaterThan(0);
@@ -515,7 +508,7 @@ test.describe('after first launch', () => {
       .toHaveAttribute('href', '/profiles?from=home');
     await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:traffic')));
     await expect(page.getByRole('img', { name: '近期下载与上传速率' })).toBeVisible();
-    await expect(page.getByRole('button', { name: '当前订阅，青屿网络' })).toBeVisible();
+    await expect(page.getByRole('link', { name: '当前订阅，青屿网络' })).toBeVisible();
     await expect(page.getByRole('link', { name: /wikipedia\.org/ })).toBeVisible();
 
     const screenshotDir = process.env.FLCLASH_E2E_SCREENSHOTS;

@@ -719,6 +719,10 @@ impl flclash_tauri::ProfileDialogs for TestDialogs {
         Some(self.path.clone())
     }
 
+    fn select_application(&self) -> Option<PathBuf> {
+        Some(self.path.clone())
+    }
+
     fn select_backup_export(&self) -> Option<PathBuf> {
         (self.path.extension().and_then(|ext| ext.to_str()) == Some("zip")).then(|| self.path.clone())
     }
@@ -733,6 +737,36 @@ impl flclash_tauri::ProfileDialogs for TestDialogs {
         assert_eq!(index, slot);
         identity.ok_or(SourceAccessError::PermissionDenied)
     }
+}
+
+#[tokio::test]
+async fn selecting_a_desktop_application_returns_the_path_and_replays_the_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let program = temp.path().join("Application.exe");
+    std::fs::write(&program, []).unwrap();
+    let service = DesktopService::open_with_dialogs(
+        temp.path().join("unused-core.exe"),
+        temp.path().join("state"),
+        false,
+        Arc::new(TestDialogs {
+            path: program.clone(),
+            selections: Mutex::default(),
+        }),
+    )
+    .unwrap();
+    let request: WriteRequest = serde_json::from_value(json!({
+        "requestId": Uuid::new_v4(),
+        "action": { "kind": "native", "action": { "kind": "selectApplication" } }
+    }))
+    .unwrap();
+    let expected = json!({
+        "kind": "native",
+        "reply": { "kind": "application", "applicationId": program }
+    });
+
+    assert_eq!(serde_json::to_value(service.write(request.clone()).await.unwrap()).unwrap(), expected);
+    std::fs::remove_file(&program).unwrap();
+    assert_eq!(serde_json::to_value(service.write(request).await.unwrap()).unwrap(), expected);
 }
 
 // The mock runtime retains its managed state after its window closes.

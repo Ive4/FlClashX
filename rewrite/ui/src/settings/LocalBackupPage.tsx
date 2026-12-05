@@ -5,7 +5,7 @@ import type { AppError, ExportReceipt, SessionId } from '../api/generated';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { IosGroupedSection, IosGroupLink } from '../components/ui/ios-grouped';
-import { profileListRequest } from '../profiles/ProfilePicker';
+import { profileListRequest } from '../profiles/profile-activation';
 import { PageTitle } from '../shell/AppShell';
 import { errorMessage } from '../shell/errors';
 import { useAppRead } from '../shell/use-app-read';

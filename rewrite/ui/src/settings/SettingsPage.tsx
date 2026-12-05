@@ -250,10 +250,11 @@ function DesktopConnectionSettings({ view, enabled }: { view: SettingsView; enab
 }
 
 export function ConnectionSettings({
-  client, session, enabled, mode, ready, tun, supportsTun, reconnect, onTunReconnect,
+  client, session, enabled, mode, ready, tun, supportsTun, tunUnavailable, reconnect, onTunReconnect,
 }: {
   client: AppClient; session: SessionId | null; enabled: boolean; mode: Mode | undefined;
   ready: boolean; tun: AppSnapshot['state']['takeover']['tun']; supportsTun: boolean;
+  tunUnavailable: AppSnapshot['capabilities']['tunUnavailable'];
   reconnect: ApplyReceipt | undefined;
   onTunReconnect: (receipt: ApplyReceipt | undefined) => void;
 }) {
@@ -289,7 +290,8 @@ export function ConnectionSettings({
       <PageTitle back={back}>连接控制</PageTitle>
       <IosGroupedSection title="系统接管">
         {mode && <ModeTile client={client} mode={mode} enabled={enabled && ready} />}
-        {session && <TunTile client={client} session={session} enabled={enabled} supported={supportsTun} status={tun}
+        {session && <TunTile client={client} session={session} enabled={enabled} supported={supportsTun}
+          unavailable={tunUnavailable} status={tun}
           reconnect={reconnect} onReconnect={onTunReconnect}
         />}
         {!session && <p className="ios-tile text-muted">暂无法读取连接设置</p>}

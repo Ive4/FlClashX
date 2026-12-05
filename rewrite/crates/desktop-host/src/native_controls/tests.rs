@@ -305,6 +305,7 @@ pub(super) fn background() -> BackgroundHost {
                 desktop_app_routes: false,
                 system_proxy: false,
                 tun: false,
+                tun_unavailable: None,
                 managed_per_app_vpn: false,
                 android_package_lists: false,
                 qr_image_import: false,

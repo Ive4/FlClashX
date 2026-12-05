@@ -83,7 +83,7 @@ export function NodeDisplayOptions({ value, onSave, onClose }: {
           onChange={(layout) => setDraft({ ...draft, layout })} />
         <DisplayChoice label="排序" value={draft.order} options={orders}
           onChange={(order) => setDraft({ ...draft, order })} />
-        <DisplayChoice label="列表尺寸" value={draft.density} options={densities}
+        <DisplayChoice label="卡片尺寸" value={draft.density} options={densities}
           onChange={(density) => setDraft({ ...draft, density })} />
         <label className="flex min-h-11 items-center justify-between gap-3">
           <span>显示节点图标</span><Switch checked={draft.icons} onCheckedChange={(icons) => setDraft({ ...draft, icons })} />

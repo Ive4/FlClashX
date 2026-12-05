@@ -486,13 +486,15 @@ impl ProfileStore {
         let suggested_label = [
             document.get("name"),
             document.get("profile-name"),
+            document.get("profile-title"),
+            document.get("title"),
             document.pointer("/profile/name"),
             document.pointer("/profile/title"),
         ]
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .find_map(clean_label)
+        .find_map(profile_title)
         .or_else(|| document_title_comment(text));
         let hash = hex::encode(Sha256::digest(&original));
         Ok((

@@ -1,4 +1,6 @@
-import type { ActiveConfig, AppError, ApplyReceipt, ProfileId } from '../api/generated';
+import type { ActiveConfig, AppError, ApplyReceipt, ProfileId, ReadRequest } from '../api/generated';
+
+export const profileListRequest = { kind: 'profiles', query: { kind: 'list' } } satisfies ReadRequest;
 
 export function currentProfileId(config?: ActiveConfig): ProfileId | undefined {
   if (!config?.runningRevision) return;

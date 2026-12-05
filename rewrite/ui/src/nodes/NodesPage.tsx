@@ -10,7 +10,7 @@ import { Button } from '../components/ui/button';
 import { IosGroupedSection, IosGroupTile, LatencyBadge } from '../components/ui/ios-grouped';
 import { IosSheet } from '../components/ui/ios-sheet';
 import { useContextPress } from '../components/ui/use-context-press';
-import { profileListRequest } from '../profiles/ProfilePicker';
+import { profileListRequest } from '../profiles/profile-activation';
 import { PageTitle } from '../shell/AppShell';
 import { errorMessage } from '../shell/errors';
 import { useAppRead } from '../shell/use-app-read';
@@ -97,13 +97,13 @@ function NodeList({
         </Button>
       </div>}
       {visible.length ? (
-        <ul className="ios-list" data-density={display.density}>
+        <ul className="node-grid" data-density={display.density}>
           {visible.map(({ node, delayMs }) => {
             const selected = selectedName === node.name;
             return (
               <li className="node-row" key={node.name}>
                 <button
-                  className="ios-tile ios-interactive ios-context-target node-option"
+                  className="ios-interactive ios-context-target node-option"
                   type="button"
                   aria-pressed={selected}
                   disabled={!enabled || busy}
@@ -117,13 +117,14 @@ function NodeList({
                     {display.icons && <span className="ios-dot" aria-hidden="true" />}
                     <span className="node-name-text">{node.name}</span>
                   </span>
-                  <span className="node-latency"><LatencyBadge delay={delayMs} /></span>
-                  <span className="node-selected-indicator" aria-hidden="true">
-                    {selected && <Check className="size-4 text-accent" />}
+                  <span className="node-card-footer">
+                    <LatencyBadge delay={delayMs} />
+                    {selected && <Check className="size-4 shrink-0 text-accent" aria-hidden="true" />}
                   </span>
                 </button>
                 <Button
                   variant="icon"
+                  className="node-more"
                   aria-label={`更多操作，${node.name}`}
                   aria-haspopup="dialog"
                   disabled={!enabled || busy}

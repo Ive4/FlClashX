@@ -39,3 +39,24 @@ test('only offers window preferences when the host exposes them', async ({ page 
   await expect(page.getByRole('switch', { name: '关闭窗口时保持运行' })).toHaveCount(0);
   await expect(page.getByRole('switch', { name: '静默启动' })).toHaveCount(0);
 });
+
+test('explains why an unsigned Windows build cannot turn on TUN', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('flclashx.disclaimer', '1'));
+  await page.goto('/settings/connection?fixture=tunNeedsSignedPackage');
+  await expect(page.getByText('请安装支持 TUN 的 Windows 签名安装包。')).toBeVisible();
+  await expect(page.getByRole('switch', { name: '虚拟网卡（TUN）' })).toBeDisabled();
+});
+
+test('lets a user undo a saved TUN change before reconnecting', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('flclashx.disclaimer', '1'));
+  await page.goto('/settings/connection?fixture=reconnect');
+  const tun = page.getByRole('switch', { name: '虚拟网卡（TUN）' });
+  await expect(tun).toBeChecked();
+  await tun.uncheck();
+  await page.getByRole('button', { name: '稍后' }).click();
+  await expect(tun).toBeEnabled();
+  await expect(tun).not.toBeChecked();
+  await tun.check();
+  await expect(tun).toBeChecked();
+  await expect(page.getByRole('button', { name: '重新连接', exact: true })).toHaveCount(0);
+});

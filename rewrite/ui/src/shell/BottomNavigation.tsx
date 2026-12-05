@@ -16,10 +16,8 @@ export function BottomNavigation() {
   const { pathname } = useLocation();
   const activePath = pathname === '/records' || pathname.startsWith('/records/') ? '/settings' : pathname;
 
-  const tab = destinations.findIndex(({ path }) => activePath === path || activePath.startsWith(`${path}/`));
-
   return (
-    <footer className="bottom-bar ios-material" data-tab={tab}>
+    <footer className="bottom-bar ios-material">
       <nav className="relative grid grid-cols-4" aria-label="主导航">
         {destinations.map(({ label, path, Icon }) => (
           <Link
@@ -28,8 +26,8 @@ export function BottomNavigation() {
             key={path}
             to={path}
           >
-            <Icon aria-hidden="true" className="size-[23px] shrink-0" />
-            {label}
+            <Icon aria-hidden="true" className="bottom-tab-icon shrink-0" />
+            <span>{label}</span>
           </Link>
         ))}
       </nav>

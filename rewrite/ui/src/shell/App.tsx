@@ -91,6 +91,7 @@ function MainRoutes({ client, invalidEvents }: AppProps) {
         <Route path="/settings/connection" element={<ConnectionSettings
           key={session} {...view} mode={state?.core.mode} ready={ready}
           tun={state?.takeover.tun ?? 'unsupported'} supportsTun={!!capabilities?.tun}
+          tunUnavailable={capabilities?.tunUnavailable}
           reconnect={reconnect} onTunReconnect={onTunReconnect}
         />} />
         <Route path="/settings/network" element={<NetworkOverridesPage key={session} {...view} config={state?.config} />} />

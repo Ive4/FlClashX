@@ -29,6 +29,9 @@ use crate::subscription_proxy::SubscriptionProxy;
 
 pub trait ProfileDialogs: Send + Sync {
     fn select_profile_file(&self) -> Option<PathBuf>;
+    fn select_application(&self) -> Option<PathBuf> {
+        None
+    }
     #[cfg(windows)]
     fn select_qr_image(&self) -> Option<PathBuf> {
         None
@@ -68,6 +71,13 @@ impl ProfileDialogs for SystemProfileDialogs {
         rfd::FileDialog::new()
             .set_title("选择配置文件或旧版数据库和备份")
             .pick_file()
+    }
+
+    fn select_application(&self) -> Option<PathBuf> {
+        let dialog = rfd::FileDialog::new().set_title("选择应用程序");
+        #[cfg(windows)]
+        let dialog = dialog.add_filter("应用程序", &["exe"]);
+        dialog.pick_file()
     }
 
     #[cfg(windows)]

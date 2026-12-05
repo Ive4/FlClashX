@@ -34,6 +34,9 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconEvent},
 };
 use uuid::Uuid;
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
 
 use super::{RuntimeHost, exit_after, request_exit};
 
@@ -71,16 +74,29 @@ fn create_window(app: &AppHandle, session: &AttachedSession) -> tauri::Result<We
     let credential = serde_json::to_string(&session.credential)?;
     let builder = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
         .decorations(false)
+        .shadow(true)
         .visible(false)
         .initialization_script(format!(
             "Object.defineProperty(window,'__FLCLASH_VIEWER__',{{value:{credential}}});"
         ));
-    with_editor_pages(
+    let window = with_editor_pages(
         builder,
         app.state::<ViewerReadiness>().inner().clone(),
         Some(session.credential),
     )
-    .build()
+    .build()?;
+    if let Ok(hwnd) = window.hwnd() {
+        let preference = DWMWCP_ROUND;
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&raw const preference).cast(),
+                std::mem::size_of_val(&preference) as u32,
+            )
+        };
+    }
+    Ok(window)
 }
 
 fn create_tray(app: &AppHandle, background: BackgroundHost) -> Result<NativeTray, Box<dyn Error>> {

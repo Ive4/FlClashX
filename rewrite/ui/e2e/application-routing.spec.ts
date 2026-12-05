@@ -23,8 +23,12 @@ test('edits and applies desktop routing from both entry points', async ({ page }
   await expect(editor.getByRole('alert')).toBeVisible();
   await expect(search).toHaveValue('blocked.exe');
 
-  await search.fill('Notes');
-  await editor.getByRole('button', { name: /^Notes.exe/ }).click();
+  const select = editor.getByRole('button', { name: '选择应用程序' });
+  await select.click();
+  await expect(page.locator('html')).toHaveAttribute('data-application-picker', 'cancelled');
+  await expect(search).toHaveValue('blocked.exe');
+  await select.click();
+  await expect(search).toHaveValue('Notes.exe');
   await editor.getByLabel('分流方式').selectOption('reject');
   await editor.getByRole('button', { name: '保存', exact: true }).click();
   await expect(page.getByRole('heading', { name: '4 条规则' })).toBeVisible();
@@ -52,18 +56,16 @@ test('edits and applies desktop routing from both entry points', async ({ page }
   await expect(company).toBeVisible();
 
   await page.getByRole('link', { name: /^应用已保存的配置/ }).click();
-  const picker = page.getByRole('dialog', { name: '切换订阅' });
-  await picker.getByRole('button', { name: '应用配置' }).click();
-  await expect(picker.getByRole('status')).toHaveText('配置已应用');
-  const work = picker.getByRole('switch', { name: '启用工作网络' });
+  const daily = page.getByRole('article').filter({ hasText: '日常网络' });
+  await daily.getByRole('button', { name: '应用配置' }).click();
+  await expect(daily.getByRole('status')).toHaveText('配置已应用');
+  const work = page.getByRole('switch', { name: '启用工作网络' });
   await work.uncheck();
-  await picker.getByRole('button', { name: '关闭', exact: true }).click();
   await page.getByRole('main').getByRole('link', { name: '应用与分流', exact: true }).click();
   await expect(page.getByRole('button', { name: /企业微信.*目标不可用/ })).toBeVisible();
 
   await page.getByRole('link', { name: /^应用已保存的配置/ }).click();
   await work.check();
-  await picker.getByRole('button', { name: '关闭', exact: true }).click();
   await page.getByRole('main').getByRole('link', { name: '应用与分流', exact: true }).click();
   await expect(company).toBeVisible();
 

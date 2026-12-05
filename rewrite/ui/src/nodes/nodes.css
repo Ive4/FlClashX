@@ -77,20 +77,33 @@
   background-color: var(--ios-secondary);
 }
 
-.node-row {
-  display: flex;
-  min-inline-size: 0;
-  align-items: center;
-  padding-inline-end: 3px;
+.node-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 142px), 1fr));
+  gap: 8px;
+  list-style: none;
+  padding: 8px;
 }
 
-.node-row .node-option {
-  display: grid;
+.node-row {
+  position: relative;
+  display: flex;
+  min-inline-size: 0;
+}
+
+.node-option {
+  display: flex;
   flex: 1;
-  grid-template-columns: minmax(0, 1fr) minmax(0, max-content) 18px;
-  column-gap: 8px;
-  min-block-size: max(54px, var(--ios-hit));
-  padding-inline-end: 4px;
+  flex-direction: column;
+  justify-content: space-between;
+  min-inline-size: 0;
+  min-block-size: 84px;
+  gap: 6px;
+  padding: 10px;
+  border-radius: var(--ios-control-radius);
+  corner-shape: squircle;
+  background: color-mix(in srgb, var(--ios-secondary) 60%, var(--ios-card));
+  text-align: start;
 }
 
 .node-group-tools {
@@ -98,15 +111,12 @@
 }
 
 [data-density="compact"] .node-option {
-  min-block-size: var(--ios-hit);
-  padding-block: 4px;
+  min-block-size: 64px;
+  padding-block: 6px;
 }
 
 .node-option[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--ios-accent) 7%, var(--ios-card));
-}
-
-.node-option[aria-pressed="true"] .node-name {
+  background: color-mix(in srgb, var(--ios-accent) 14%, var(--ios-card));
   color: var(--ios-accent-label);
 }
 
@@ -118,7 +128,9 @@
   display: flex;
   align-items: baseline;
   gap: 6px;
+  padding-inline-end: 28px;
   min-inline-size: 0;
+  line-height: 1.25;
 }
 
 .node-name .ios-dot {
@@ -126,18 +138,28 @@
 }
 
 .node-name-text {
-  min-inline-size: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 
-.node-selected-indicator {
-  display: grid;
-  place-items: center;
+[data-density="compact"] .node-name-text {
+  -webkit-line-clamp: 1;
 }
 
-.node-latency {
-  justify-self: end;
-  max-inline-size: min(36vw, 9rem);
-  text-align: end;
-  overflow-wrap: anywhere;
+.node-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.node-row .node-more {
+  position: absolute;
+  inset-block-start: 2px;
+  inset-inline-end: 2px;
+  min-inline-size: 36px;
+  min-block-size: 36px;
 }

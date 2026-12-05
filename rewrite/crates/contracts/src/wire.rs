@@ -383,6 +383,7 @@ pub enum NativeAction {
     ScanQr {},
     ScanQrImage {},
     SelectFile {},
+    SelectApplication {},
     CopySubscriptionLink {
         id: ProfileId,
     },
@@ -671,6 +672,10 @@ pub enum NativeReply {
     },
     File {
         grant: Option<FileGrant>,
+    },
+    Application {
+        #[serde(rename = "applicationId")]
+        application_id: Option<String>,
     },
     SubscriptionLinkCopied {
         id: ProfileId,

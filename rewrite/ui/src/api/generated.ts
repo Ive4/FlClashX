@@ -79,6 +79,7 @@ export type UpdatePhase =
   | {
       kind: 'installing';
     };
+export type TunUnavailable = 'signedPackageRequired' | 'systemIntegrationUnavailable';
 export type ApplicationRoute =
   | {
       kind: 'profile';
@@ -661,6 +662,10 @@ export type NativeReply =
       kind: 'file';
     }
   | {
+      applicationId: string | null;
+      kind: 'application';
+    }
+  | {
       id: ProfileId;
       kind: 'subscriptionLinkCopied';
     }
@@ -1005,6 +1010,9 @@ export type NativeAction =
       kind: 'selectFile';
     }
   | {
+      kind: 'selectApplication';
+    }
+  | {
       id: ProfileId;
       kind: 'copySubscriptionLink';
     }
@@ -1141,6 +1149,7 @@ export interface Capabilities {
   subscriptionQrShare?: boolean;
   systemProxy: boolean;
   tun: boolean;
+  tunUnavailable?: TunUnavailable | null;
 }
 export interface RuntimeState {
   config: ActiveConfig;

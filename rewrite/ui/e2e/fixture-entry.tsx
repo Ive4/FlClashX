@@ -95,6 +95,10 @@ function initialSnapshot(): AppSnapshot {
         },
       };
     }
+    case 'tunNeedsSignedPackage': return {
+      ...disconnected,
+      capabilities: { ...disconnected.capabilities, tun: false, tunUnavailable: 'signedPackageRequired' },
+    };
     case 'portConflict':
     case 'windowsProxyChoice': return {
       ...disconnected,
@@ -1191,6 +1195,12 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       throw contractError('unsupported_config');
     }
     case 'native':
+      if (applicationRouting && action.action.kind === 'selectApplication') {
+        const dataset = document.documentElement.dataset;
+        const applicationId = dataset.applicationPicker === 'cancelled' ? 'Notes.exe' : null;
+        dataset.applicationPicker = applicationId ? 'selected' : 'cancelled';
+        return { kind: 'native', reply: { kind: 'application', applicationId } };
+      }
       if (fixtureName === 'profileTransfer' && action.action.kind === 'showSubscriptionQr') {
         const { id } = action.action;
         if (id !== subscriptionSchedule.id) throw contractError('validation_failed');

@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Globe, Pencil, Plus, ShieldCheck, SlidersHorizontal } from 'lucide-react';
+import { ChevronRight, Globe, Pencil, Plus, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import { memo, type ReactNode, useState } from 'react';
 import { Link } from 'react-router';
 
@@ -9,8 +9,7 @@ import { Card } from '../components/ui/card';
 import { IosGroupedSection, IosGroupLink, IosGroupTile, LatencyBadge } from '../components/ui/ios-grouped';
 import { IosSheet } from '../components/ui/ios-sheet';
 import { Switch } from '../components/ui/switch';
-import { ProfilePicker, profileListRequest } from '../profiles/ProfilePicker';
-import { currentProfileId, skippedProfileIssues } from '../profiles/profile-activation';
+import { currentProfileId, profileListRequest, skippedProfileIssues } from '../profiles/profile-activation';
 import { outboundLabel } from '../records/connection-outbound';
 import { applicationRuleCountLabel, ModeTile, TunTile, useSettingsView } from '../settings/SettingsControls';
 import { PageTitle } from '../shell/AppShell';
@@ -31,11 +30,11 @@ const recentRequest = {
 } satisfies ReadRequest;
 
 function ConnectionCard({
-  snapshot, connection, enabled, localProxy, route, profilePicker, tunControl, setup, onOpenPicker,
+  snapshot, connection, enabled, localProxy, route, profileLink, tunControl, setup,
 }: {
   snapshot: AppSnapshot; connection: ConnectionActions; enabled: boolean; localProxy: string | undefined;
-  route: { to: string; label: string }; profilePicker: ReactNode; tunControl: ReactNode;
-  setup: 'import' | 'select' | 'apply' | undefined; onOpenPicker: () => void;
+  route: { to: string; label: string }; profileLink: ReactNode; tunControl: ReactNode;
+  setup: 'import' | 'select' | 'apply' | undefined;
 }) {
   const [systemProxy, setSystemProxy] = useState(false);
   const [takeoverOpen, setTakeoverOpen] = useState(false);
@@ -86,11 +85,11 @@ function ConnectionCard({
             <Link to="/profiles/import"><Plus className="size-4" aria-hidden="true" />添加订阅</Link>
           </Button>
         ) : setup && (
-          <Button variant="plain" aria-haspopup="dialog" disabled={!enabled} onClick={onOpenPicker}>
-            {setup === 'apply' ? '应用配置' : '选择订阅'}
+          <Button asChild variant="plain">
+            <Link to="/profiles?from=home">{setup === 'apply' ? '应用配置' : '选择配置'}</Link>
           </Button>
         )}
-      config={profilePicker}
+      config={profileLink}
       mode={modeLabels[core.mode]}
       note={status.detail !== modeLabels[core.mode] && !configIssue && !(portConflict && connection.error)
         && <span className="ios-detail" role={portConflict ? 'alert' : undefined}>{status.detail}</span>}
@@ -229,10 +228,8 @@ export function HomePage({
   client: AppClient; feed: RuntimeFeed; connection: ConnectionActions; retry: () => void;
   reconnect: ApplyReceipt | undefined; onTunReconnect: (receipt: ApplyReceipt | undefined) => void;
 }) {
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [layoutOpen, setLayoutOpen] = useState(false);
   const [layout, setLayout] = useState(readDashboardLayout);
-  const [profileReads, setProfileReads] = useState(0);
   const { snapshot, samples } = feed;
   const config = snapshot?.state.config;
   const core = snapshot?.state.core;
@@ -249,7 +246,7 @@ export function HomePage({
   const runtimeScope = session && (node || listening) ? JSON.stringify([session, config?.runningRevision, node]) : null;
   const profileScope = session ? JSON.stringify([session, config?.savedRevision, config?.runningRevision]) : null;
   const runtime = useAppRead(client, runtimeRequest, runtimeScope, { enabled, interval: 15_000 });
-  const profiles = useAppRead(client, profileListRequest, profileScope, { enabled, refresh: profileReads });
+  const profiles = useAppRead(client, profileListRequest, profileScope, { enabled });
   const recent = useAppRead(client, recentRequest, session, { enabled, interval: 15_000 });
   const detail = runtime.kind === 'success' && runtime.reply.kind === 'runtime' ? runtime.reply.detail : null;
   const localProxy = listening && detail?.state.config.runningRevision === config?.runningRevision
@@ -267,7 +264,7 @@ export function HomePage({
   const picked = list?.profiles.find((profile) => profile.id === pickerId);
   const profileLabel = picked?.label ?? (pickerId
     ? (profiles.kind === 'loading' ? '正在读取订阅' : '当前订阅')
-    : '切换订阅');
+    : '查看配置');
   const activeIds = config?.activeSourceIds ?? [];
   const activeName = list?.profiles.find((profile) => profile.id === activeId)?.label;
   const extraProfiles = activeIds.length - 1;
@@ -328,18 +325,20 @@ export function HomePage({
         {snapshot && (
           <>
             <ConnectionCard snapshot={snapshot} connection={connection} enabled={enabled} localProxy={localProxy}
-              route={route} setup={setup} onOpenPicker={() => setPickerOpen(true)}
-              tunControl={snapshot.capabilities.tun && <TunTile key={snapshot.cursor.sessionId} client={client}
-                session={snapshot.cursor.sessionId} enabled={enabled} supported status={snapshot.state.takeover.tun}
+              route={route} setup={setup}
+              tunControl={(snapshot.capabilities.tun || snapshot.capabilities.tunUnavailable) && <TunTile
+                key={snapshot.cursor.sessionId} client={client} session={snapshot.cursor.sessionId} enabled={enabled}
+                supported={snapshot.capabilities.tun} unavailable={snapshot.capabilities.tunUnavailable}
+                status={snapshot.state.takeover.tun}
                 reconnect={reconnect} onReconnect={onTunReconnect} />}
-              profilePicker={
-                <Button variant="plain" className="ui-config-picker"
-                  aria-label={picked ? `当前订阅，${profileLabel}` : profileLabel}
-                  aria-haspopup="dialog" aria-expanded={pickerOpen} onClick={() => setPickerOpen(true)}>
-                  <span className="ios-detail">配置</span>
-                  <span className="ui-config-name" title={profileLabel}>
-                    {profileLabel}<ChevronDown className="size-4 shrink-0" aria-hidden="true" />
-                  </span>
+              profileLink={
+                <Button asChild variant="plain" className="ui-config-picker">
+                  <Link to="/profiles?from=home" aria-label={picked ? `当前订阅，${profileLabel}` : profileLabel}>
+                    <span className="ios-detail">配置</span>
+                    <span className="ui-config-name" title={profileLabel}>
+                      {profileLabel}<ChevronRight className="size-4 shrink-0" aria-hidden="true" />
+                    </span>
+                  </Link>
                 </Button>
               }
             />
@@ -375,9 +374,6 @@ export function HomePage({
           </>
         )}
       </div>
-      {pickerOpen && <ProfilePicker key={session} client={client} list={list} config={config} enabled={enabled}
-        onClose={() => setPickerOpen(false)} onSaved={() => setProfileReads((value) => value + 1)}
-      />}
       {layoutOpen && <DashboardLayout cards={layout} onSave={updateLayout} onClose={() => setLayoutOpen(false)} />}
     </>
   );

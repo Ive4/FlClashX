@@ -1,4 +1,4 @@
-import { ArrowDownUp, CloudDownload, Ellipsis, Pencil, Plus } from 'lucide-react';
+import { ArrowDownUp, Ellipsis, Plus } from 'lucide-react';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 
@@ -11,14 +11,14 @@ import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { StatusDot } from '../components/ui/ios-grouped';
 import { IosSheet } from '../components/ui/ios-sheet';
+import { Switch } from '../components/ui/switch';
 import { useContextPress } from '../components/ui/use-context-press';
 import { PageTitle } from '../shell/AppShell';
 import { byteLabel } from '../shell/byte-label';
 import { connectionConfigIssue, errorMessage, profileScriptError, profileSourceError } from '../shell/errors';
 import { useAppRead } from '../shell/use-app-read';
-import { DocumentBadge, FolderButton, FolderGroup } from '../components/ui';
+import { DocumentBadge } from '../components/ui';
 import { ProfileExportSheet } from './ProfileExportSheet';
-import { ProfilePicker, profileListRequest } from './ProfilePicker';
 import { ProfileListSheet, type ProfileListEdit } from './ProfileListSheet';
 import { ProfileStructuredSheet, profileSectionOrder, profileSections, type ProfileSection } from './ProfileStructuredSheet';
 import { ProfilePreviewSheet } from './ProfilePreviewSheet';
@@ -26,7 +26,7 @@ import { SubscriptionScheduleSheet } from './SubscriptionScheduleSheet';
 import { SubscriptionQrSheet } from './SubscriptionQrSheet';
 import { SubscriptionRepairSheet } from './SubscriptionRepairSheet';
 import { authorizeRuleProvider } from './authorize-rule-provider';
-import { currentProfileId, skippedProfileIssues } from './profile-activation';
+import { currentProfileId, profileListRequest, skippedProfileIssues } from './profile-activation';
 import { wellFormedProfileText } from './profile-edit';
 import { useProfileDocument } from './use-profile-document';
 
@@ -371,13 +371,14 @@ export const ProfilesPage = memo(function ProfilesPage({
   client, session, enabled, config, subscriber, canCopyLink, canShareQr,
 }: { client: AppClient; session: SessionId | null; enabled: boolean; config: ActiveConfig | undefined; subscriber: number;
   canCopyLink: boolean; canShareQr: boolean }) {
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const from = params.get('from');
   const resourceProfile = params.get('profile');
   const resourcesBack = resourceProfile
     ? `/settings/resources?profile=${encodeURIComponent(resourceProfile)}` : '/settings/resources';
   const [reload, setReload] = useState(0);
-  const [picker, setPicker] = useState(from === 'rules' || from === 'resources' || from === 'restore');
+  const [activationPending, setActivationPending] = useState(false);
+  const activationInFlight = useRef(false);
   const [editing, setEditing] = useState<ProfileSummary>();
   const [menu, setMenu] = useState<ProfileSummary>();
   const [listAction, setListAction] = useState<{ session: SessionId; edit: ProfileListEdit }>();
@@ -396,11 +397,11 @@ export const ProfilesPage = memo(function ProfilesPage({
   const loadedList = read.kind === 'success' && read.reply.kind === 'profiles' && read.reply.reply.kind === 'list'
     ? read.reply.reply.list : null;
   const list = savedList?.session === session && savedList.before === loadedList ? savedList.list : loadedList;
-  const source = params.get('source');
-  const remoteIds = useMemo(() => list?.subscriptionSchedules
-    ? new Set(list.subscriptionSchedules.map(({ id }) => id)) : undefined, [list]);
-  const visibleProfiles = list?.profiles.filter(({ id }) =>
-    !remoteIds || (source !== 'remote' && source !== 'local') || remoteIds.has(id) === (source === 'remote'));
+  const remoteIds = useMemo(() => new Set(list?.subscriptionSchedules?.map(({ id }) => id)), [list]);
+  const primaryId = list?.enabledIds[0];
+  const savedRevision = config?.savedRevision;
+  const appliedRevision = config?.runningRevision ?? config?.latestApply?.savedRevision;
+  const canApply = !!savedRevision && savedRevision !== appliedRevision;
   const subscriptionUsage = useMemo(() => new Map(list?.subscriptionUsage?.map((entry) => [entry.id, entry])), [list]);
   const menuSchedule = menu && list?.subscriptionSchedules?.find((schedule) => schedule.id === menu.id);
   const currentId = currentProfileId(config);
@@ -425,6 +426,49 @@ export const ProfilesPage = memo(function ProfilesPage({
 
   function openListEdit(edit: ProfileListEdit) {
     if (session) setListAction({ session, edit });
+  }
+
+  async function changeActivation(profile: ProfileSummary, action: 'enable' | 'disable' | 'primary' | 'apply') {
+    if (!enabled || !session || !loadedList || !list || activationInFlight.current) return;
+    activationInFlight.current = true;
+    setActivationPending(true);
+    const { id } = profile;
+    try {
+      let notice: Feedback;
+      if (action === 'apply') {
+        if (!savedRevision || !canApply || id !== primaryId) return;
+        const result = await client.write({
+          requestId: newRequestId(), action: { kind: 'profiles', action: {
+            kind: 'apply', revision: savedRevision, expected: config?.runningRevision ?? savedRevision,
+          } },
+        });
+        if (result.kind !== 'profiles' || result.reply.kind !== 'apply') return;
+        const { receipt } = result.reply;
+        if (receipt.issues.length && receipt.savedRevision !== receipt.runningRevision) {
+          notice = { message: errorMessage(receipt.issues[0]), error: true };
+        } else if (receipt.issues.length) {
+          notice = { message: skippedProfileIssues(receipt).size ? '部分订阅未生效' : '配置已应用，有警告' };
+        } else {
+          notice = { message: receipt.runningRevision === savedRevision ? '配置已应用' : '配置将在下次连接时使用' };
+        }
+      } else {
+        const otherIds = list.enabledIds.filter((item) => item !== id);
+        const ids = action === 'primary' ? [id, ...otherIds] : action === 'enable' ? [...otherIds, id] : otherIds;
+        const result = await client.write({
+          requestId: newRequestId(), action: { kind: 'profiles', action: { kind: 'setEnabled', ids } },
+        });
+        if (result.kind !== 'profiles' || result.reply.kind !== 'setEnabled') return;
+        setSavedList({ session, before: loadedList, list: result.reply.list });
+        notice = { message: action === 'primary' ? '已设为主配置' : action === 'enable' ? '已启用' : '已停用' };
+      }
+      setFeedback((current) => new Map([...current, [id, notice]]));
+      refreshList();
+    } catch (reason) {
+      setFeedback((current) => new Map([...current, [id, { message: errorMessage(reason), error: true }]]));
+    } finally {
+      activationInFlight.current = false;
+      setActivationPending(false);
+    }
   }
 
   async function refreshProfile(profile: ProfileSummary) {
@@ -483,43 +527,29 @@ export const ProfilesPage = memo(function ProfilesPage({
     <>
       <PageTitle back={from === 'home' ? { to: '/home', label: '仪表盘' }
         : from === 'rules' ? { to: '/settings/rules', label: '应用与分流' }
-          : from === 'resources' ? { to: resourcesBack, label: '资源' } : undefined}
-        actions={<Button asChild variant="plain"><Link to="/profiles/import">
-        <Plus className="size-5 shrink-0" aria-hidden="true" />添加订阅
-      </Link></Button>}>配置资料库</PageTitle>
+          : from === 'resources' ? { to: resourcesBack, label: '资源' }
+            : from === 'restore' ? { to: '/settings/legacy-restore', label: '旧版迁移' } : undefined}
+        actions={<>
+          {list && <Button variant="icon" aria-label="订阅排序" aria-haspopup="dialog"
+            disabled={!enabled || activationPending || list.profiles.length < 2}
+            onClick={() => openListEdit({ kind: 'sort', profiles: list.profiles })}>
+            <ArrowDownUp className="size-5" aria-hidden="true" />
+          </Button>}
+          <Button asChild variant="plain"><Link to="/profiles/import">
+            <Plus className="size-5 shrink-0" aria-hidden="true" />添加订阅
+          </Link></Button>
+        </>}>配置</PageTitle>
       <div className="ios-stack">
         {list?.profiles.length ? (
           <>
-            {remoteIds && <FolderGroup label="配置来源分类">
-              {(['remote', 'local'] as const).map((kind) => (
-                <FolderButton key={kind} selected={source === kind}
-                  label={kind === 'remote' ? '订阅' : '本地配置'} tone={kind === 'remote' ? 'accent' : 'neutral'}
-                  detail={`${kind === 'remote' ? remoteIds.size : list.profiles.length - remoteIds.size} 份来源`}
-                  onClick={() => {
-                    const next = new URLSearchParams(params);
-                    if (source === kind) next.delete('source');
-                    else next.set('source', kind);
-                    setParams(next, { replace: true });
-                  }} />
-              ))}
-            </FolderGroup>}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="ios-section-title m-0">配置来源</h2>
-              <div className="flex items-center gap-1">
-                <Button variant="icon" aria-label="订阅排序" aria-haspopup="dialog" disabled={!enabled || list.profiles.length < 2}
-                  onClick={() => openListEdit({ kind: 'sort', profiles: list.profiles })}>
-                  <ArrowDownUp className="size-5" aria-hidden="true" />
-                </Button>
-                <Button variant="plain" aria-haspopup="dialog" onClick={() => setPicker(true)}>切换订阅</Button>
-              </div>
-            </div>
-            {!visibleProfiles?.length && <p className="ios-detail">此分类暂无配置</p>}
-            {visibleProfiles?.map((profile) => {
+            {list.profiles.map((profile) => {
               const status = feedback.get(profile.id);
               const issue = skippedIssues.get(profile.id);
               const usage = subscriptionUsage.get(profile.id);
               const current = profile.id === currentId;
               const busy = pending.has(profile.id);
+              const primary = primaryId === profile.id;
+              const checked = list.enabledIds.includes(profile.id);
               return (
                 <article className="ios-card ios-context-target px-4 pt-2 pb-3" key={profile.id} {...bindContext(profile)}>
                   <div className="flex min-w-0 items-center gap-2">
@@ -530,23 +560,23 @@ export const ProfilesPage = memo(function ProfilesPage({
                       onClick={() => setMenu(profile)}
                     ><Ellipsis className="size-5" aria-hidden="true" /></Button>
                   </div>
-                  <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
+                  <div className="mt-2 flex min-h-8 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                     {current && <span className="ios-badge text-accent"><StatusDot tone={enabled ? 'success' : 'neutral'} />当前使用</span>}
-                    <span className="ios-detail">{profile.format === 'yaml' ? 'YAML' : '节点列表'}</span>
+                    {primary && !current && <span className="ios-badge text-accent">主配置</span>}
+                    <span className="ios-detail">{remoteIds.has(profile.id) ? '订阅' : '本地配置'}
+                      {profile.format === 'proxyList' && ' · 节点列表'}</span>
+                    <Switch className="ml-auto" aria-label={`启用${profile.label}`} checked={checked}
+                      disabled={!enabled || activationPending || busy}
+                      onCheckedChange={(value) => void changeActivation(profile, value ? 'enable' : 'disable')} />
                   </div>
                   {usage && <SubscriptionUsage usage={usage} />}
                   {issue && <p className="mt-2 text-error">{connectionConfigIssue(issue)?.detail ?? profileSourceError(issue)}</p>}
                   {status && <p className={status.error ? 'mt-2 text-error' : 'ios-detail mt-2'} role={status.error ? 'alert' : 'status'}>
                     {status.message}
                   </p>}
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    <Button variant="plain" className="-ml-2" disabled={!enabled || busy} onClick={() => void refreshProfile(profile)}>
-                      <CloudDownload className="size-4 shrink-0" aria-hidden="true" />更新
-                    </Button>
-                    <Button variant="plain" disabled={!enabled || busy} aria-haspopup="dialog" onClick={() => edit(profile)}>
-                      <Pencil className="size-4 shrink-0" aria-hidden="true" />编辑
-                    </Button>
-                  </div>
+                  {primary && canApply && <Button variant="outline" className="mt-2"
+                    disabled={!enabled || activationPending || busy}
+                    onClick={() => void changeActivation(profile, 'apply')}>应用配置</Button>}
                 </article>
               );
             })}
@@ -576,6 +606,10 @@ export const ProfilesPage = memo(function ProfilesPage({
       {menu && (
         <IosSheet title={menu.label} onClose={() => setMenu(undefined)}>
           <div className="ios-card ios-list">
+            {menu.id !== primaryId && <button className="ios-tile ios-interactive text-accent" type="button"
+              disabled={!enabled || activationPending || pending.has(menu.id)}
+              onClick={() => { void changeActivation(menu, 'primary'); setMenu(undefined); }}
+            >设为主配置</button>}
             <button
               className="ios-tile ios-interactive text-accent" type="button"
               disabled={!enabled || pending.has(menu.id)}
@@ -644,10 +678,6 @@ export const ProfilesPage = memo(function ProfilesPage({
       {listEdit && <ProfileListSheet key={session} edit={listEdit} client={client} enabled={enabled}
         active={deletingActive} applied={deletingApplied} onSaved={finishListEdit}
         onClose={() => setListAction(undefined)} onReload={() => { setListAction(undefined); refreshList(); }} />}
-      {picker && <ProfilePicker
-        client={client} list={list} config={config} enabled={enabled}
-        onClose={() => setPicker(false)} onSaved={refreshList}
-      />}
     </>
   );
 });

@@ -143,12 +143,13 @@ export function ReconnectSheet({
 }
 
 export const TunTile = memo(function TunTile({
-  client, session, enabled, supported, status, reconnect, onReconnect,
+  client, session, enabled, supported, unavailable, status, reconnect, onReconnect,
 }: {
   client: AppClient;
   session: SessionId;
   enabled: boolean;
   supported: boolean;
+  unavailable?: AppSnapshot['capabilities']['tunUnavailable'];
   status: AppSnapshot['state']['takeover']['tun'];
   reconnect: ApplyReceipt | undefined;
   onReconnect: (receipt: ApplyReceipt | undefined) => void;
@@ -158,17 +159,21 @@ export const TunTile = memo(function TunTile({
   const observedOn = status === 'on';
   const configuredOn = view.settings?.network.tun ?? observedOn;
   const [showReconnect, setShowReconnect] = useState(false);
-  const detail = !supported ? '此设备不支持 TUN' : reconnect ? '待重新连接'
-    : view.read.kind === 'error' ? '暂无法读取 TUN 设置'
-      : configuredOn && status === 'off' ? '下次连接时接管系统流量'
-        : `接管系统流量 · ${takeoverStatusLabels[status]}`;
+  const detail = unavailable === 'signedPackageRequired' ? '请安装支持 TUN 的 Windows 签名安装包。'
+    : unavailable === 'systemIntegrationUnavailable' ? 'Windows 系统接管初始化失败，请重启应用后重试。'
+      : !supported ? '当前宿主未提供 TUN'
+        : reconnect ? '已保存，重新连接后生效'
+          : view.read.kind === 'error' ? '暂无法读取 TUN 设置'
+            : configuredOn && status === 'off' ? '下次连接时接管系统流量'
+              : `接管系统流量 · ${takeoverStatusLabels[status]}`;
 
   async function change(tun: boolean) {
     if (!view.settings) return;
     const saved = await view.save({ network: { tun } });
-    if (saved?.effect === 'reconnectRequired') {
-      onReconnect(saved);
-      setShowReconnect(true);
+    if (saved) {
+      const needsReconnect = saved.effect === 'reconnectRequired';
+      onReconnect(needsReconnect ? saved : undefined);
+      setShowReconnect(needsReconnect);
     }
   }
 
@@ -190,8 +195,8 @@ export const TunTile = memo(function TunTile({
         trailing={(
           <Switch
             aria-labelledby={labelId}
-            checked={reconnect ? observedOn : configuredOn}
-            disabled={!enabled || !supported || !view.settings || view.pending || !!reconnect || status === 'applying'}
+            checked={configuredOn}
+            disabled={!enabled || !supported || !view.settings || view.pending || status === 'applying'}
             onCheckedChange={(value) => void change(value)}
           />
         )}

@@ -912,9 +912,11 @@ fn imported_title_uses_file_metadata_then_response_metadata_and_keeps_fallbacks(
     let store =
         ProfileStore::open(&temp.path().join("profiles.sqlite"), io.clone(), codec()).unwrap();
 
-    let mut from_file = download(
-        b"# exported subscription\n\n# Profile-Title: File title\nrules: ['MATCH,DIRECT']",
-    );
+    let mut from_file = download(b"profile-title: File title\nrules: ['MATCH,DIRECT']");
+    let grant = FileGrant(request(2).0);
+    let path = temp.path().join("generic.yaml");
+    std::fs::write(&path, "title: 本地配置名称\nrules: ['MATCH,DIRECT']").unwrap();
+    io.grants.lock().unwrap().insert(grant.clone(), path);
     from_file.profile_title = Some("Response title".into());
     io.queue(ALPHA, Ok(from_file));
 
@@ -930,9 +932,12 @@ fn imported_title_uses_file_metadata_then_response_metadata_and_keeps_fallbacks(
     io.queue(invalid_url, Ok(unusable));
 
     let result = store
-        .import(request(1), vec![url(ALPHA), url(BETA), url(invalid_url)])
+        .import(
+            request(1),
+            vec![url(ALPHA), url(BETA), url(invalid_url), ImportItem::File { grant }],
+        )
         .unwrap();
-    let expected_labels = ["File title", "港湾", "fallback.yaml"];
+    let expected_labels = ["File title", "港湾", "fallback.yaml", "本地配置名称"];
     assert_eq!(result.len(), expected_labels.len());
     for (item, expected) in result.iter().zip(expected_labels) {
         assert_eq!(item.status, ImportStatus::Imported);

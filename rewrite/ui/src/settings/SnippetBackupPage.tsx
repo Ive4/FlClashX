@@ -9,7 +9,7 @@ import type {
 import { Button } from '../components/ui/button';
 import { IosGroupedSection, IosGroupLink } from '../components/ui/ios-grouped';
 import { IosSheet } from '../components/ui/ios-sheet';
-import { profileListRequest } from '../profiles/ProfilePicker';
+import { profileListRequest } from '../profiles/profile-activation';
 import { PageTitle } from '../shell/AppShell';
 import { errorMessage } from '../shell/errors';
 import { useAppRead } from '../shell/use-app-read';

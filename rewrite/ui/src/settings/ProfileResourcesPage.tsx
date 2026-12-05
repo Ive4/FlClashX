@@ -5,7 +5,7 @@ import type { AppClient } from '../api/bridge';
 import type { ProfileId, ReadRequest, ResourceKind, SessionId } from '../api/generated';
 import { Button } from '../components/ui/button';
 import { IosGroupedSection, IosGroupLink, IosGroupTile } from '../components/ui/ios-grouped';
-import { profileListRequest } from '../profiles/ProfilePicker';
+import { profileListRequest } from '../profiles/profile-activation';
 import { ProfileEditSheet } from '../profiles/ProfilesPage';
 import { PageTitle } from '../shell/AppShell';
 import { errorMessage } from '../shell/errors';

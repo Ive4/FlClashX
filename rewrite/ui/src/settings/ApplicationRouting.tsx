@@ -2,7 +2,7 @@ import { ChevronRight, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 
-import type { AppClient } from '../api/bridge';
+import { newRequestId, type AppClient } from '../api/bridge';
 import type {
   ActiveConfig, ApplicationRef, ApplicationRoute, ApplicationRule, Capabilities, GroupCandidate, GroupRef, ProfileRevision,
   ReadRequest, SessionId,
@@ -10,8 +10,9 @@ import type {
 import { Button } from '../components/ui/button';
 import { IosGroupLink, IosGroupedSection, IosGroupTile } from '../components/ui/ios-grouped';
 import { IosSheet } from '../components/ui/ios-sheet';
-import { profileListRequest } from '../profiles/ProfilePicker';
+import { profileListRequest } from '../profiles/profile-activation';
 import { PageTitle } from '../shell/AppShell';
+import { errorMessage } from '../shell/errors';
 import { useAppRead } from '../shell/use-app-read';
 import { applicationRuleCountLabel, useSettingsView } from './SettingsControls';
 
@@ -85,8 +86,9 @@ type Edit = Draft & { revision: ProfileRevision };
 type GroupChoices = { id: string; label: string; groups: GroupRef[] };
 
 function RuleEditor({
-  edit, choices, known, catalog, pending, loading, error, onSave, onRemove, onClose,
+  client, edit, choices, known, catalog, pending, loading, error, onSave, onRemove, onClose,
 }: {
+  client: AppClient;
   edit: Edit;
   choices: GroupChoices[];
   known: Set<string>;
@@ -108,11 +110,29 @@ function RuleEditor({
   const [auto, setAuto] = useState(current?.route.kind === 'group' && current.route.target.kind === 'automatic');
   const [remove, setRemove] = useState(false);
   const [localError, setLocalError] = useState('');
+  const [selecting, setSelecting] = useState(false);
   const first = chosen[0];
   const groups = choices.flatMap((choice) => choice.groups);
   const names = new Map<string, number>();
   for (const group of groups) names.set(group.name, (names.get(group.name) ?? 0) + 1);
   const visible = catalog.filter((item) => item.toLocaleLowerCase().includes(name.toLocaleLowerCase())).slice(0, 8);
+
+  async function selectApplication() {
+    setSelecting(true);
+    setLocalError('');
+    try {
+      const result = await client.write({
+        requestId: newRequestId(), action: { kind: 'native', action: { kind: 'selectApplication' } },
+      });
+      if (result.kind === 'native' && result.reply.kind === 'application' && result.reply.applicationId) {
+        setName(result.reply.applicationId);
+      }
+    } catch (reason) {
+      setLocalError(errorMessage(reason));
+    } finally {
+      setSelecting(false);
+    }
+  }
 
   function choose(group: GroupRef, checked = true) {
     const candidate = { group, nodeNameFilter: null };
@@ -163,7 +183,10 @@ function RuleEditor({
           </div>
         </div>
       ) : (
-        <fieldset className="ios-stack min-w-0" disabled={pending}>
+        <fieldset className="ios-stack min-w-0" disabled={pending || selecting}>
+          {!current && <Button variant="outline" onClick={() => void selectApplication()}>
+            {selecting ? '正在选择应用' : '选择应用程序'}
+          </Button>}
           {!current && <label className="grid gap-1">
             <span className="ios-detail">进程名称或完整路径</span>
             <input className="ios-field w-full" type="search" value={name} maxLength={1024}
@@ -386,7 +409,7 @@ export function ApplicationRulesPage({
           <Link className="text-accent underline" to="/records?feed=recent">请求记录</Link>。
         </p>
       </div>
-      {edit && <RuleEditor edit={edit} choices={choices} known={known} catalog={catalog}
+      {edit && <RuleEditor client={client} edit={edit} choices={choices} known={known} catalog={catalog}
         pending={view.pending} loading={groupRead.kind === 'loading'}
         error={error ?? view.error} onSave={(rule) => void update(rule)} onRemove={() => void update()}
         onClose={() => { if (!view.pending) setEdit(null); }} />}

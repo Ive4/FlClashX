@@ -217,6 +217,8 @@ pub struct Capabilities {
     pub desktop_app_routes: bool,
     pub system_proxy: bool,
     pub tun: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tun_unavailable: Option<TunUnavailable>,
     pub managed_per_app_vpn: bool,
     pub android_package_lists: bool,
     pub qr_image_import: bool,
@@ -226,6 +228,13 @@ pub struct Capabilities {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub subscription_qr_share: bool,
     pub background_controls: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TunUnavailable {
+    SignedPackageRequired,
+    SystemIntegrationUnavailable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

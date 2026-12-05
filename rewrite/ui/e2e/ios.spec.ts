@@ -9,6 +9,11 @@ async function capture(page: Page, filename: string) {
   if (directory) await page.screenshot({ path: join(directory, filename) });
 }
 
+async function openProfileEditor(page: Page) {
+  await page.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '编辑', exact: true }).click();
+}
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('flclashx.disclaimer', '1'));
 });
@@ -73,6 +78,11 @@ test('tests and selects nodes within the chosen source even when group names mat
   const hongKong = page.getByRole('button', { name: /^香港 01/ });
   await primary.click();
   await expect(hongKong).toHaveAttribute('aria-pressed', 'true');
+  const firstCard = await hongKong.boundingBox();
+  const secondCard = await page.getByRole('button', { name: /^香港 02/ }).boundingBox();
+  expect(firstCard).not.toBeNull();
+  expect(secondCard?.y).toBe(firstCard?.y);
+  expect(secondCard?.x).toBeGreaterThan((firstCard?.x ?? 0) + (firstCard?.width ?? 0));
   const unknownDelay = page.getByRole('button', { name: /^香港 04/ });
   await expect(unknownDelay.getByText('—', { exact: true })).toBeVisible();
   await expect(page.getByText('32 ms', { exact: true })).toHaveCSS('font-variant-numeric', 'tabular-nums');
@@ -116,7 +126,7 @@ test('persists node display preferences and locates the actual selection at 390p
   const options = page.getByRole('dialog', { name: '代理显示设置' });
   await options.getByLabel('布局').selectOption('expanded');
   await options.getByLabel('排序').selectOption('delay');
-  await options.getByLabel('列表尺寸').selectOption('compact');
+  await options.getByLabel('卡片尺寸').selectOption('compact');
   await options.getByRole('switch', { name: '隐藏无测速结果的节点' }).check();
   await options.getByRole('button', { name: '保存' }).click();
 
@@ -209,7 +219,7 @@ test('requests a mode change through the host and confirms a TUN reconnect separ
   await page.getByRole('link', { name: '设置', exact: true }).click();
   await page.getByRole('link', { name: '仪表盘', exact: true }).click();
   await takeover.click();
-  await expect(tun).toBeChecked();
+  await expect(tun).not.toBeChecked();
   await page.getByRole('button', { name: '重新连接', exact: true }).click();
   await reconnect.getByRole('button', { name: '重新连接', exact: true }).click();
   await expect(root).toHaveAttribute('data-settings-command', 'confirmReconnect');
@@ -217,49 +227,45 @@ test('requests a mode change through the host and confirms a TUN reconnect separ
   await expect(tun).not.toBeChecked();
 });
 
-test('opens the subscription picker and sends the source selection through the host', async ({ page }) => {
+test('makes a configuration primary and applies it from its own card', async ({ page }) => {
   await page.setViewportSize({ width: 440, height: 956 });
   await page.goto('/home?fixture=start');
-  const capsule = page.getByRole('button', { name: '当前订阅，青屿网络' });
-  await capsule.click();
-  const picker = page.getByRole('dialog', { name: '切换订阅' });
-  await expect(picker.getByRole('button', { name: /星河网络/ })).toBeVisible();
-  await capture(page, 'ios-subscription-picker-440x956.png');
-  await page.keyboard.press('Escape');
-  await expect(picker).toHaveCount(0);
-  await expect(capsule).toBeFocused();
-
-  await capsule.click();
-  await picker.getByRole('button', { name: /星河网络/ }).click();
+  await page.getByRole('link', { name: '当前订阅，青屿网络' }).click();
+  const secondary = page.getByRole('article').filter({ hasText: '星河网络' });
+  await secondary.getByRole('button', { name: '更多操作，星河网络' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '设为主配置' }).click();
   const root = page.locator('html');
   await expect(root).toHaveAttribute('data-profile-command', 'setEnabled');
   await expect(root).toHaveAttribute('data-profile-target', secondaryId);
-  await expect(capsule).toBeVisible();
-  await picker.getByRole('button', { name: '应用配置' }).click();
+  await expect(secondary.getByRole('switch')).toBeChecked();
+  await secondary.getByRole('button', { name: '应用配置' }).click();
   await expect(root).toHaveAttribute('data-profile-command', 'apply');
-  await expect(picker.getByText('配置将在下次连接时使用', { exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: '当前订阅，星河网络' })).toBeVisible();
+  await expect(secondary.getByRole('status')).toHaveText('配置将在下次连接时使用');
+  await page.getByRole('navigation').getByRole('link', { name: '仪表盘', exact: true }).click();
+  await expect(page.getByRole('link', { name: '当前订阅，星河网络' })).toBeVisible();
 });
 
 test('shows a saved selection while stopped and clears it when applied', async ({ page }) => {
   await page.goto('/home?fixture=start');
   const pending = page.getByText('配置已保存，待应用', { exact: true });
   await expect(pending).toHaveCount(0);
-  await page.getByRole('button', { name: '当前订阅，青屿网络' }).click();
-  const picker = page.getByRole('dialog', { name: '切换订阅' });
-  const enabled = picker.getByRole('switch', { name: '启用青屿网络' });
+  await page.getByRole('link', { name: '当前订阅，青屿网络' }).click();
+  const enabled = page.getByRole('switch', { name: '启用青屿网络' });
   await expect(enabled).toBeChecked();
-  await enabled.click();
+  await enabled.uncheck();
   await expect(enabled).not.toBeChecked();
+  await page.getByRole('navigation').getByRole('link', { name: '仪表盘', exact: true }).click();
   await expect(pending).toBeVisible();
-  await enabled.click();
+  await page.getByRole('navigation').getByRole('link', { name: '配置', exact: true }).click();
+  await enabled.check();
   await expect(enabled).toBeChecked();
-  await expect(picker.getByRole('button', { name: '星河网络', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await picker.getByRole('button', { name: '应用配置' }).click();
-  await expect(picker.getByText('配置将在下次连接时使用', { exact: true })).toBeVisible();
+  const secondary = page.getByRole('article').filter({ hasText: '星河网络' });
+  await expect(secondary.getByText('主配置')).toBeVisible();
+  await secondary.getByRole('button', { name: '应用配置' }).click();
+  await expect(secondary.getByRole('status')).toHaveText('配置将在下次连接时使用');
+  await expect(secondary.getByRole('button', { name: '应用配置' })).toHaveCount(0);
+  await page.getByRole('navigation').getByRole('link', { name: '仪表盘', exact: true }).click();
   await expect(pending).toHaveCount(0);
-  await expect(picker.getByRole('button', { name: '应用配置' })).toHaveCount(0);
 });
 
 test('shows server-reported subscription usage and retains it after a network error', async ({ page }) => {
@@ -271,9 +277,11 @@ test('shows server-reported subscription usage and retains it after a network er
   await expect(subscribed.locator('time')).toHaveAttribute('datetime', '2026-12-01T00:00:00.000Z');
   await expect(subscribed.getByText('已到期')).toBeVisible();
   await expect(page.getByRole('article').filter({ hasText: '星河网络' }).getByRole('meter')).toHaveCount(0);
-  await subscribed.getByRole('button', { name: '更新', exact: true }).click();
+  await subscribed.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click();
   await expect(subscribed.getByRole('alert')).toHaveText('订阅已到期，续费后可重新更新。');
-  await subscribed.getByRole('button', { name: '更新', exact: true }).click();
+  await subscribed.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click();
   await expect(subscribed.getByRole('alert')).toHaveText('网络或宿主暂不可用');
   await expect(subscribed.getByText('5 GB / 10 GB')).toBeVisible();
 });
@@ -309,7 +317,8 @@ test('saves automatic update preferences per remote subscription and keeps manua
   form = await open();
   await expect(minutes()).toHaveValue('45');
   await form.getByRole('button', { name: '取消' }).click();
-  await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: '更新', exact: true }).click();
+  await page.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: '已更新' })).toBeVisible();
 
   await page.getByRole('button', { name: '更多操作，星河网络' }).click();
@@ -332,8 +341,7 @@ test('edits proxy groups and members without losing related YAML or leaving refe
   await editor.getByRole('button', { name: '上移 QA-Node' }).click();
   await save.click();
   await expect(editor).toHaveCount(0);
-  const profile = page.getByRole('article').filter({ hasText: '青屿网络' });
-  await profile.getByRole('button', { name: '编辑', exact: true }).click();
+  await openProfileEditor(page);
   const yaml = page.getByRole('dialog', { name: '编辑订阅' }).locator('textarea[name=content]');
   await expect(yaml).toHaveValue(/# keep this comment[\s\S]*hidden: true[\s\S]*QA-Node[\s\S]*DIRECT[\s\S]*MATCH,Work/);
   await expect(yaml).toHaveValue(/name: Secondary[\s\S]*Work/);
@@ -354,8 +362,7 @@ test('validates and reorders draft routing rules while preserving the rest of th
   await save.click();
   await expect(editor).toHaveCount(0);
 
-  const profile = page.getByRole('article').filter({ hasText: '青屿网络' });
-  await profile.getByRole('button', { name: '编辑', exact: true }).click();
+  await openProfileEditor(page);
   const yaml = page.getByRole('dialog', { name: '编辑订阅' }).locator('textarea[name=content]');
   await expect(yaml).toHaveValue(/# keep this comment[\s\S]*hidden: true[\s\S]*DOMAIN,example.test,Office[\s\S]*DOMAIN,existing.test,Secondary # retained rule detail[\s\S]*MATCH,Office/);
 });
@@ -390,8 +397,7 @@ test('creates a named sub-rule and updates its references without allowing a cyc
   await editor.getByRole('button', { name: '保存子规则' }).click();
   await expect(editor).toHaveCount(0);
 
-  const profile = page.getByRole('article').filter({ hasText: '青屿网络' });
-  await profile.getByRole('button', { name: '编辑', exact: true }).click();
+  await openProfileEditor(page);
   const yaml = page.getByRole('dialog', { name: '编辑订阅' }).locator('textarea[name=content]');
   await expect(yaml).toHaveValue(/# keep this comment[\s\S]*Renamed:\n    # keep the comment on the block[\s\S]*Outer:\n    - SUB-RULE,Renamed[\s\S]*Extra:\n    - SUB-RULE,Renamed[\s\S]*^rules:\n  - SUB-RULE,Renamed/m);
   await page.getByRole('dialog', { name: '编辑订阅' }).getByRole('button', { name: '关闭' }).click();
@@ -439,8 +445,7 @@ test('edits rule providers and preserves rule and DNS references across a rename
   await editor.getByRole('button', { name: '保存规则提供者' }).click();
   await expect(editor).toHaveCount(0);
 
-  const profile = page.getByRole('article').filter({ hasText: '青屿网络' });
-  await profile.getByRole('button', { name: '编辑', exact: true }).click();
+  await openProfileEditor(page);
   const yaml = page.getByRole('dialog', { name: '编辑订阅' }).locator('textarea[name=content]');
   await expect(yaml).toHaveValue(/Local:[\s\S]*news.test # retain this item comment[\s\S]*more.test/);
   await expect(yaml).toHaveValue(/Feed:[\s\S]*https:\/\/example.test\/updated[\s\S]*interval: 120[\s\S]*User-Agent/);
@@ -470,11 +475,13 @@ test('refreshes and edits a single subscription while preserving the current sou
   const root = page.locator('html');
   await expect(card.getByText('当前使用', { exact: true })).toBeVisible();
   await capture(page, 'ios-profiles-440x956.png');
-  await card.getByRole('button', { name: /^更新/ }).click();
+  await expect(card.getByRole('button', { name: /^(更新|编辑)$/ })).toHaveCount(0);
+  await card.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click();
   await expect(root).toHaveAttribute('data-profile-command', 'refresh');
   await expect(root).toHaveAttribute('data-profile-target', primaryId);
 
-  await card.getByRole('button', { name: /^编辑/ }).click();
+  await openProfileEditor(page);
   const edit = page.getByRole('dialog', { name: /^编辑/ });
   await edit.getByRole('textbox', { name: /名称/ }).fill('青屿网络 · 已编辑');
   await edit.getByRole('button', { name: /^保存/ }).click();
@@ -501,9 +508,8 @@ test('keeps advanced settings and the real records view accessible from the sett
 
 test('uses the current UTF-16 draft for bracket navigation and saves through the existing editor', async ({ page }) => {
   await page.goto('/profiles?fixture=editorPending');
-  const card = page.getByRole('article').filter({ hasText: '青屿网络' });
   const root = page.locator('html');
-  await card.getByRole('button', { name: /^编辑/ }).click();
+  await openProfileEditor(page);
   const edit = page.getByRole('dialog', { name: '编辑订阅' });
   const content = edit.getByRole('textbox', { name: '配置内容' });
   const jump = edit.getByRole('button', { name: '跳转到匹配括号' });
@@ -543,7 +549,7 @@ test('uses the current UTF-16 draft for bracket navigation and saves through the
   await expect(root).toHaveAttribute('data-released-editor', oldEditor);
   await expect(root).toHaveAttribute('data-profile-command', 'saveDraft');
 
-  await card.getByRole('button', { name: /^编辑/ }).click();
+  await openProfileEditor(page);
   await expect(content).toHaveValue(latest);
   await expect(jump).toBeEnabled();
   await edit.getByRole('button', { name: '关闭' }).click();
@@ -556,9 +562,8 @@ test('saves a draft on a WebView without the editor worker or native scalar norm
     Reflect.deleteProperty(window, 'Worker');
   });
   await page.goto('/profiles?fixture=connected');
-  const editProfile = page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ });
   const dialog = page.getByRole('dialog', { name: '编辑订阅' });
-  await editProfile.click();
+  await openProfileEditor(page);
   const content = dialog.getByRole('textbox', { name: '配置内容' });
   await expect(content).toBeVisible();
   await content.evaluate((element) => {
@@ -569,13 +574,13 @@ test('saves a draft on a WebView without the editor worker or native scalar norm
   });
   await dialog.getByRole('button', { name: '保存', exact: true }).click();
   await expect(dialog).toHaveCount(0);
-  await editProfile.click();
+  await openProfileEditor(page);
   await expect(content).toHaveValue('\uFEFFmode: rule\n# \uFFFD😃');
 });
 
 test('matches current textarea text when changes arrive without an input event', async ({ page }) => {
   await page.goto('/profiles?fixture=editorPending');
-  await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ }).click();
+  await openProfileEditor(page);
   const dialog = page.getByRole('dialog', { name: '编辑订阅' });
   const editor = dialog.getByRole('textbox', { name: '配置内容' });
   const jump = dialog.getByRole('button', { name: '跳转到匹配括号' });
@@ -609,8 +614,7 @@ test('matches current textarea text when changes arrive without an input event',
 
 test('previews a script result in the editor and saves only after confirmation', async ({ page }) => {
   await page.goto('/profiles?fixture=scriptPreview');
-  const edit = page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ });
-  await edit.click();
+  await openProfileEditor(page);
   const dialog = page.getByRole('dialog', { name: '编辑订阅' });
   const editor = dialog.getByRole('textbox', { name: '配置内容' });
   const run = dialog.getByRole('button', { name: '运行 JavaScript' });
@@ -623,19 +627,19 @@ test('previews a script result in the editor and saves only after confirmation',
   await expect(editor).toHaveValue('mode: direct\n');
   await expect(dialog.getByRole('status')).toHaveText('脚本结果已载入，请检查后保存草稿');
   await dialog.getByRole('button', { name: '关闭' }).click();
-  await edit.click();
+  await openProfileEditor(page);
   await expect(editor).toHaveValue('mode: rule\n');
   await run.click();
   await expect(editor).toHaveValue('mode: direct\n');
   await dialog.getByRole('button', { name: '保存', exact: true }).click();
   await expect(dialog).toHaveCount(0);
-  await edit.click();
+  await openProfileEditor(page);
   await expect(editor).toHaveValue('mode: direct\n');
 });
 
 test('keeps a newer textarea edit when an earlier script preview completes', async ({ page }) => {
   await page.goto('/profiles?fixture=scriptPending');
-  await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ }).click();
+  await openProfileEditor(page);
   const dialog = page.getByRole('dialog', { name: '编辑订阅' });
   const editor = dialog.getByRole('textbox', { name: '配置内容' });
   await dialog.getByRole('button', { name: '运行 JavaScript' }).click();
@@ -649,8 +653,7 @@ test('keeps a newer textarea edit when an earlier script preview completes', asy
 
 test('saves a selected JavaScript file and runs the saved script only on request', async ({ page }) => {
   await page.goto('/profiles?fixture=scriptPreview');
-  const edit = page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ });
-  await edit.click();
+  await openProfileEditor(page);
   const dialog = page.getByRole('dialog', { name: '编辑订阅' });
   const editor = dialog.getByRole('textbox', { name: '配置内容' });
   const runSaved = dialog.getByRole('button', { name: '运行已保存脚本' });
@@ -659,13 +662,13 @@ test('saves a selected JavaScript file and runs the saved script only on request
   await expect(runSaved).toBeVisible();
   await expect(editor).toHaveValue('mode: rule\n');
   await dialog.getByRole('button', { name: '关闭' }).click();
-  await edit.click();
+  await openProfileEditor(page);
   await expect(editor).toHaveValue('mode: rule\n');
   await runSaved.click();
   await expect(editor).toHaveValue('mode: direct\n');
   await expect(dialog.getByRole('status')).toHaveText('脚本结果已载入，请检查后保存草稿');
   await dialog.getByRole('button', { name: '关闭' }).click();
-  await edit.click();
+  await openProfileEditor(page);
   await expect(editor).toHaveValue('mode: rule\n');
 });
 
@@ -692,7 +695,7 @@ test('matches a bracket after streaming a large seed and edit through the worker
     };
   });
   await page.goto('/profiles?fixture=editorLarge');
-  await page.getByRole('article').filter({ hasText: '青屿网络' }).getByRole('button', { name: /^编辑/ }).click();
+  await openProfileEditor(page);
   const dialog = page.getByRole('dialog', { name: '编辑订阅' });
   const editor = dialog.getByRole('textbox', { name: '配置内容' });
   const jump = dialog.getByRole('button', { name: '跳转到匹配括号' });
@@ -747,7 +750,8 @@ test('keeps the actual mode and settings after rejected writes', async ({ page }
   await expect(page.getByRole('button', { name: /^香港 01/ })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('link', { name: '配置', exact: true }).click();
   const card = page.getByRole('article').filter({ hasText: '青屿网络' });
-  await card.getByRole('button', { name: '更新' }).click();
+  await card.getByRole('button', { name: '更多操作，青屿网络' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click();
   await expect(card.getByRole('alert')).toHaveText('网络或宿主暂不可用');
   await expect(card.getByText('当前使用', { exact: true })).toBeVisible();
 });
@@ -859,11 +863,10 @@ test('checks four pages at phone and desktop widths in both themes and long name
   await page.setViewportSize({ width: 320, height: 640 });
   await page.goto('/home?fixture=longLabels');
   await page.addStyleTag({ content: 'html { font-size: 200%; }' });
-  const capsule = page.getByRole('button', { name: /^当前订阅，青屿网络LongSubscriptionName/ });
+  const capsule = page.getByRole('link', { name: /^当前订阅，青屿网络LongSubscriptionName/ });
   await expect(capsule).toBeVisible();
   await capsule.click();
-  await expect(page.getByRole('dialog', { name: '切换订阅' }).getByRole('button', { name: /^青屿网络LongSubscriptionName/ })).toBeVisible();
-  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { level: 3, name: /^青屿网络LongSubscriptionName/ })).toBeVisible();
   await nav.getByRole('link', { name: '代理', exact: true }).click();
   await expect(page.getByRole('button', { name: /^香港节点LongNodeName/ })).toBeVisible();
   expect(await main.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
@@ -998,8 +1001,8 @@ test('keeps shared drawers within asymmetric landscape insets and above the keyb
   await page.addStyleTag({
     content: ':root { --ios-safe-left: 46px; --ios-safe-right: 8px; --ios-keyboard-inset: 100px !important; }',
   });
-  await page.getByRole('button', { name: '当前订阅，青屿网络' }).click();
-  const dialog = page.getByRole('dialog', { name: '切换订阅' });
+  await page.getByRole('button', { name: /流量接管/ }).click();
+  const dialog = page.getByRole('dialog', { name: '流量接管' });
   await expect(dialog.getByRole('button', { name: '关闭' })).toBeInViewport();
   await expect.poll(async () => {
     const box = await dialog.boundingBox();
