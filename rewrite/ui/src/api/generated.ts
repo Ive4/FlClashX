@@ -680,6 +680,10 @@ export type NativeReply =
       saved: boolean;
     }
   | {
+      kind: 'tunPackage';
+      status: TunPackageStatus;
+    }
+  | {
       challenge: ClearDataChallenge;
       kind: 'clearDataPrepared';
     }
@@ -687,6 +691,7 @@ export type NativeReply =
       kind: 'ack';
       receipt: HostReceipt;
     };
+export type TunPackageStatus = 'missing' | 'installed' | 'installerOpened';
 export type ClearDataToken = Brand<'ClearDataToken'>;
 export type UpdateReply =
   | {
@@ -1032,6 +1037,12 @@ export type NativeAction =
   | {
       kind: 'selectScriptFile';
       saveFor?: ProfileId | null;
+    }
+  | {
+      kind: 'checkTunPackage';
+    }
+  | {
+      kind: 'installTunPackage';
     }
   | {
       kind: 'prepareClearData';

@@ -21,6 +21,8 @@ use flclash_contracts::model::{AppError, ErrorCode};
 #[cfg(windows)]
 pub use native::dns::session_adapter_id;
 #[cfg(windows)]
+pub use native::identity::lock_verified_tun_installer;
+#[cfg(windows)]
 pub use native::login::WindowsLoginItem;
 #[cfg(windows)]
 pub use native::proxy::{WinInetProxy, proxy_recovery_command};

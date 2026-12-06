@@ -1727,6 +1727,7 @@ dependencies = [
  "rusqlite",
  "rustls",
  "same-file",
+ "semver",
  "serde",
  "serde-saphyr",
  "serde_json",

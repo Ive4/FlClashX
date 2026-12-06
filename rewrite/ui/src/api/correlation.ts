@@ -222,6 +222,8 @@ export function matchesWriteReply(request: WriteRequest, reply: WriteReply): boo
         case 'selectFile':
         case 'selectRuleProviderFile':
         case 'selectScriptFile': return result.kind === 'file';
+        case 'checkTunPackage': return result.kind === 'tunPackage' && result.status !== 'installerOpened';
+        case 'installTunPackage': return result.kind === 'tunPackage' && result.status !== 'missing';
         case 'prepareClearData': return result.kind === 'clearDataPrepared';
         case 'confirmClearData':
         case 'exit': return result.kind === 'ack' && result.receipt.requestId === requestId;

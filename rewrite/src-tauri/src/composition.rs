@@ -1313,6 +1313,7 @@ impl DesktopService {
                 action: NativeAction::SelectFile {} | NativeAction::SelectScriptFile { .. }
                     | NativeAction::SelectRuleProviderFile { .. } | NativeAction::SelectApplication {}
                     | NativeAction::ExportProfile { .. } | NativeAction::CopySubscriptionLink { .. }
+                    | NativeAction::CheckTunPackage {} | NativeAction::InstallTunPackage {}
             }
         );
         if needs_regular_host {
@@ -1640,6 +1641,10 @@ impl DesktopService {
                             WriteAction::Native { action: NativeAction::CopySubscriptionLink { id } } => {
                                 service.clone().copy_subscription_link(id, viewer).await
                             }
+                            #[cfg(windows)]
+                            WriteAction::Native { action: action @ (
+                                NativeAction::CheckTunPackage {} | NativeAction::InstallTunPackage {}
+                            ) } => service.tun_package(action, viewer).await,
                             WriteAction::Settings {
                                 action: SettingsAction::SetLaunchAtLogin { enabled },
                             } => service.clone().set_launch_at_login(viewer, enabled).await,
@@ -1817,6 +1822,33 @@ impl Service {
         if let Some(scheduler) = &self.scheduler {
             scheduler.stop();
         }
+    }
+
+    #[cfg(windows)]
+    async fn tun_package(
+        self: Arc<Self>,
+        action: NativeAction,
+        viewer: Option<AttachmentCredential>,
+    ) -> WriteResult {
+        use flclash_contracts::runtime::TunUnavailable;
+
+        let authorize = move || {
+            check_viewer(&self.host, viewer)?;
+            self.require_regular_host()?;
+            if self.host.snapshot().capabilities.tun_unavailable != Some(TunUnavailable::SignedPackageRequired) {
+                return Err(AppError::new(ErrorCode::UnsupportedConfig));
+            }
+            Ok(())
+        };
+        authorize()?;
+        let status = if matches!(action, NativeAction::InstallTunPackage {}) {
+            crate::windows_tun::setup::install(authorize).await?
+        } else {
+            let status = crate::windows_tun::setup::status().await?;
+            authorize()?;
+            status
+        };
+        Ok(WriteReply::Native { reply: NativeReply::TunPackage { status } })
     }
 
     fn require_regular_host(&self) -> Result<(), AppError> {

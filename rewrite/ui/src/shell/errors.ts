@@ -47,6 +47,14 @@ export function errorMessage(error: unknown) {
     case 'subscriptionClipboard': return '无法写入剪贴板，请重试。';
     case 'subscriptionQrSize': return '订阅链接太长，无法生成二维码。可以复制订阅链接分享。';
     case 'tunDefaultRoute': return 'Windows 缺少可用的 IPv4 默认路由，无法启动 TUN。请连接网络后重试，或关闭 TUN 后使用本地代理。';
+    case 'tunInstallerUnavailable': return '暂未发布适用于此设备的 Windows TUN 签名安装包。';
+    case 'tunInstallerArchitecture': return '无法识别 Windows 的处理器架构，请重试。';
+    case 'tunInstallerBusy': return '已有一个 TUN 安装向导正在运行，请完成或关闭后重试。';
+    case 'tunInstallerDownload': return '无法从 GitHub 下载 TUN 安装包，请检查网络后重试。';
+    case 'tunInstallerDisk': return '无法保存 TUN 安装包，请检查临时目录的权限和磁盘空间。';
+    case 'tunInstallerLaunch': return '无法启动 TUN 安装向导，请重试。';
+    case 'tunInstaller': return error.code === 'signature_invalid' ? 'TUN 安装包未通过签名或完整性验证。'
+      : 'Windows 管理员授权已取消或被拒绝，可以重新安装。';
     case 'profileExport': return '这份订阅没有可导出的配置，请先更新或保存配置。';
     case 'profileExportDestination': return '无法保存配置，请确认文件扩展名与保存对话框显示的类型一致，并选择可写入的位置。';
     case 'webDavUrl': return '请输入有效的 WebDAV 地址，并在单独的字段填写账号和密码。';

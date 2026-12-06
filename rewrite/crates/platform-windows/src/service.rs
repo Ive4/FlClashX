@@ -110,6 +110,12 @@ impl WindowsHelper {
             .map_err(|_| unavailable("helper"))?
     }
 
+    pub async fn has_installed_tun_package(&self) -> Result<bool, AppError> {
+        tokio::task::spawn_blocking(|| Bundle::open_installed_tun().is_ok())
+            .await
+            .map_err(|_| unavailable("helper"))
+    }
+
     pub async fn prepare_tun_registration(
         &self,
         core: &Path,

@@ -401,6 +401,8 @@ pub enum NativeAction {
         #[serde(rename = "saveFor", skip_serializing_if = "Option::is_none")]
         save_for: Option<ProfileId>,
     },
+    CheckTunPackage {},
+    InstallTunPackage {},
     PrepareClearData {},
     ConfirmClearData {
         token: ClearDataToken,
@@ -689,12 +691,23 @@ pub enum NativeReply {
         id: ProfileId,
         saved: bool,
     },
+    TunPackage {
+        status: TunPackageStatus,
+    },
     ClearDataPrepared {
         challenge: ClearDataChallenge,
     },
     Ack {
         receipt: HostReceipt,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum TunPackageStatus {
+    Missing,
+    Installed,
+    InstallerOpened,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

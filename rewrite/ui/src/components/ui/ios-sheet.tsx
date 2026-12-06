@@ -3,7 +3,9 @@ import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
 
 import { Button } from './button';
 
-export function IosSheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function IosSheet({
+  title, onClose, dismissible = true, children,
+}: { title: string; onClose: () => void; dismissible?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   const heading = useId();
 
@@ -25,17 +27,19 @@ export function IosSheet({ title, onClose, children }: { title: string; onClose:
       ref={ref}
       onCancel={(event) => {
         event.preventDefault();
-        onClose();
+        if (dismissible) onClose();
       }}
       onClick={(event) => {
-        if (event.currentTarget === event.target) onClose();
+        if (dismissible && event.currentTarget === event.target) onClose();
       }}
     >
       <div className="ios-sheet-panel">
         <div className="ios-sheet-grabber" aria-hidden="true" />
         <div className="mb-2 flex items-center justify-between gap-2">
           <h2 id={heading} className="min-w-0 text-xl font-bold wrap-anywhere">{title}</h2>
-          <Button variant="icon" aria-label="关闭" onClick={onClose}><X className="size-5" aria-hidden="true" /></Button>
+          <Button variant="icon" aria-label="关闭" disabled={!dismissible} onClick={onClose}>
+            <X className="size-5" aria-hidden="true" />
+          </Button>
         </div>
         {children}
       </div>

@@ -66,7 +66,8 @@ use super::{last_error_if_zero, status, wide, wide_string};
 pub(crate) const HELPER_EXE: &str = "flclash-helper.exe";
 const HOST_EXE: &str = "flclash-tauri.exe";
 const CORE_EXE: &str = "FlClashCore.exe";
-pub(crate) const INSTALLER_PAYLOAD: [&str; 4] = [HELPER_EXE, HOST_EXE, CORE_EXE, "wintun.dll"];
+const TUN_DRIVER: &str = "wintun.dll";
+pub(crate) const INSTALLER_PAYLOAD: [&str; 4] = [HELPER_EXE, HOST_EXE, CORE_EXE, TUN_DRIVER];
 
 struct LocalAllocation(*mut std::ffi::c_void);
 
@@ -474,6 +475,34 @@ pub(crate) fn verify_installer_payload(
     Ok(())
 }
 
+pub fn lock_verified_tun_installer(path: &Path, sha256: &str) -> Result<File, AppError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|_| signature_error())?;
+    let metadata = file.metadata().map_err(|_| signature_error())?;
+    if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(signature_error());
+    }
+    Sha256Pin::parse(sha256)?.verify(&file)?;
+    authenticode(path, &file)?;
+    Ok(file)
+}
+
+#[cfg(test)]
+#[test]
+fn a_matching_download_hash_still_requires_an_authenticode_signature() {
+    let staging = tempfile::tempdir().unwrap();
+    let path = staging.path().join("setup.exe");
+    let bytes = b"unsigned download";
+    std::fs::write(&path, bytes).unwrap();
+    let digest = Sha256Pin::encode_reader(bytes.as_slice()).unwrap();
+    let error = lock_verified_tun_installer(&path, &digest).unwrap_err();
+    assert_eq!(error.code, ErrorCode::SignatureInvalid);
+}
+
 struct VerifiedImage {
     path: PathBuf,
     file: File,
@@ -560,9 +589,18 @@ impl Bundle {
         if !same_path(core, &root.directory.join(CORE_EXE)) {
             return Err(signature_error());
         }
-        let bundle = Self::from_root(root, [None; 3])?;
+        let bundle = Self::open_tun_root(root)?;
         bundle.verify_host(&Process::open(std::process::id()).map_err(|_| signature_error())?)?;
         Ok(bundle)
+    }
+
+    pub(crate) fn open_installed_tun() -> Result<Self, AppError> {
+        Self::open_tun_root(PackageRoot::open().map_err(|_| signature_error())?)
+    }
+
+    fn open_tun_root(root: PackageRoot) -> Result<Self, AppError> {
+        open_protected_file(&root.directory.join(TUN_DRIVER)).map_err(|_| signature_error())?;
+        Self::from_root(root, [None; 3])
     }
 
     pub(crate) fn from_root(root: PackageRoot, pins: [Option<&str>; 3]) -> Result<Self, AppError> {

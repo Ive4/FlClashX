@@ -31,7 +31,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde-saphyr = "=2.0.0"
 tauri.workspace = true
-tokio = { version = "=1.54.1", features = ["macros", "net", "process", "rt", "sync", "time"] }
+tokio = { version = "=1.54.1", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 tempfile = "=3.27.0"
 uuid = { workspace = true, features = ["v4"] }
 
@@ -42,9 +42,10 @@ flclash-platform-windows = { path = "../crates/platform-windows" }
 image = { version = "=0.25.10", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
 qrcodegen = "=1.8.0"
 rqrr = { version = "=0.10.1", default-features = false }
+semver = "=1.0.28"
 tauri = { workspace = true, features = ["tray-icon"] }
 keyring = { version = "=3.6.3", features = ["windows-native"] }
-windows-sys = { version = "=0.61.2", features = ["Win32_Graphics_Dwm", "Win32_Networking_WinSock", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Graphics_Dwm", "Win32_Networking_WinSock", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_RemoteDesktop", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 flclash-platform-macos = { path = "../crates/platform-macos" }

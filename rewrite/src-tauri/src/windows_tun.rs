@@ -35,11 +35,13 @@ use windows_sys::Win32::{
 
 static ELEVATION: Mutex<()> = Mutex::const_new(());
 
+pub(crate) mod setup;
+
 pub(crate) async fn install_helper(registration: TunRegistration) -> io::Result<()> {
     let consent = ELEVATION.lock().await;
     tokio::task::spawn_blocking(move || {
         let _consent = consent;
-        let (process, _) = elevate(&registration.helper_path(), registration.arguments())?;
+        let process = elevate(&registration.helper_path(), registration.arguments(), SW_HIDE)?;
         let handle = process.as_raw_handle();
         match unsafe { WaitForSingleObject(handle, 30_000) } {
             WAIT_OBJECT_0 => {
@@ -92,7 +94,9 @@ impl TunChild {
         // Returning the owned child keeps cleanup attached to the non-cancellable elevation call.
         let child = tokio::task::spawn_blocking(move || {
             let _consent = consent;
-            let (process, pid) = elevate(&executable, &parameters)?;
+            let process = elevate(&executable, &parameters, SW_HIDE)?;
+            let pid = NonZeroU32::new(unsafe { GetProcessId(process.as_raw_handle()) })
+                .ok_or_else(io::Error::last_os_error)?;
             Ok::<_, io::Error>(Self {
                 process,
                 pid,
@@ -122,7 +126,7 @@ impl Drop for Apartment {
     }
 }
 
-fn elevate(executable: &Path, parameters: &str) -> io::Result<(OwnedHandle, NonZeroU32)> {
+fn elevate(executable: &Path, parameters: &str, show: i32) -> io::Result<OwnedHandle> {
     let directory = executable.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let flags = (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32;
     let com = unsafe { CoInitializeEx(null(), flags) };
@@ -143,7 +147,7 @@ fn elevate(executable: &Path, parameters: &str) -> io::Result<(OwnedHandle, NonZ
         lpFile: executable.as_ptr(),
         lpParameters: parameters.as_ptr(),
         lpDirectory: directory.as_ptr(),
-        nShow: SW_HIDE,
+        nShow: show,
         ..Default::default()
     };
     if unsafe { ShellExecuteExW(&mut request) } == 0 {
@@ -155,13 +159,10 @@ fn elevate(executable: &Path, parameters: &str) -> io::Result<(OwnedHandle, NonZ
     }
     if request.hProcess.is_null() {
         return Err(io::Error::other(
-            "Windows did not return the launched Core's process handle",
+            "Windows did not return the launched process handle",
         ));
     }
-    let process = unsafe { OwnedHandle::from_raw_handle(request.hProcess) };
-    let pid = NonZeroU32::new(unsafe { GetProcessId(process.as_raw_handle()) })
-        .ok_or_else(io::Error::last_os_error)?;
-    Ok((process, pid))
+    Ok(unsafe { OwnedHandle::from_raw_handle(request.hProcess) })
 }
 
 impl ProcessHandle for TunChild {

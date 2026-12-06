@@ -99,6 +99,10 @@ function initialSnapshot(): AppSnapshot {
       ...disconnected,
       capabilities: { ...disconnected.capabilities, tun: false, tunUnavailable: 'signedPackageRequired' },
     };
+    case 'tunIntegrationUnavailable': return {
+      ...disconnected,
+      capabilities: { ...disconnected.capabilities, tun: false, tunUnavailable: 'systemIntegrationUnavailable' },
+    };
     case 'portConflict':
     case 'windowsProxyChoice': return {
       ...disconnected,
@@ -1195,6 +1199,17 @@ async function write({ requestId, action }: WriteRequest): Promise<WriteReply> {
       throw contractError('unsupported_config');
     }
     case 'native':
+      if (fixtureName === 'tunNeedsSignedPackage' && action.action.kind === 'checkTunPackage') {
+        const installed = new URLSearchParams(location.search).has('installedTunPackage');
+        return { kind: 'native', reply: { kind: 'tunPackage', status: installed ? 'installed' : 'missing' } };
+      }
+      if (fixtureName === 'tunNeedsSignedPackage' && action.action.kind === 'installTunPackage') {
+        document.documentElement.dataset.tunInstaller = 'requested';
+        if (new URLSearchParams(location.search).has('noTunRelease')) {
+          throw { ...contractError('unsupported_config', true), field: 'tunInstallerUnavailable' };
+        }
+        return { kind: 'native', reply: { kind: 'tunPackage', status: 'installerOpened' } };
+      }
       if (applicationRouting && action.action.kind === 'selectApplication') {
         const dataset = document.documentElement.dataset;
         const applicationId = dataset.applicationPicker === 'cancelled' ? 'Notes.exe' : null;

@@ -3,7 +3,7 @@ import { memo, useId, useRef, useState } from 'react';
 
 import { newRequestId, type AppClient } from '../api/bridge';
 import type {
-  ApplyReceipt, AppSnapshot, Mode, ReadRequest, SessionId, SettingsAction, SettingsPatch,
+  ApplyReceipt, AppSnapshot, Mode, ReadRequest, SessionId, SettingsAction, SettingsPatch, TunPackageStatus,
 } from '../api/generated';
 import { Button } from '../components/ui/button';
 import { IosGroupTile } from '../components/ui/ios-grouped';
@@ -142,6 +142,71 @@ export function ReconnectSheet({
   );
 }
 
+function TunInstallControl({ client, enabled }: { client: AppClient; enabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [status, setStatus] = useState<TunPackageStatus>();
+  const [pending, setPending] = useState<'checkTunPackage' | 'installTunPackage' | 'exit'>();
+  const [error, setError] = useState<string>();
+  const busy = useRef(false);
+  const readyToSwitch = status === 'installed' || status === 'installerOpened';
+
+  async function submit(kind: NonNullable<typeof pending>) {
+    if (!enabled || busy.current) return;
+    busy.current = true;
+    setPending(kind);
+    setError(undefined);
+    if (kind === 'checkTunPackage') {
+      setStatus(undefined);
+      setOpen(true);
+    }
+    try {
+      const answer = await client.write({ requestId: newRequestId(), action: { kind: 'native', action: { kind } } });
+      if (answer.kind === 'native' && answer.reply.kind === 'tunPackage') setStatus(answer.reply.status);
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      busy.current = false;
+      setPending(undefined);
+    }
+  }
+
+  return (
+    <>
+      <Button variant="outline" className="shrink-0" disabled={!enabled} aria-haspopup="dialog"
+        onClick={() => void submit('checkTunPackage')}>安装 TUN</Button>
+      {open && (
+        <IosSheet title="安装 Windows TUN" onClose={() => setOpen(false)} dismissible={!pending}>
+          {pending === 'checkTunPackage' && <p role="status" className="text-muted">正在检测 TUN 安装。</p>}
+          {status === 'missing' && (
+            <p className="text-muted">下载适用于此设备的签名安装包。启动安装向导时，Windows 会请求管理员授权。</p>
+          )}
+          {readyToSwitch && (
+            <p role="status" className="text-muted">
+              {status === 'installed' ? '已检测到支持 TUN 的签名版本。退出当前应用后，从开始菜单打开 FlClashX (Rust)。'
+                : '安装向导已打开。请退出当前应用再完成安装，然后从开始菜单打开 FlClashX (Rust)。'}
+            </p>
+          )}
+          {error && <p role="alert" className="mt-2 text-error">{error}</p>}
+          <div className="mt-3 flex flex-wrap justify-end gap-2">
+            <Button variant="plain" disabled={!!pending} onClick={() => setOpen(false)}>
+              {readyToSwitch ? '稍后' : '取消'}
+            </Button>
+            {status === 'missing' && <Button disabled={!enabled || !!pending}
+              onClick={() => void submit('installTunPackage')}>
+              {pending === 'installTunPackage' ? '正在下载并验证' : '下载并安装'}
+            </Button>}
+            {status === undefined && error && <Button disabled={!enabled || !!pending}
+              onClick={() => void submit('checkTunPackage')}>重新检测</Button>}
+            {readyToSwitch && <Button disabled={!enabled || !!pending} onClick={() => void submit('exit')}>
+              {pending === 'exit' ? '正在退出' : '退出当前应用'}
+            </Button>}
+          </div>
+        </IosSheet>
+      )}
+    </>
+  );
+}
+
 export const TunTile = memo(function TunTile({
   client, session, enabled, supported, unavailable, status, reconnect, onReconnect,
 }: {
@@ -159,6 +224,7 @@ export const TunTile = memo(function TunTile({
   const observedOn = status === 'on';
   const configuredOn = view.settings?.network.tun ?? observedOn;
   const [showReconnect, setShowReconnect] = useState(false);
+  const needsInstaller = !supported && unavailable === 'signedPackageRequired';
   const detail = unavailable === 'signedPackageRequired' ? '请安装支持 TUN 的 Windows 签名安装包。'
     : unavailable === 'systemIntegrationUnavailable' ? 'Windows 系统接管初始化失败，请重启应用后重试。'
       : !supported ? '当前宿主未提供 TUN'
@@ -192,7 +258,7 @@ export const TunTile = memo(function TunTile({
             <Button variant="plain" className="-ml-2" onClick={() => setShowReconnect(true)}>重新连接</Button>
           )}
         </>}
-        trailing={(
+        trailing={needsInstaller ? <TunInstallControl client={client} enabled={enabled} /> : (
           <Switch
             aria-labelledby={labelId}
             checked={configuredOn}
