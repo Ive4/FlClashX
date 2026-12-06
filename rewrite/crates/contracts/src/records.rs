@@ -79,6 +79,42 @@ pub enum ConnectionNetwork {
     Udp,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ConnectionOutcome {
+    Routing,
+    Dialing,
+    Connected,
+    Rejected,
+    RouteFailed,
+    DialFailed,
+    RelayFailed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "camelCase", deny_unknown_fields)]
+pub enum ConnectionDns {
+    Resolved {
+        #[schemars(with = "Vec<String>")]
+        answers: Vec<std::net::IpAddr>,
+    },
+    NoAnswer,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectionDiagnostic {
+    pub outcome: ConnectionOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outbound: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns: Option<ConnectionDns>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RecordRouteHop {
@@ -107,6 +143,8 @@ pub enum RecordRow {
         rule: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         rule_payload: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        diagnostic: Option<ConnectionDiagnostic>,
         active: bool,
         uploaded: ByteCount,
         downloaded: ByteCount,
