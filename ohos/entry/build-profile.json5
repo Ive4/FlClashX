@@ -2,7 +2,13 @@
 {
   "apiType": 'stageMode',
   "buildOption": {
-    "externalNativeOptions": { "path": "./src/main/cpp/CMakeLists.txt", "abiFilters": ["arm64-v8a"] }
+    "externalNativeOptions": { "path": "./src/main/cpp/CMakeLists.txt", "abiFilters": ["arm64-v8a"] },
+    "nativeLib": {
+      "debugSymbol": {
+        "strip": true,
+        "exclude": ["**/libflclash_rust.so", "**/libc++_shared.so"]
+      }
+    }
   },
   "targets": [
     {

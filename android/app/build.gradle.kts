@@ -56,6 +56,7 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            keepDebugSymbols += setOf("**/libflclash_rust.so", "**/libc++_shared.so")
         }
     }
 

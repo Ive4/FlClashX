@@ -364,8 +364,11 @@ void main() {
     expect(current.width, 800 - 16 - 24);
     expect(current.width, closeTo(speed.width, 0.01));
     expect(mode.width, current.width);
+    expect(mode.top, current.bottom + gap);
+    expect(rectOf(tester, NetworkTakeoverTile).top, mode.bottom + gap);
+    expect(speed.top, tun.bottom + gap);
     expect(tun.width, closeTo((speed.width - gap) / 2, 0.01));
-    expect(intranet.top, tun.bottom + gap);
+    expect(intranet.top, speed.bottom + gap);
     expect(profile.top, intranet.top);
     expect(profile.left, closeTo(intranet.right + gap, 0.01));
     final service = rectOf(tester, ServiceStatusCard);

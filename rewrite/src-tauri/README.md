@@ -14,8 +14,8 @@ From `rewrite`, run:
 npm run build:desktop
 ```
 
-The build compiles `core/rust` with its committed lockfile and stages the
-target-specific Core under `src-tauri/binaries/`. The release output contains
+The build verifies and stages the target-specific Core pinned in
+`core/meow-release.json` under `src-tauri/binaries/`. The release output contains
 the Tauri executable and `FlClashCore` side by side. Installer packaging and
 signing are tracked by the platform acceptance plan.
 For development with the sidecar, run `node scripts/stage-core.mjs` before

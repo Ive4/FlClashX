@@ -60,13 +60,14 @@ the library. The release-notes job disables both. The packaging entry point requ
 
 ## Flutter Development
 
-Set `FLCLASH_BUILD_RUST_CORE=true` when packaging both proxy cores with
-`dart setup.dart` or building Android through Gradle. For direct desktop
-Flutter builds, set `CARGO_FLCLASH_BUILD_RUST_CORE=true` so Flutter forwards
-the setting to the native build hook. Desktop builds stage `FlClashCoreRust`
-next to `FlClashCore`. The Rust toolchain pin lives in `core/rust/rust-toolchain.toml`. The
-[`setup-dual-core` action](../.github/actions/setup-dual-core/action.yaml)
-lists native build prerequisites by host.
+Desktop builds stage `FlClashCoreRust` next to `FlClashCore` by default. For a
+Go-only desktop build, set `hooks.user_defines.setup.environment.FLCLASH_BUILD_RUST_CORE`
+to the string `'false'` in `pubspec.yaml`. Set `FLCLASH_BUILD_RUST_CORE=true`
+to package both proxy cores on Android. The setup hook, Android Gradle task and
+HarmonyOS build download and verify the target-specific assets pinned in
+[`core/meow-release.json`](../core/meow-release.json). Tests that exercise the
+Rust backup codec use the same executable. See the
+[Core release update procedure](meow-upgrade.md).
 
 Use the default Flutter SDK directly:
 

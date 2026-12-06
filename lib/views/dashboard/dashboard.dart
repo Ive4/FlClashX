@@ -187,14 +187,14 @@ class _DesktopDashboard extends StatelessWidget {
                   const RepaintBoundary(child: CurrentOutboundCard()),
                 ),
                 sized(
-                  topHeight,
-                  const RepaintBoundary(child: NetworkSpeedCard()),
-                ),
-                sized(
                   controlHeight,
                   const RepaintBoundary(child: OutboundModeBar()),
                 ),
                 sized(controlHeight, row(switches)),
+                sized(
+                  topHeight,
+                  const RepaintBoundary(child: NetworkSpeedCard()),
+                ),
                 sized(
                   middleHeight,
                   row(const [(1, IntranetIpCard()), (1, ProfilesCard())]),

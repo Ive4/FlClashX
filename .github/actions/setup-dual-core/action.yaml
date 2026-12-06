@@ -1,42 +1,8 @@
-name: Setup dual core toolchain
-description: Install the Rust native tools used alongside the existing Go toolchain
-inputs:
-  android:
-    description: Install Android Rust compilation targets
-    default: 'false'
+name: Enable dual-core packaging
+description: Include the pinned prebuilt Rust Core alongside the Go Core
 runs:
   using: composite
   steps:
-    - name: Install native Windows ARM64 rustup
-      if: runner.os == 'Windows' && runner.arch == 'ARM64'
-      shell: pwsh
-      run: |
-        Invoke-WebRequest -Uri https://win.rustup.rs/aarch64 -OutFile "$env:RUNNER_TEMP/rustup-init.exe"
-        & "$env:RUNNER_TEMP/rustup-init.exe" -y --default-toolchain none
-        "$env:USERPROFILE/.cargo/bin" >> $env:GITHUB_PATH
-    - uses: dtolnay/rust-toolchain@master
-      with:
-        toolchain: '1.100.0'
-        targets: ${{ inputs.android == 'true' && 'armv7-linux-androideabi,aarch64-linux-android,x86_64-linux-android' || '' }}
-    - uses: ilammy/setup-nasm@v1
-      if: runner.os == 'Windows' && runner.arch == 'X64'
-    - name: Install Windows libclang
-      if: runner.os == 'Windows'
-      shell: pwsh
-      run: |
-        if (!(Test-Path "$env:ProgramFiles/LLVM/bin/libclang.dll")) { choco install llvm -y --no-progress }
-        "LIBCLANG_PATH=$env:ProgramFiles/LLVM/bin" >> $env:GITHUB_ENV
-    - name: Install Linux native tools
-      if: runner.os == 'Linux'
-      shell: bash
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y cmake ninja-build clang libclang-dev nasm pkg-config libssl-dev
-    - name: Install macOS assembly toolchain
-      if: runner.os == 'macOS'
-      shell: bash
-      run: |
-        if ! command -v nasm >/dev/null; then brew install nasm; fi
     - name: Enable both cores for packaging
       shell: bash
       run: echo "FLCLASH_BUILD_RUST_CORE=true" >> "$GITHUB_ENV"

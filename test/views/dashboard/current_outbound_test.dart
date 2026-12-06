@@ -76,21 +76,30 @@ OutboundIpResult _address({int coreEpoch = 1}) => OutboundIpResult(
   routeVersion: 1,
 );
 
-Widget _card({DashboardDensity density = DashboardDensity.standard}) =>
-    Scaffold(
-      body: Align(
-        alignment: Alignment.topLeft,
-        child: SizedBox(
-          width: density.isDesktop ? 600 : 380,
-          height: density.isDesktop ? 208 : null,
-          child: DashboardDensityScope(
-            density: density,
-            scale: 1,
-            child: const CurrentOutboundCard(),
-          ),
+Widget _card({
+  DashboardDensity density = DashboardDensity.standard,
+  double? width,
+  double textScale = 1,
+}) => Scaffold(
+  body: Align(
+    alignment: Alignment.topLeft,
+    child: SizedBox(
+      width: width ?? (density.isDesktop ? 600 : 380),
+      height: density.isDesktop
+          ? (density.isCompact ? 176 : 208) * textScale
+          : null,
+      child: MediaQuery.withClampedTextScaling(
+        minScaleFactor: textScale,
+        maxScaleFactor: textScale,
+        child: DashboardDensityScope(
+          density: density,
+          scale: textScale,
+          child: const CurrentOutboundCard(),
         ),
       ),
-    );
+    ),
+  ),
+);
 
 Widget _app(
   Future<IpQuality> Function(Ref ref, String ip) quality, {
@@ -217,7 +226,7 @@ void main() {
       expect(find.text('GB'), findsOneWidget);
       expect(find.text('Not running'), findsOneWidget);
       expect(_chip(tester, 'Unknown type').tone, DashboardChipTone.idle);
-      expect(find.byType(DashboardChip), findsNWidgets(2));
+      expect(find.byType(DashboardChip), findsOneWidget);
       expect(find.text('Example Broadband'), findsNothing);
     });
 
@@ -519,6 +528,8 @@ void main() {
       WidgetTester tester, {
       DashboardDensity density = DashboardDensity.standard,
       bool glass = false,
+      double? width,
+      double textScale = 1,
     }) async {
       globalState.container = container;
       await tester.pumpWidget(
@@ -527,7 +538,11 @@ void main() {
           child: TestApp(
             child: LiquidGlassScope(
               enabled: glass,
-              child: _card(density: density),
+              child: _card(
+                density: density,
+                width: width,
+                textScale: textScale,
+              ),
             ),
           ),
         ),
@@ -535,9 +550,7 @@ void main() {
       await tester.pump();
     }
 
-    Finder startButton() => find
-        .byWidgetPredicate((widget) => widget.runtimeType == InkResponse)
-        .last;
+    Finder startButton() => find.byType(FilledButton);
 
     testWidgets('dispatches each toggle through the shared running state', (
       tester,
@@ -553,44 +566,49 @@ void main() {
       expect(container.read(isStartProvider), isFalse);
       await tester.pumpAndSettle();
       expect(find.byTooltip('Start'), findsOneWidget);
+      expect(find.text('Start'), findsOneWidget);
+      expect(find.text('Not running'), findsOneWidget);
 
       await tester.tap(startButton());
       expect(action.requests, [false, true]);
       expect(container.read(isStartProvider), isTrue);
       await tester.pumpAndSettle();
       expect(find.byTooltip('Stop'), findsOneWidget);
+      expect(find.text('Stop'), findsOneWidget);
+      expect(find.text('Running'), findsOneWidget);
     });
 
-    testWidgets('a suspended tunnel swaps in the Wi-Fi off glyph and says so', (
-      tester,
-    ) async {
-      container = containerWith(suspended: true);
-      container.read(runTimeProvider.notifier).value = 1;
-      await pumpCard(tester);
-      await tester.pumpAndSettle();
+    testWidgets(
+      'a suspended tunnel keeps its status visible and can be stopped',
+      (tester) async {
+        container = containerWith(suspended: true);
+        container.read(runTimeProvider.notifier).value = 1;
+        await pumpCard(tester);
+        await tester.pumpAndSettle();
 
-      final context = tester.element(find.byType(CurrentOutboundCard));
-      expect(
-        find.byTooltip(context.appLocalizations.suspended),
-        findsOneWidget,
-      );
-      expect(find.text(context.appLocalizations.suspended), findsOneWidget);
-      expect(find.byGlyph(AppGlyphs.wifiOff), findsOneWidget);
-    });
+        final context = tester.element(find.byType(CurrentOutboundCard));
+        expect(find.byTooltip(context.appLocalizations.stop), findsOneWidget);
+        expect(find.text(context.appLocalizations.suspended), findsOneWidget);
+        expect(find.text(context.appLocalizations.stop), findsOneWidget);
+        await tester.tap(startButton());
+        expect(container.read(isStartProvider), isFalse);
+        await tester.pumpAndSettle();
+      },
+    );
 
-    testWidgets('swells under a press and on glass bends within its shape', (
+    testWidgets('keeps press feedback and the glass button theme', (
       tester,
     ) async {
       container = containerWith();
       container.read(runTimeProvider.notifier).value = 1;
       await pumpCard(tester, glass: true);
       await tester.pumpAndSettle();
-      final glass = tester.widget<LiquidGlass>(
+      expect(
         find.descendant(of: startButton(), matching: find.byType(LiquidGlass)),
+        findsOneWidget,
       );
-      expect(glass.clipper, isNotNull);
 
-      final press = find.descendant(
+      final press = find.ancestor(
         of: startButton(),
         matching: find.byType(ElasticPress),
       );
@@ -611,9 +629,60 @@ void main() {
       container = containerWith(profiles: const []);
       await pumpCard(tester, density: DashboardDensity.mobile);
 
-      final toggle = tester.widget<InkResponse>(startButton());
-      expect(toggle.onTap, isNull);
+      final toggle = tester.widget<FilledButton>(startButton());
+      expect(toggle.onPressed, isNull);
+      expect(find.byTooltip('Add profile'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+      'keeps the labeled action visible at narrow widths and large text',
+      (tester) async {
+        container = containerWith();
+        for (final (density, width, textScale) in const [
+          (DashboardDensity.compact, 408.0, 1.0),
+          (DashboardDensity.mobile, 288.0, 1.0),
+          (DashboardDensity.mobile, 358.0, 2.0),
+        ]) {
+          for (final running in [false, true]) {
+            container.read(runTimeProvider.notifier).value = running
+                ? 3723000
+                : null;
+            await pumpCard(
+              tester,
+              density: density,
+              width: width,
+              textScale: textScale,
+            );
+            expect(
+              find.text(running ? 'Running' : 'Not running'),
+              findsOneWidget,
+            );
+            expect(
+              find.text(running ? 'Stop' : 'Start').hitTestable(),
+              findsOneWidget,
+            );
+            expect(find.text(_ip), findsOneWidget);
+            expect(
+              tester.getRect(startButton()).width,
+              lessThanOrEqualTo(width),
+            );
+            for (final paragraph in tester.renderObjectList<RenderParagraph>(
+              find.descendant(
+                of: find.byType(CurrentOutboundCard),
+                matching: find.byType(RichText),
+              ),
+            )) {
+              expect(
+                paragraph.getMaxIntrinsicHeight(paragraph.size.width),
+                lessThanOrEqualTo(paragraph.size.height + 0.5),
+                reason: paragraph.text.toPlainText(),
+              );
+            }
+            expect(tester.takeException(), isNull);
+          }
+        }
+      },
+    );
   });
 }

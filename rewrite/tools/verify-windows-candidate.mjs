@@ -46,16 +46,12 @@ if (mode === 'trace') {
   for (const [file, extras, directory] of [[installer, installerFiles, 'installer'], [portable, [], 'portable']]) {
     verifyArchive(sevenZip, file, extras, join(work, directory), binaryHashes);
   }
-  const pins = new Set();
-  for (const lock of ['../Cargo.lock', '../../core/rust/Cargo.lock']) {
-    const text = readFileSync(new URL(lock, import.meta.url), 'utf8');
-    const matches = [...text.matchAll(/^source = "git\+https:\/\/github\.com\/Ive4\/meow-rs\.git\?rev=([0-9a-f]{40})#\1"$/gm)];
-    if (!matches.length) throw new Error('Missing fork pin in ' + lock);
-    for (const match of matches) pins.add(match[1]);
+  const release = JSON.parse(readFileSync(new URL('../../core/meow-release.json', import.meta.url), 'utf8'));
+  if (binaryHashes['FlClashCore.exe'] !== release.sha256[`FlClashCore-${target}.exe`]) {
+    throw new Error('Packaged Core does not match the pinned meow-rs release');
   }
-  if (pins.size !== 1) throw new Error('Core and host fork pins differ');
   writeFileSync(join(dirname(installer), 'package-manifest.json'), JSON.stringify({
-    target, forkCommit: [...pins][0], signed: false, node: process.version, binaryHashes,
+    target, forkCommit: release.commit, coreRelease: release.tag, signed: false, node: process.version, binaryHashes,
     package: basename(installer), packageHash: digest(installer),
     portable: basename(portable), portableHash: digest(portable),
   }, null, 2));

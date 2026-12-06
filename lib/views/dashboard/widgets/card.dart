@@ -448,6 +448,10 @@ class DashboardChip extends StatelessWidget {
   final bool dot;
   final bool large;
 
+  static double heightOf(BuildContext context, {required bool large}) =>
+      (large ? 28 : 24) *
+      math.max(1, MediaQuery.textScalerOf(context).scale(1));
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
@@ -458,7 +462,7 @@ class DashboardChip extends StatelessWidget {
       DashboardChipTone.warn => (colors.warnContainer, colors.onWarnContainer),
     };
     return Container(
-      height: large ? 28 : 24,
+      height: heightOf(context, large: large),
       padding: EdgeInsets.symmetric(horizontal: large ? 12 : 10),
       decoration: ShapeDecoration(color: background, shape: AppShape.full),
       child: Row(
@@ -473,13 +477,15 @@ class DashboardChip extends StatelessWidget {
               ),
               child: const SizedBox.square(dimension: 6),
             ),
-          Text(
-            label,
-            maxLines: 1,
-            style: AppTextStyle.caption1
-                .of(context, emphasized: true)
-                .toTabular
-                .copyWith(color: foreground),
+          Flexible(
+            child: TooltipLabel(
+              label,
+              maxLines: 1,
+              style: AppTextStyle.caption1
+                  .of(context, emphasized: true)
+                  .toTabular
+                  .copyWith(color: foreground),
+            ),
           ),
         ],
       ),

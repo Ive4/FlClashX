@@ -132,8 +132,10 @@ abstract final class DashboardText {
       .of(context, emphasized: true)
       .copyWith(color: context.colorScheme.onSurfaceVariant);
 
-  static TextStyle mobileCardTitle(BuildContext context) =>
-      AppTextStyle.subheadline.of(context, emphasized: true);
+  static TextStyle mobileCardTitle(BuildContext context) => AppTextStyle
+      .subheadline
+      .of(context, emphasized: true)
+      .copyWith(color: context.colorScheme.onSurfaceVariant);
 
   static TextStyle label(BuildContext context, {Color? color}) => AppTextStyle
       .caption1

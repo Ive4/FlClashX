@@ -1,11 +1,14 @@
-import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:fl_clash/core/backup_codec.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as path;
+import 'package:setup_hooks/setup_hooks.dart';
 
 const _codecOverride = 'FLCLASHX_TEST_RUST_BACKUP_CODEC';
+
+class _ReleaseHttpOverrides extends HttpOverrides {}
 
 void useRustBackupCodec() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -25,69 +28,31 @@ void useRustBackupCodec() {
         'flclash-backup-codec-',
       );
       temporary = directory;
-      backupCodecTestExecutable = await _buildPrivateBackupCodec(directory);
+      final target = switch (Abi.current()) {
+        Abi.windowsX64 => Target.windowsAmd64,
+        Abi.windowsArm64 => Target.windowsArm64,
+        Abi.macosX64 => Target.macosAmd64,
+        Abi.macosArm64 => Target.macosArm64,
+        Abi.linuxX64 => Target.linuxAmd64,
+        Abi.linuxArm64 => Target.linuxArm64,
+        final abi => throw UnsupportedError('No Rust Core for $abi'),
+      };
+      final artifact = await HttpOverrides.runWithHttpOverrides(
+        () => stageRustCore(rootDir: Directory.current.path, target: target),
+        _ReleaseHttpOverrides(),
+      );
+      final executable = await File(
+        artifact.primaryOutput,
+      ).copy(path.join(directory.path, path.basename(artifact.primaryOutput)));
+      if (!Platform.isWindows) {
+        final chmod = await Process.run('chmod', ['755', executable.path]);
+        if (chmod.exitCode != 0) throw StateError(chmod.stderr.toString());
+      }
+      backupCodecTestExecutable = executable.path;
     }
   });
   tearDownAll(() async {
     backupCodecTestExecutable = null;
     await temporary?.delete(recursive: true);
   });
-}
-
-Future<String> _buildPrivateBackupCodec(Directory directory) async {
-  final root = Directory.current.path;
-  final crate = path.join(root, 'core', 'rust');
-  final target = path.absolute(
-    Platform.environment['CARGO_TARGET_DIR'] ?? path.join(crate, 'target'),
-  );
-  final lockFile = File(path.join(target, '.flclash-backup-codec.lock'));
-  await lockFile.parent.create(recursive: true);
-  final lock = await lockFile.open(mode: FileMode.append);
-  try {
-    await lock.lock(FileLock.blockingExclusive);
-    final executable = await _buildBackupCodec(crate: crate, target: target);
-    // Windows cannot relink the Cargo artifact while another suite runs it.
-    final copy = await File(
-      executable,
-    ).copy(path.join(directory.path, path.basename(executable)));
-    return copy.path;
-  } finally {
-    await lock.close();
-  }
-}
-
-Future<String> _buildBackupCodec({
-  required String crate,
-  required String target,
-}) async {
-  final result = await Process.run(
-    'cargo',
-    [
-      'build',
-      '--locked',
-      '--target-dir',
-      target,
-      '--bin',
-      'FlClashCore',
-      '--message-format=json-render-diagnostics',
-    ],
-    workingDirectory: crate,
-    stdoutEncoding: utf8,
-    stderrEncoding: utf8,
-  );
-  if (result.exitCode != 0) {
-    throw StateError(
-      'Building the Rust backup codec failed:\n${result.stderr}',
-    );
-  }
-  for (final line in const LineSplitter().convert(result.stdout as String)) {
-    if (jsonDecode(line) case {
-      'reason': 'compiler-artifact',
-      'target': {'name': 'FlClashCore'},
-      'executable': final String executable,
-    }) {
-      return executable;
-    }
-  }
-  throw StateError('Cargo did not report a FlClashCore executable.');
 }

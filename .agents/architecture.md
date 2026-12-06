@@ -3,7 +3,7 @@
 ## Core Integration
 
 The Go wrapper in `core/` embeds the mihomo revision pinned in `build_config.yaml`.
-Dual-core packages pair it with the Rust wrapper in `core/rust/`. Desktop uses
+Dual-core packages pair it with the Rust wrapper pinned in `core/meow-release.json`. Desktop uses
 `FlClashCore` for Go and `FlClashCoreRust` for Rust. Android packages Go as
 `libclash.so` and HarmonyOS as `libflclash.so`. Both mobile platforms package
 Rust separately as `libflclash_rust.so`.

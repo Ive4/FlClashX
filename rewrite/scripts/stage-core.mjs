@@ -1,37 +1,35 @@
-import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
-const core = fileURLToPath(new URL('../../core/rust/', import.meta.url));
-const binaries = fileURLToPath(new URL('../src-tauri/binaries/', import.meta.url));
-const rustHost = execFileSync('rustc', ['-vV'], { cwd: core, encoding: 'utf8' })
-  .match(/^host: (\S+)$/m)?.[1];
-const target = process.env.TAURI_ENV_TARGET_TRIPLE ?? process.env.CARGO_BUILD_TARGET ?? rustHost;
-if (!target || !/^[\w-]+$/.test(target)) throw new Error('Expected a Rust target triple');
-
-const buildEnv = { ...process.env };
-if (target.endsWith('-pc-windows-msvc')) {
-  // BoringSSL follows Rust's CRT setting. The sidecar must run on a clean Windows install.
-  if (buildEnv.CARGO_ENCODED_RUSTFLAGS !== undefined) {
-    buildEnv.CARGO_ENCODED_RUSTFLAGS = [buildEnv.CARGO_ENCODED_RUSTFLAGS, '-C', 'target-feature=+crt-static']
-      .filter(Boolean).join('\x1f');
-  } else {
-    buildEnv.RUSTFLAGS = [buildEnv.RUSTFLAGS, '-C target-feature=+crt-static'].filter(Boolean).join(' ');
+const architecture = { x64: 'x86_64', arm64: 'aarch64' }[process.arch];
+const platform = {
+  win32: 'pc-windows-msvc',
+  darwin: 'apple-darwin',
+  linux: 'unknown-linux-gnu',
+}[process.platform];
+const target = process.env.TAURI_ENV_TARGET_TRIPLE ?? process.env.CARGO_BUILD_TARGET ??
+  (architecture && platform && `${architecture}-${platform}`);
+const release = JSON.parse(readFileSync(new URL('../../core/meow-release.json', import.meta.url), 'utf8'));
+const asset = `FlClashCore-${target}${target?.includes('-windows-') ? '.exe' : ''}`;
+const expected = release.sha256[asset];
+if (!/^v\d+\.\d+\.\d+-f\.\d+$/.test(release.tag) || !/^[0-9a-f]{64}$/.test(expected ?? '')) {
+  throw new Error(`Invalid Rust Core release pin for ${asset}`);
+}
+const binaries = new URL('../src-tauri/binaries/', import.meta.url);
+const destination = new URL(asset, binaries);
+const hash = (data) => createHash('sha256').update(data).digest('hex');
+if (!existsSync(destination) || hash(readFileSync(destination)) !== expected) {
+  const url = `https://github.com/Ive4/meow-rs/releases/download/${release.tag}/${asset}`;
+  const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+  if (!response.ok) throw new Error(`Downloading ${asset} from ${release.tag} returned HTTP ${response.status}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (hash(bytes) !== expected) throw new Error(`SHA-256 mismatch for ${asset} from ${release.tag}`);
+  mkdirSync(binaries, { recursive: true });
+  const partial = new URL(`${asset}.${process.pid}.download`, binaries);
+  try {
+    writeFileSync(partial, bytes, { mode: 0o755 });
+    renameSync(partial, destination);
+  } finally {
+    rmSync(partial, { force: true });
   }
 }
-
-const metadata = JSON.parse(execFileSync(
-  'cargo', ['metadata', '--format-version', '1', '--no-deps', '--locked'],
-  { cwd: core, encoding: 'utf8' },
-));
-execFileSync('cargo', [
-  'build', '--locked', '--release', '--bin', 'FlClashCore', '--target', target,
-], { cwd: core, env: buildEnv, stdio: 'inherit' });
-
-const extension = target.includes('-windows-') ? '.exe' : '';
-mkdirSync(binaries, { recursive: true });
-copyFileSync(
-  join(metadata.target_directory, target, 'release', `FlClashCore${extension}`),
-  join(binaries, `FlClashCore-${target}${extension}`),
-);

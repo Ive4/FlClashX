@@ -583,10 +583,10 @@ fn profile_command_imports_plaintext_and_replays_the_persisted_result() {
     block_on(service.shutdown()).unwrap();
 }
 
-const CLASSIC: &[u8] = include_bytes!("../../../core/rust/tests/fixtures/age/classic.age.armor");
-const HYBRID: &[u8] = include_bytes!("../../../core/rust/tests/fixtures/age/hybrid.age.armor");
-const CLASSIC_IDENTITY: &str = include_str!("../../../core/rust/tests/fixtures/age/classic.key");
-const HYBRID_IDENTITY: &str = include_str!("../../../core/rust/tests/fixtures/age/hybrid.key");
+const CLASSIC: &[u8] = include_bytes!("../../../core/profile-codec/tests/fixtures/age/classic.age.armor");
+const HYBRID: &[u8] = include_bytes!("../../../core/profile-codec/tests/fixtures/age/hybrid.age.armor");
+const CLASSIC_IDENTITY: &str = include_str!("../../../core/profile-codec/tests/fixtures/age/classic.key");
+const HYBRID_IDENTITY: &str = include_str!("../../../core/profile-codec/tests/fixtures/age/hybrid.key");
 
 static AGE_FIXTURE_LISTENER: Mutex<()> = Mutex::new(());
 

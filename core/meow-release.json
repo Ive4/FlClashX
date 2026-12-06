@@ -1,0 +1,22 @@
+{
+  "tag": "v0.30.0-f.2",
+  "commit": "fc3bc4db193fda13bfe382f19ea3954d60091f5d",
+  "sha256": {
+    "FlClashCore-aarch64-apple-darwin": "b889d919de69e5b6aad6d70c455260a3ee11b2852c078ac155f83c9f151d2e40",
+    "FlClashCore-aarch64-pc-windows-msvc.exe": "2837a23c3e4dd544901d5c233dc65a0e187377ecd384a2b6c40021818eba571a",
+    "FlClashCore-aarch64-unknown-linux-gnu": "161b06d1e9ed400b757f5f212dfbb65a3ae7b84b4bcae6741818913fa55d4d00",
+    "FlClashCore-x86_64-apple-darwin": "8bdf41779f77d54852865e0e806e3538a5cf2541c854869d5b6768d76c98b048",
+    "FlClashCore-x86_64-pc-windows-msvc.exe": "e8e516707622a09551b6fdccdba480e785ce1b98b3d7308b003d68a146b75dbd",
+    "FlClashCore-x86_64-unknown-linux-gnu": "23f903d6137efea6f152ff661d32cb9b8297bc123a2630e5c6b72d83d1a509a3",
+    "libc++_shared-aarch64-linux-android.so": "ab4e6c71b96b851de45a8a9bd86369e7dbc2130a44b3b4520564be94847910f2",
+    "libc++_shared-aarch64-unknown-linux-ohos.so": "bff501a19fadbc9a006d7f26a9bf62137cb5ec124959d3fdb701e9278f3df274",
+    "libc++_shared-armv7-linux-androideabi.so": "10ee48131d6742899619f7cfb3b8df150ad787d723c766a3fb80d4bb275711ff",
+    "libc++_shared-x86_64-linux-android.so": "e4cd73c8a3607269f3be58d15c21f78bff112e27f9398d6261e5f965668f8746",
+    "libc++_shared-x86_64-unknown-linux-ohos.so": "840b641ada9a239768c45e40d05252c1e67734d165e50550d8e170a0c1df4e92",
+    "libflclash_rust-aarch64-linux-android.so": "c516ab7766e92d3eb8155017dd5aa021cf177ed3e9a8d904b3d41a05e42badf9",
+    "libflclash_rust-aarch64-unknown-linux-ohos.so": "869217f39a3adc874addcb2011d2aff534a114b85e4ec944331c0631a436bc7c",
+    "libflclash_rust-armv7-linux-androideabi.so": "2908ab59e92461bd5b4045bb9591baa6dc1cebf704896fdaea00807f923ecca9",
+    "libflclash_rust-x86_64-linux-android.so": "7611c53519bab7cb25943c2d766f3f6d6700b0064a6eb1f5e0d5aee9f7dc5874",
+    "libflclash_rust-x86_64-unknown-linux-ohos.so": "672f6b49793a80b3caaf6d6a4b74893e66558a1cb44c2d76dc6e3a04a73cee2d"
+  }
+}

@@ -81,7 +81,6 @@ Go 编解码不依赖 CGO，四个平台使用相同的 XZ 和 schema 2 加密�
 
 ```powershell
 flutter pub get
-cargo test --manifest-path core/rust/Cargo.toml --locked --test methods_features backup_codec_preserves_compression_and_authenticated_encryption_contract
 flutter analyze --no-fatal-infos
 flutter test test/common/github_sync_test.dart test/common/backup_xz_test.dart test/common/backup_merge_test.dart test/common/backup_task_test.dart test/providers/backup_action_test.dart
 ```

@@ -238,6 +238,19 @@ function cargoGraphsAtCommit(repoRoot, revision, directories) {
 
 function trackedRustFork(repoRoot, revision) {
   const read = (path) => readGitObject(repoRoot, 'blob', `${revision}:${path}`);
+  const releaseLock = read('core/meow-release.json');
+  if (releaseLock !== undefined) {
+    const { tag, commit, sha256: hashes } = JSON.parse(releaseLock.toString('utf8'));
+    const assets = Object.entries(hashes ?? {});
+    if (!matches(tag, /^v\d+\.\d+\.\d+-f\.\d+$/) || !matches(commit, gitSha) ||
+      assets.length === 0 || assets.some(([name, hash]) =>
+        !matches(name, /^(?:FlClashCore|libflclash_rust|libc\+\+_shared)-[\w.-]+$/) || !matches(hash, sha256)) ||
+      read('core/rust/Cargo.toml') !== undefined ||
+      /^name = "meow-[^"]+"/m.test(read('rewrite/Cargo.lock')?.toString('utf8') ?? '')) {
+      return undefined;
+    }
+    return `release+https://github.com/Ive4/meow-rs/releases/tag/${tag}?lock=${fileHash(releaseLock)}#${commit}`;
+  }
   const directories = ['core/rust', 'rewrite'].filter((dir) => read(`${dir}/Cargo.toml`) !== undefined);
   const sources = new Set(directories.map((dir) => lockedForkSource(read(`${dir}/Cargo.lock`)?.toString('utf8'))));
   sources.delete(undefined);

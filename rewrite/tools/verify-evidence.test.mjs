@@ -419,6 +419,25 @@ test('matching typed receipts and a committed candidate pin can pass', (t) => {
   assert.doesNotThrow(() => verifyEvidence(acceptance, { repoRoot: root }));
 });
 
+test('a prebuilt candidate must match the current Release tag and hashes', (t) => {
+  const { root, acceptance, install, setInstallReceipt } = sampleRepository(t, { pin: false });
+  const release = {
+    tag: 'v0.30.0-f.2',
+    commit: install.forkCommit,
+    sha256: { 'FlClashCore-x86_64-pc-windows-msvc.exe': 'a'.repeat(64) },
+  };
+  indexBlob(root, 'core/meow-release.json', JSON.stringify(release));
+  install.appCommit = commitIndex(root);
+  git(root, ['update-ref', 'HEAD', install.appCommit]);
+  setInstallReceipt();
+  assert.doesNotThrow(() => verifyEvidence(acceptance, { repoRoot: root }));
+
+  release.sha256['FlClashCore-x86_64-pc-windows-msvc.exe'] = 'b'.repeat(64);
+  indexBlob(root, 'core/meow-release.json', JSON.stringify(release));
+  git(root, ['update-ref', 'HEAD', commitIndex(root)]);
+  assert.throws(() => verifyEvidence(acceptance, { repoRoot: root }), /candidate_rewrite_fork_mismatch/);
+});
+
 test('hashed but unrelated, malformed, or mismatched baseline receipts fail', (t) => {
   const { root, acceptance, run, setRunReceipt } = sampleRepository(t);
   for (const changes of [

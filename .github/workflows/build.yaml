@@ -53,9 +53,6 @@ jobs:
           cache: ${{ env.BRANCH_CACHE }}
           cache-dependency-path: plugins/go_api/native/go.sum
 
-      - name: Set up Rust backup codec toolchain
-        uses: ./.github/actions/setup-dual-core
-
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -594,12 +591,10 @@ jobs:
         if: startsWith(matrix.os, 'windows')
         run: git config --global core.longpaths true
 
+      - uses: ./.github/actions/setup-dual-core
+
       # Stable publishes no Windows or Linux arm64 archive; master makes the action
       # clone the SDK at the pinned tag and let it fetch the host's own Dart SDK.
-      - uses: ./.github/actions/setup-dual-core
-        with:
-          android: ${{ matrix.platform == 'android' && 'true' || 'false' }}
-
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:

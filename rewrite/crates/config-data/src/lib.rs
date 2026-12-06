@@ -20,8 +20,8 @@ mod script_draft;
 mod snippet_account;
 mod sources;
 mod subscription_settings;
+mod subscription_userinfo;
 mod webdav_account;
-use meow_common::subscription_userinfo;
 
 pub use backup_merge::merge_snippet_backups;
 pub use drafts::RuleProviderFileRequest;

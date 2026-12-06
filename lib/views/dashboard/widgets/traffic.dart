@@ -78,7 +78,7 @@ class _ProfileGrid extends StatelessWidget {
     final groupLines = density.isCompact ? 1 : 2;
     final rateStyle = density.isCompact
         ? AppTextStyle.caption1
-        : AppTextStyle.footnote;
+        : AppTextStyle.subheadline;
     final columns = math.min(
       density.isDesktop ? _profilesPerPage : 2,
       profiles.length,

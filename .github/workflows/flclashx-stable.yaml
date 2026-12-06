@@ -149,8 +149,6 @@ jobs:
           link-to-sdk: true
 
       - uses: ./.github/actions/setup-dual-core
-        with:
-          android: 'true'
 
       - uses: subosito/flutter-action@v2
         with:

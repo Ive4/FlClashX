@@ -22,6 +22,7 @@
 **/libs/**/librust_api.so
 **/libs/**/libsqlite3.so
 **/libs/**/libflclash.so
+**/libs/**/libflclash_go.so
 **/libs/**/libflclash_rust.so
 **/libs/**/libc++_shared.so
 **/libs/**/libflclash.h

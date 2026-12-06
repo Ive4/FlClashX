@@ -530,7 +530,13 @@ impl CapturedConnection {
                 .filter(|name| !name.trim().is_empty())
                 .map(|name| route_hop(name, sources))
                 .collect(),
-            rule: tracker.rule.filter(|rule| !rule.trim().is_empty()),
+            rule: tracker
+                .rule
+                .filter(|rule| !rule.trim().is_empty())
+                .map(|rule| match rule.as_str() {
+                    "Match" => "MATCH".into(),
+                    _ => rule,
+                }),
             rule_payload: tracker
                 .rule_payload
                 .filter(|payload| !payload.trim().is_empty()),

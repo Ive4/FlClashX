@@ -9,10 +9,8 @@ Do not run IDE dependency resolution concurrently with this build.
 
 Toolchains used: Harmony Flutter `3.47.7+ohos-0.0.1-pre`, DevEco Studio
 `26.0.0.851`, SDK `26.0.0.105` and HarmonyOS Go for the Core and native API. `OHOS_NDK_HOME` must point to the SDK native folder.
-Install the Rust standard library for ARM64 HarmonyOS with
-`rustup target add aarch64-unknown-linux-ohos --toolchain stable`.
-The default Windows Rust toolchain also needs the MSVC C++ Build Tools to compile host build scripts.
-Set `FLCLASH_OHOS_RUST_TOOLCHAIN` to use a different installed Rust toolchain.
+The build downloads the API 26 Rust Core and matching C++ runtime from the
+meow-rs Release pinned in `core/meow-release.json` and verifies both hashes.
 SQLite 3.54.1 amalgamation is downloaded from sqlite.org and checked against its
 published SHA3-256 before compilation with the HarmonyOS NDK.
 
@@ -30,8 +28,8 @@ Current boundaries:
 - The Go and Rust libraries and SQLite build for HarmonyOS ARM64. Desktop IPC and hotkeys are excluded.
 - Directory, package and device metadata channels are implemented in EntryAbility.
 - Preferences use the existing atomic file store on HarmonyOS.
-- The build script cross-compiles the Go Core as `libflclash.so` and the Rust
-  Core as `libflclash_rust.so`. The VPN extension selects one library when it
+- The build script compiles Go as `libflclash.so` and stages the
+  prebuilt Rust `libflclash_rust.so`. The VPN extension selects one library when it
   starts and owns both the Core and system TUN descriptor. Flutter controls the Core through a
   loopback TCP connection authenticated with a fresh 256-bit token. No TUN
   descriptor crosses the VPN process boundary.

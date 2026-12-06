@@ -26,11 +26,6 @@ bool isBuiltinOutbound(String name) => _builtinOutbounds.contains(name);
 
 const _ipMask = '*****';
 
-const _decorationGrowth = 0.12;
-
-const _decorationTurn = 2 * math.pi / 12;
-
-/// The address the proxied traffic leaves by, next to the start button.
 class CurrentOutboundCard extends ConsumerStatefulWidget {
   const CurrentOutboundCard({super.key});
 
@@ -84,116 +79,40 @@ class _CurrentOutboundCardState extends ConsumerState<CurrentOutboundCard> {
     final loading = ipInfo == null ? !failed : qualityLoading;
     final metrics = _OutboundMetrics.of(density);
     final appLocalizations = context.appLocalizations;
-    final colorScheme = context.colorScheme;
-    final colors = DashboardColors.of(context);
-    final (chipLabel, chipTone) = suspended
-        ? (appLocalizations.suspended, DashboardChipTone.warn)
+    final status = suspended
+        ? appLocalizations.suspended
         : isStart
-        ? (appLocalizations.running, DashboardChipTone.ok)
-        : (appLocalizations.notRunning, DashboardChipTone.idle);
+        ? appLocalizations.running
+        : appLocalizations.notRunning;
     return DashboardCard(
-      padding: EdgeInsets.zero,
       semanticLabel: appLocalizations.status,
-      child: Stack(
+      child: Column(
+        mainAxisSize: density.isDesktop ? MainAxisSize.max : MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Positioned.fill(
-            child: ClipPath(
-              clipper: ShapeBorderClipper(
-                shape: AppShape.all(dashboardCardRadius(density)),
-                textDirection: Directionality.of(context),
-              ),
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  PositionedDirectional(
-                    end: metrics.decorationEnd,
-                    top: metrics.decorationTop,
-                    child: TweenAnimationBuilder<double>(
-                      tween: Tween(end: isStart ? 1 : 0),
-                      duration: context.motionDuration(_morphDuration),
-                      curve: Curves.easeOutBack,
-                      builder: (_, progress, _) => Transform.rotate(
-                        angle: _decorationTurn * progress,
-                        child: Transform.scale(
-                          scale: 1 + _decorationGrowth * progress,
-                          child: ShapeBadge(
-                            shape: MaterialShapes.cookie12Sided,
-                            color: Color.lerp(
-                              colors.tone,
-                              Color.alphaBlend(
-                                colorScheme.primary.withValues(alpha: 0.1),
-                                colors.card,
-                              ),
-                              progress.clamp(0, 1),
-                            )!,
-                            size: metrics.decorationSize,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          _ConnectionHeader(
+            status: status,
+            running: isStart,
+            suspended: suspended,
+            enabled: hasProfile,
           ),
-          Padding(
-            padding: metrics.padding,
-            child: Row(
-              spacing: metrics.gap,
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      DashboardCardHeader(
-                        glyph: AppGlyphs.status,
-                        title: appLocalizations.status,
-                        leading: [
-                          DashboardChip(
-                            label: chipLabel,
-                            tone: chipTone,
-                            dot: isStart,
-                          ),
-                        ],
-                      ),
-                      SizedBox(height: metrics.ipTop),
-                      _ExitRow(
-                        info: ipInfo,
-                        failed: failed,
-                        loading: loading,
-                        checking: phase == ProbePhase.probing || qualityLoading,
-                        onRefresh: () => _refresh(ipInfo?.ip),
-                        quality: quality,
-                        active: isStart,
-                        metrics: metrics,
-                        large: !density.isDesktop,
-                      ),
-                      if (density.isDesktop)
-                        const Spacer()
-                      else
-                        const SizedBox(height: 16),
-                      _Cells(
-                        quality: quality,
-                        loading: loading,
-                        active: isStart && !suspended,
-                        gap: metrics.cellGap,
-                      ),
-                    ],
-                  ),
-                ),
-                SizedBox(
-                  width: metrics.buttonSlot,
-                  child: Center(
-                    child: _StartToggle(
-                      size: metrics.buttonSize,
-                      enabled: hasProfile,
-                      running: isStart,
-                      suspended: suspended,
-                    ),
-                  ),
-                ),
-              ],
-            ),
+          SizedBox(height: metrics.gap),
+          _ExitRow(
+            info: ipInfo,
+            failed: failed,
+            loading: loading,
+            checking: phase == ProbePhase.probing || qualityLoading,
+            onRefresh: () => _refresh(ipInfo?.ip),
+            quality: quality,
+            active: isStart,
+            metrics: metrics,
+            large: !density.isDesktop,
+          ),
+          if (density.isDesktop) const Spacer() else const SizedBox(height: 16),
+          _Cells(
+            quality: quality,
+            loading: loading,
+            active: isStart && !suspended,
           ),
         ],
       ),
@@ -203,72 +122,116 @@ class _CurrentOutboundCardState extends ConsumerState<CurrentOutboundCard> {
 
 class _OutboundMetrics {
   const _OutboundMetrics({
-    required this.padding,
     required this.gap,
-    required this.ipTop,
-    required this.cellGap,
     required this.badgeSize,
     required this.ip,
-    required this.buttonSize,
-    required this.buttonSlot,
-    required this.decorationSize,
-    required this.decorationEnd,
-    required this.decorationTop,
   });
 
   factory _OutboundMetrics.of(DashboardDensity density) => switch (density) {
-    DashboardDensity.standard => _OutboundMetrics(
-      padding: dashboardCardPadding(density),
-      gap: 16,
-      ipTop: 10,
-      cellGap: 28,
+    DashboardDensity.standard => const _OutboundMetrics(
+      gap: 12,
       badgeSize: 48,
-      ip: AppTextStyle.title1,
-      buttonSize: 104,
-      buttonSlot: 120,
-      decorationSize: 290,
-      decorationEnd: -64,
-      decorationTop: -87,
-    ),
-    DashboardDensity.compact => _OutboundMetrics(
-      padding: dashboardCardPadding(density),
-      gap: 16,
-      ipTop: 8,
-      cellGap: 22,
-      badgeSize: 40,
       ip: AppTextStyle.title2,
-      buttonSize: 84,
-      buttonSlot: 100,
-      decorationSize: 250,
-      decorationEnd: -64,
-      decorationTop: -75,
+    ),
+    DashboardDensity.compact => const _OutboundMetrics(
+      gap: 8,
+      badgeSize: 40,
+      ip: AppTextStyle.headline,
     ),
     DashboardDensity.mobile => const _OutboundMetrics(
-      padding: EdgeInsetsDirectional.fromSTEB(20, 18, 16, 18),
-      gap: 10,
-      ipTop: 12,
-      cellGap: 24,
+      gap: 16,
       badgeSize: 48,
       ip: AppTextStyle.title2,
-      buttonSize: 88,
-      buttonSlot: 88,
-      decorationSize: 240,
-      decorationEnd: -60,
-      decorationTop: -66,
     ),
   };
 
-  final EdgeInsetsGeometry padding;
   final double gap;
-  final double ipTop;
-  final double cellGap;
   final double badgeSize;
   final AppTextStyle ip;
-  final double buttonSize;
-  final double buttonSlot;
-  final double decorationSize;
-  final double decorationEnd;
-  final double decorationTop;
+}
+
+class _ConnectionHeader extends StatelessWidget {
+  const _ConnectionHeader({
+    required this.status,
+    required this.running,
+    required this.suspended,
+    required this.enabled,
+  });
+
+  final String status;
+  final bool running;
+  final bool suspended;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final density = DashboardDensityScope.of(context);
+    final colors = DashboardColors.of(context);
+    final title = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 4,
+      children: [
+        DashboardCardHeader(
+          glyph: AppGlyphs.status,
+          title: context.appLocalizations.status,
+        ),
+        Row(
+          spacing: 8,
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: ShapeDecoration(
+                shape: AppShape.circle,
+                color: suspended
+                    ? colors.warn
+                    : running
+                    ? colors.ok
+                    : context.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            Flexible(
+              child: Semantics(
+                liveRegion: true,
+                child: TooltipLabel(
+                  status,
+                  maxLines: density.isDesktop ? 1 : 2,
+                  style: DashboardText.figure(
+                    context,
+                    density.isCompact
+                        ? AppTextStyle.title2
+                        : AppTextStyle.title1,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+    final action = _StartToggle(enabled: enabled, running: running);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final stacked =
+            constraints.maxWidth <
+            280 * MediaQuery.textScalerOf(context).scale(1);
+        return stacked
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 12,
+                children: [title, action],
+              )
+            : Row(
+                spacing: 16,
+                children: [
+                  Expanded(child: title),
+                  action,
+                ],
+              );
+      },
+    );
+  }
 }
 
 class _ExitRow extends StatelessWidget {
@@ -353,7 +316,7 @@ class _ExitRow extends StatelessWidget {
               const SizedBox(height: 4),
               if (failed)
                 SizedBox(
-                  height: _chipHeight(large),
+                  height: DashboardChip.heightOf(context, large: large),
                   child: Align(
                     alignment: AlignmentDirectional.centerStart,
                     child: Text(
@@ -389,8 +352,6 @@ class _IpText extends ConsumerWidget {
   }
 }
 
-double _chipHeight(bool large) => large ? 28 : 24;
-
 const _chipSkeletonWidths = [48.0, 72.0];
 
 class _IpChips extends StatelessWidget {
@@ -407,7 +368,7 @@ class _IpChips extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final quality = this.quality;
-    final height = _chipHeight(large);
+    final height = DashboardChip.heightOf(context, large: large);
     // Chips that do not fit wrap onto a clipped second line; the details
     // sheet still lists them all.
     return SizedBox(
@@ -578,13 +539,11 @@ class _Cells extends StatelessWidget {
     required this.quality,
     required this.loading,
     required this.active,
-    required this.gap,
   });
 
   final IpQuality? quality;
   final bool loading;
   final bool active;
-  final double gap;
 
   @override
   Widget build(BuildContext context) {
@@ -595,47 +554,44 @@ class _Cells extends StatelessWidget {
       _ => null,
     };
     return Row(
-      spacing: gap,
+      spacing: 16,
       children: [
-        _Cell(
-          label: appLocalizations.runTime,
-          value: active ? const _RunTimeValue() : const _Placeholder(),
+        Tooltip(
+          message: appLocalizations.runTime,
+          excludeFromSemantics: true,
+          child: Semantics(
+            label: appLocalizations.runTime,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 6,
+              children: [
+                GlyphIcon(
+                  AppGlyphs.clock,
+                  size: 14,
+                  color: context.colorScheme.onSurfaceVariant,
+                ),
+                active ? const _RunTimeValue() : const _Placeholder(),
+              ],
+            ),
+          ),
         ),
-        Flexible(
-          child: _Cell(
+        Expanded(
+          child: Semantics(
             label: appLocalizations.ipOrganization,
-            value: organization != null
-                ? _CellText(organization)
+            child: organization != null
+                ? TooltipLabel(
+                    organization,
+                    maxLines: 1,
+                    style: DashboardText.label(context),
+                  )
                 : loading
-                ? SkeletonText(width: 96, style: _cellStyle(context))
+                ? Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: SkeletonText(width: 96, style: _cellStyle(context)),
+                  )
                 : const _Placeholder(),
           ),
         ),
-      ],
-    );
-  }
-}
-
-class _Cell extends StatelessWidget {
-  const _Cell({required this.label, required this.value});
-
-  final String label;
-  final Widget value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: DashboardText.label(context),
-        ),
-        const SizedBox(height: 2),
-        value,
       ],
     );
   }
@@ -678,267 +634,45 @@ class _RunTimeValue extends ConsumerWidget {
   }
 }
 
-const _morphDuration = Duration(milliseconds: 450);
-const _stateDuration = Duration(milliseconds: 150);
+class _StartToggle extends ConsumerWidget {
+  const _StartToggle({required this.enabled, required this.running});
 
-final _startMorph = Morph(MaterialShapes.circle, MaterialShapes.cookie9Sided);
-
-Path _morphPath(double progress) => _startMorph.toPath(
-  progress: progress,
-  rotationPivotX: 0.5,
-  rotationPivotY: 0.5,
-);
-
-double _morphTurn(double progress) => progress * 2 * math.pi / 9;
-
-/// A circle with a play glyph while stopped that grows the cookie-9 of a
-/// running tunnel, the way the M3 Expressive loader morphs between shapes.
-class _StartToggle extends ConsumerStatefulWidget {
-  const _StartToggle({
-    required this.size,
-    required this.enabled,
-    required this.running,
-    required this.suspended,
-  });
-
-  final double size;
   final bool enabled;
   final bool running;
-  final bool suspended;
 
   @override
-  ConsumerState<_StartToggle> createState() => _StartToggleState();
-}
-
-class _StartToggleState extends ConsumerState<_StartToggle>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: _morphDuration,
-    value: widget.running ? 1 : 0,
-  );
-  late final CurvedAnimation _progress = CurvedAnimation(
-    parent: _controller,
-    curve: Curves.easeOutBack,
-    reverseCurve: Curves.easeInCubic,
-  );
-  var _hovered = false;
-  var _pressed = false;
-  var _focused = false;
-
-  /// The M3 state layer, painted inside the shape: the card's decoration
-  /// covers the button, so ink on the card's Material would never show.
-  double get _overlay => !widget.enabled
-      ? 0
-      : _focused
-      ? 0.1
-      : _hovered
-      ? 0.08
-      : 0;
-
-  @override
-  void didUpdateWidget(_StartToggle oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.running != widget.running) {
-      widget.running ? _controller.forward() : _controller.reverse();
-    }
-  }
-
-  @override
-  void dispose() {
-    _progress.dispose();
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _toggle() {
-    ref.read(commonActionProvider.notifier).toggleRunning();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = context.colorScheme;
+  Widget build(BuildContext context, WidgetRef ref) {
     final appLocalizations = context.appLocalizations;
-    final glass = LiquidGlassScope.of(context);
-    final size = widget.size;
-    final enabled = widget.enabled;
-    final fill = enabled
-        ? colorScheme.primary
-        : DashboardColors.of(context).tone2;
-    final ink = enabled ? colorScheme.onPrimary : colorScheme.onSurfaceVariant;
-    final tooltip = widget.suspended
-        ? appLocalizations.suspended
-        : widget.running
-        ? appLocalizations.stop
-        : appLocalizations.start;
-    final stateDuration = context.motionDuration(_stateDuration);
+    final label = running ? appLocalizations.stop : appLocalizations.start;
     return Tooltip(
-      message: tooltip,
-      child: Semantics(
-        button: true,
-        enabled: enabled,
-        label: tooltip,
-        child: InkResponse(
-          onTap: enabled ? _toggle : null,
-          onHover: (value) => setState(() => _hovered = value),
-          onHighlightChanged: (value) => setState(() => _pressed = value),
-          onFocusChange: (value) => setState(() => _focused = value),
-          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-          splashFactory: NoSplash.splashFactory,
-          child: ElasticPress(
-            enabled: enabled,
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(end: _overlay),
-              duration: stateDuration,
-              builder: (_, overlay, child) => AnimatedBuilder(
-                animation: _progress,
-                builder: (_, child) {
-                  final progress = _progress.value;
-                  final color = Color.alphaBlend(
-                    ink.withValues(alpha: overlay),
-                    fill,
-                  );
-                  return CustomPaint(
-                    painter: _MorphPainter(
-                      progress: progress,
-                      color: glass ? null : color,
-                      shadow: enabled
-                          ? colorScheme.primary.withValues(alpha: 0.3)
-                          : Colors.transparent,
-                      ring: _focused
-                          ? focusRingSide(colorScheme, standsOff: true)
-                          : null,
-                    ),
-                    child: glass
-                        ? LiquidGlass(
-                            style: LiquidGlassStyle.tinted(colorScheme, color),
-                            clipper: _MorphClipper(progress),
-                            pressed: _pressed,
-                            child: child,
-                          )
-                        : child,
-                  );
-                },
-                child: child,
-              ),
-              child: SizedBox.square(
-                dimension: size,
-                child: Center(
-                  child: widget.suspended
-                      ? GlyphIcon(
-                          AppGlyphs.wifiOff,
-                          size: size * 0.34,
-                          color: ink,
-                          fill: 1,
-                        )
-                      : TweenAnimationBuilder<double>(
-                          tween: Tween(end: widget.running ? 1 : 0),
-                          duration: _morphDuration,
-                          curve: Curves.easeOutBack,
-                          builder: (_, progress, _) => GlyphIcon(
-                            AppGlyphs.playPause(progress),
-                            size: size * 0.34,
-                            color: ink,
-                            fill: 1,
-                          ),
-                        ),
+      message: enabled ? label : appLocalizations.addProfile,
+      child: TonalButtonTheme(
+        glass: LiquidGlassScope.of(context),
+        child: ElasticPress(
+          enabled: enabled,
+          child: FilledButton.icon(
+            style: ElasticPress.buttonStyle.merge(
+              FilledButton.styleFrom(
+                minimumSize: const Size(0, 48),
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                textStyle: AppTextStyle.subheadline.of(
+                  context,
+                  emphasized: true,
                 ),
               ),
             ),
+            onPressed: enabled
+                ? () => ref.read(commonActionProvider.notifier).toggleRunning()
+                : null,
+            icon: GlyphIcon(
+              AppGlyphs.playPause(running ? 1 : 0),
+              size: 20,
+              fill: 1,
+            ),
+            label: Text(label),
           ),
         ),
       ),
     );
   }
-}
-
-/// Fills the morph, or with no [color] leaves its inside to glass and casts
-/// [shadow] only outside it, as one under glass would show through.
-class _MorphPainter extends CustomPainter {
-  const _MorphPainter({
-    required this.progress,
-    required this.color,
-    required this.shadow,
-    required this.ring,
-  });
-
-  static const _shadowOffset = Offset(0, 6);
-  static const _shadowBlur = 14.0;
-
-  final double progress;
-  final Color? color;
-  final Color shadow;
-  final BorderSide? ring;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final path = _morphPath(progress);
-    final color = this.color;
-    canvas
-      ..save()
-      ..translate(size.width / 2, size.height / 2)
-      ..rotate(_morphTurn(progress))
-      ..scale(size.width, size.height)
-      ..translate(-0.5, -0.5);
-    if (shadow.a > 0) {
-      canvas.save();
-      if (color == null) {
-        canvas.clipPath(
-          Path()
-            ..fillType = PathFillType.evenOdd
-            ..addRect(const Rect.fromLTRB(-1, -1, 2, 2))
-            ..addPath(path, Offset.zero),
-        );
-      }
-      canvas
-        ..translate(
-          _shadowOffset.dx / size.width,
-          _shadowOffset.dy / size.height,
-        )
-        ..drawPath(
-          path,
-          Paint()
-            ..color = shadow
-            ..maskFilter = MaskFilter.blur(
-              BlurStyle.normal,
-              _shadowBlur / 2 / size.width,
-            ),
-        )
-        ..restore();
-    }
-    if (color != null) {
-      canvas.drawPath(path, Paint()..color = color);
-    }
-    if (ring case final ring?) {
-      strokeUnitShape(canvas, path, size.width, ring);
-    }
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_MorphPainter oldDelegate) =>
-      oldDelegate.progress != progress ||
-      oldDelegate.color != color ||
-      oldDelegate.shadow != shadow ||
-      oldDelegate.ring != ring;
-}
-
-class _MorphClipper extends CustomClipper<Path> {
-  const _MorphClipper(this.progress);
-
-  final double progress;
-
-  @override
-  Path getClip(Size size) {
-    final transform =
-        Matrix4.translationValues(size.width / 2, size.height / 2, 0)
-          ..rotateZ(_morphTurn(progress))
-          ..scaleByDouble(size.width, size.height, 1, 1)
-          ..translateByDouble(-0.5, -0.5, 0, 1);
-    return _morphPath(progress).transform(transform.storage);
-  }
-
-  @override
-  bool shouldReclip(_MorphClipper oldClipper) =>
-      oldClipper.progress != progress;
 }

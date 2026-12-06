@@ -10,7 +10,7 @@ import 'go_builder.dart';
 import 'helper_builder.dart';
 import 'macos_toolchain.dart';
 import 'options.dart';
-import 'rust_core_builder.dart';
+import 'rust_core_release.dart';
 import 'target.dart';
 import 'util.dart';
 
@@ -72,16 +72,10 @@ Future<BuildReport> buildPlatform(BuildRequest request) async {
   ).build(target);
   final rustEnabled =
       environment['CARGO_FLCLASH_BUILD_RUST_CORE'] ??
-      environment['FLCLASH_BUILD_RUST_CORE'];
+      environment['FLCLASH_BUILD_RUST_CORE'] ??
+      'true';
   final rustCore = rustEnabled == 'true'
-      ? await RustCoreBuilder(
-          rootDir: rootDir,
-          config: config,
-          cache: cache,
-          notice: notice,
-          harnessInputs: harnessInputs,
-          environment: environment,
-        ).build(target)
+      ? await stageRustCore(rootDir: rootDir, target: target)
       : null;
   final cores = [core, ?rustCore];
   final desktop = await DesktopBuilder(

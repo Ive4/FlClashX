@@ -82,6 +82,8 @@ dependency_overrides:
     path: plugins/secure_storage_windows
 
 dev_dependencies:
+  setup_hooks:
+    path: plugins/setup/setup_hooks
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0

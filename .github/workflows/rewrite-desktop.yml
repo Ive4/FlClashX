@@ -24,7 +24,7 @@ jobs:
           cache: npm
           cache-dependency-path: rewrite/package-lock.json
 
-      - name: Prepare npm, Rust and NASM
+      - name: Prepare npm and Rust
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -32,8 +32,6 @@ jobs:
           npm.cmd install --global --prefix $npmDir npm@12.2.0 --no-audit --no-fund
           $npmDir >> $env:GITHUB_PATH
           rustup toolchain install 1.100.0-x86_64-pc-windows-msvc --profile minimal
-          choco install nasm --yes --no-progress
-          (Join-Path $env:ProgramFiles 'NASM') >> $env:GITHUB_PATH
 
       - name: Package and verify candidate
         shell: pwsh

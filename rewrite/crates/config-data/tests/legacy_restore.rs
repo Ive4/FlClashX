@@ -22,10 +22,10 @@ use tempfile::{TempDir, tempdir};
 use url::Url;
 use zeroize::Zeroizing;
 
-const CLASSIC: &[u8] = include_bytes!("../../../../core/rust/tests/fixtures/age/classic.age.armor");
-const HYBRID: &[u8] = include_bytes!("../../../../core/rust/tests/fixtures/age/hybrid.age.armor");
-const CLASSIC_KEY: &str = include_str!("../../../../core/rust/tests/fixtures/age/classic.key");
-const HYBRID_KEY: &str = include_str!("../../../../core/rust/tests/fixtures/age/hybrid.key");
+const CLASSIC: &[u8] = include_bytes!("../../../../core/profile-codec/tests/fixtures/age/classic.age.armor");
+const HYBRID: &[u8] = include_bytes!("../../../../core/profile-codec/tests/fixtures/age/hybrid.age.armor");
+const CLASSIC_KEY: &str = include_str!("../../../../core/profile-codec/tests/fixtures/age/classic.key");
+const HYBRID_KEY: &str = include_str!("../../../../core/profile-codec/tests/fixtures/age/hybrid.key");
 const CLASSIC_ID: i64 = 9_007_199_254_740_993;
 const HYBRID_ID: i64 = 9_007_199_254_740_997;
 const SCHEMA_V23: &str = r#"
