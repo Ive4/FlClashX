@@ -1,0 +1,96 @@
+:root {
+  color-scheme: light;
+  --ios-background: #f3f3f3;
+  --ios-card: #fff;
+  --ios-secondary: #ebebeb;
+  --ios-separator: rgb(0 0 0 / 12%);
+  --ios-accent: var(--fclash-blue);
+  --ios-accent-label: var(--fclash-blue);
+  --ios-green: #34c759;
+  --ios-orange: #ff9500;
+  --ios-red: #ff3b30;
+  --ios-label: #1a1a1a;
+  --ios-muted: #5c5c5c;
+  --ios-focus: #12677d;
+  --ios-green-label: #19743a;
+  --ios-orange-label: #8c5100;
+  --ios-red-label: #ba291f;
+  --ios-neutral-dot: #8e8e8e;
+  --ios-bar: rgb(243 243 243 / 88%);
+  --ios-tab: rgb(245 245 245 / 84%);
+  --ios-panel-rim: inset 0 0 0 1px var(--ios-separator), inset 0 1px 0 rgb(255 255 255 / 70%);
+  --ios-control-rim: inset 0 0 0 1px rgb(0 0 0 / 10%), inset 0 1px 0 rgb(255 255 255 / 75%);
+  --ios-control-sheen: linear-gradient(155deg, rgb(255 255 255 / 82%), rgb(255 255 255 / 12%));
+  --ios-switch-off: #d8d8d8;
+  --ios-switch-thumb: #fff;
+  --ios-selected-segment: #fff;
+  --ios-scrim: rgb(0 0 0 / 32%);
+  --ios-small-shadow: 0 1px 3px rgb(0 0 0 / 14%);
+  --ios-action-fill: #202020;
+  --ios-action-text: #fff;
+  --ios-upload: #606f93;
+  --ios-dark-background: #1a1a1a;
+  --ios-dark-bar: rgb(26 26 26 / 88%);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ios-background: var(--ios-dark-background);
+  --ios-card: #222;
+  --ios-secondary: #2a2a2a;
+  --ios-separator: rgb(255 255 255 / 13%);
+  --ios-accent: var(--fclash-blue-dark);
+  --ios-accent-label: var(--fclash-blue-dark);
+  --ios-green: #30d158;
+  --ios-orange: #ff9f0a;
+  --ios-red: #ff453a;
+  --ios-label: #fff;
+  --ios-muted: #c5c5c5;
+  --ios-focus: #6be8f7;
+  --ios-green-label: var(--ios-green);
+  --ios-orange-label: var(--ios-orange);
+  --ios-red-label: #ff99a4;
+  --ios-bar: var(--ios-dark-bar);
+  --ios-tab: rgb(40 40 40 / 90%);
+  --ios-panel-rim: inset 0 0 0 1px var(--ios-separator), inset 0 1px 0 rgb(255 255 255 / 5%);
+  --ios-control-rim: inset 0 0 0 1px rgb(255 255 255 / 10%), inset 0 1px 0 rgb(255 255 255 / 13%);
+  --ios-control-sheen: linear-gradient(155deg, rgb(255 255 255 / 9%), rgb(255 255 255 / 0%));
+  --ios-switch-off: #484848;
+  --ios-selected-segment: #404040;
+  --ios-scrim: rgb(0 0 0 / 57%);
+  --ios-action-fill: #f5f5f5;
+  --ios-action-text: #151515;
+  --ios-upload: #c7d0ec;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --ios-background: var(--ios-dark-background);
+    --ios-card: #222;
+    --ios-secondary: #2a2a2a;
+    --ios-separator: rgb(255 255 255 / 13%);
+    --ios-accent: var(--fclash-blue-dark);
+    --ios-accent-label: var(--fclash-blue-dark);
+    --ios-green: #30d158;
+    --ios-orange: #ff9f0a;
+    --ios-red: #ff453a;
+    --ios-label: #fff;
+    --ios-muted: #c5c5c5;
+    --ios-focus: #6be8f7;
+    --ios-green-label: var(--ios-green);
+    --ios-orange-label: var(--ios-orange);
+    --ios-red-label: #ff99a4;
+    --ios-bar: var(--ios-dark-bar);
+    --ios-tab: rgb(40 40 40 / 90%);
+    --ios-panel-rim: inset 0 0 0 1px var(--ios-separator), inset 0 1px 0 rgb(255 255 255 / 5%);
+    --ios-control-rim: inset 0 0 0 1px rgb(255 255 255 / 10%), inset 0 1px 0 rgb(255 255 255 / 13%);
+    --ios-control-sheen: linear-gradient(155deg, rgb(255 255 255 / 9%), rgb(255 255 255 / 0%));
+    --ios-switch-off: #484848;
+    --ios-selected-segment: #404040;
+    --ios-scrim: rgb(0 0 0 / 57%);
+    --ios-action-fill: #f5f5f5;
+    --ios-action-text: #151515;
+    --ios-upload: #c7d0ec;
+  }
+}

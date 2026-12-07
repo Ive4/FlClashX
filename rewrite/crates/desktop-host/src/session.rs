@@ -2043,6 +2043,7 @@ fn start_deadline() -> AppError {
 fn recoverable_start_error(error: &AppError) -> bool {
     error.code == ErrorCode::PortInUse
         || (error.code == ErrorCode::PermissionDenied && error.field.as_deref() == Some("tun"))
+        || (error.code == ErrorCode::NetworkUnavailable && error.field.as_deref() == Some("dnsBootstrap"))
 }
 
 fn repairable_config_error(error: &AppError) -> bool {

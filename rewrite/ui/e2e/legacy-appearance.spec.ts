@@ -14,15 +14,15 @@ test('applies a restored theme immediately and keeps a later explicit choice', a
   await restoreThemeSwitch.click();
   await chooseBackup.click();
   await expect(page.getByText('确认后将恢复备份中的主题。')).toBeVisible();
-  await expect(page.locator('body')).not.toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(243, 243, 243)');
   await confirm.click();
   await expect(page.getByText('已恢复备份中的主题。')).toBeVisible();
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(26, 26, 26)');
   await openAppearance.click();
   await expect(page.getByRole('button', { name: '深色' })).toHaveAttribute('aria-pressed', 'true');
   await clearTheme.click();
   await expect(clearTheme).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('body')).not.toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(243, 243, 243)');
 
   await page.getByRole('link', { name: '设置', exact: true }).first().click();
   await page.getByRole('link', { name: '恢复旧版订阅' }).click();
@@ -31,5 +31,5 @@ test('applies a restored theme immediately and keeps a later explicit choice', a
   await expect(page.getByText('保留本机已选择的主题。', { exact: true })).toBeVisible();
   await confirm.click();
   await expect(page.getByText('保留本机已选择的主题。', { exact: true })).toBeVisible();
-  await expect(page.locator('body')).not.toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(243, 243, 243)');
 });

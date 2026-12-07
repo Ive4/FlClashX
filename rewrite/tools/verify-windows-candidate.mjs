@@ -35,24 +35,21 @@ if (mode === 'trace') {
     : JSON.parse(readFileSync(trace, 'utf8'));
   verifyBuildTrace(records);
   const names = new Set(records.map(({ executable }) => executable.toLowerCase()));
-  for (const name of ['node.exe', 'cargo.exe', 'rustc.exe', 'makensis.exe', 'dumpbin.exe', '7z.exe']) {
+  for (const name of ['node.exe', 'cargo.exe', 'rustc.exe', 'dumpbin.exe', '7z.exe']) {
     if (!names.has(name)) throw new Error('Missing build descendant ' + name);
   }
   if (starts) writeFileSync(trace, JSON.stringify(records, null, 2) + '\n');
-} else if (mode === 'packages') {
-  const [sevenZip, installer, portable, host, core, work, target = x64] = inputs;
+} else if (mode === 'portable') {
+  const [sevenZip, portable, host, core, work, target = x64, unsignedCoreHash] = inputs;
   const binaryHashes = { 'flclash-tauri.exe': digest(host), 'FlClashCore.exe': digest(core) };
   for (const path of [host, core]) verifyWindowsMachine(readFileSync(path), target, basename(path));
-  for (const [file, extras, directory] of [[installer, installerFiles, 'installer'], [portable, [], 'portable']]) {
-    verifyArchive(sevenZip, file, extras, join(work, directory), binaryHashes);
-  }
+  verifyArchive(sevenZip, portable, [], join(work, 'portable'), binaryHashes);
   const release = JSON.parse(readFileSync(new URL('../../core/meow-release.json', import.meta.url), 'utf8'));
-  if (binaryHashes['FlClashCore.exe'] !== release.sha256[`FlClashCore-${target}.exe`]) {
+  if ((unsignedCoreHash ?? binaryHashes['FlClashCore.exe']) !== release.sha256[`FlClashCore-${target}.exe`]) {
     throw new Error('Packaged Core does not match the pinned meow-rs release');
   }
-  writeFileSync(join(dirname(installer), 'package-manifest.json'), JSON.stringify({
+  writeFileSync(join(dirname(portable), 'package-manifest.json'), JSON.stringify({
     target, forkCommit: release.commit, coreRelease: release.tag, signed: false, node: process.version, binaryHashes,
-    package: basename(installer), packageHash: digest(installer),
     portable: basename(portable), portableHash: digest(portable),
   }, null, 2));
 } else if (mode === 'takeover') {
@@ -79,5 +76,5 @@ if (mode === 'trace') {
     binaryHashes, package: basename(installer), packageHash: digest(installer),
   }, null, 2));
 } else {
-  throw new Error('Expected packages, takeover or trace');
+  throw new Error('Expected portable, takeover or trace');
 }

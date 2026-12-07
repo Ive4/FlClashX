@@ -65,7 +65,7 @@ export const TrafficCard = memo(function TrafficCard({
 }: { traffic: TrafficSummary | null; samples: TrafficSummary[] }) {
   const heading = useId();
   return (
-    <section aria-labelledby={heading}>
+    <section className="dashboard-traffic" aria-labelledby={heading}>
       <Card className="ui-dashboard-card ui-traffic">
         <h2 id={heading} className="ui-dashboard-heading"><Activity aria-hidden="true" />网络流量</h2>
         {traffic

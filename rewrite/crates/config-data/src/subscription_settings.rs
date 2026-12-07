@@ -224,6 +224,13 @@ fn validate_network_overrides(overrides: &SettingsOverrides) -> Result<(), AppEr
         {
             return Err(invalid("overrides.dns.servers"));
         }
+        if dns
+            .bootstrap_servers
+            .iter()
+            .any(|server| server.parse::<IpAddr>().is_err())
+        {
+            return Err(invalid("overrides.dns.bootstrapServers"));
+        }
         let mut domains = HashSet::new();
         if dns.hosts.iter().any(|host| {
             host.domain.is_empty()
@@ -298,7 +305,9 @@ fn update(
             current.network_overrides.dns = current
                 .network_overrides
                 .dns
-                .filter(|dns| !dns.servers.is_empty() || !dns.hosts.is_empty());
+                .filter(|dns| {
+                    !dns.servers.is_empty() || !dns.bootstrap_servers.is_empty() || !dns.hosts.is_empty()
+                });
         }
     }
     if let Some(desktop) = desktop {

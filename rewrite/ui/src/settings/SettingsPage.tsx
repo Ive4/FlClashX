@@ -44,7 +44,7 @@ export const SettingsPage = memo(function SettingsPage({ client, session, enable
   return (
     <>
       <PageTitle>设置</PageTitle>
-      <div className="ios-stack">
+      <div className="ios-stack settings-index">
         <IosGroupedSection title="连接与代理">
           <IosGroupLink to="/settings/connection" icon={Network} label="连接控制" detail="出站模式、TUN、订阅下载" />
           <IosGroupLink to="/settings/network" icon={Settings2} label="网络覆写" detail="混合端口、IPv6、DNS" />

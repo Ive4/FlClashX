@@ -1,18 +1,24 @@
-.bottom-bar {
+.navigation-dock {
   grid-column: 1;
   grid-row: 3;
   z-index: 3;
-  width: min(calc(100% - 42px), 352px);
+  width: min(calc(100% - 24px), 328px);
   justify-self: center;
   margin-block-end: var(--ios-dock-edge);
   padding: 4px;
   border-radius: calc((var(--ios-tab-height) + 8px) / 2);
   corner-shape: squircle;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), 0 8px 24px rgb(0 0 0 / 12%);
+  box-shadow: var(--ios-panel-rim), 0 6px 18px rgb(0 0 0 / 10%);
   --ios-material-color: var(--ios-tab);
 }
 
-.bottom-tab {
+.navigation-dock nav {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.navigation-tab {
   display: flex;
   min-width: 0;
   min-height: var(--ios-tab-height);
@@ -20,30 +26,44 @@
   justify-content: center;
   flex-direction: column;
   gap: 2px;
-  padding: 4px 2px;
+  padding: 4px 0;
   border-radius: calc(var(--ios-tab-height) / 2);
   corner-shape: squircle;
-  color: var(--ios-muted);
+  background: var(--ios-control-sheen), var(--ios-secondary);
+  box-shadow: var(--ios-control-rim);
+  color: var(--ios-label);
   font-size: 0.6875rem;
   font-weight: 550;
   line-height: 1.2;
   text-align: center;
   cursor: pointer;
+  transition: transform var(--ios-motion);
 }
 
-.bottom-tab-icon {
-  width: 26px;
-  height: 26px;
+.navigation-icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
 }
 
-.bottom-tab[aria-current="page"] {
-  background: color-mix(in srgb, var(--ios-accent) 12%, var(--ios-secondary));
-  color: var(--ios-accent-label);
+.navigation-tab[aria-current="page"] {
+  background: var(--ios-action-fill);
+  color: var(--ios-action-text);
   font-weight: 650;
 }
 
-@media (hover: hover) {
-  .bottom-tab:not([aria-current="page"]):hover {
-    background: color-mix(in srgb, var(--ios-label) 6%, transparent);
+.navigation-tab:focus-visible {
+  outline-offset: -3px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .navigation-tab:not([aria-current="page"]):hover {
+    background: var(--ios-control-sheen), var(--ios-selected-segment);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .navigation-tab:active {
+    transform: scale(.97);
   }
 }

@@ -98,7 +98,10 @@ fn overrides(settings: SettingsOverrides) -> Result<Value, AppError> {
     });
     if let Some(dns) = settings.dns {
         if !dns.servers.is_empty() {
-            patch["dns"] = json!({"nameserver":dns.servers});
+            patch["dns"]["nameserver"] = json!(dns.servers);
+        }
+        if !dns.bootstrap_servers.is_empty() {
+            patch["dns"]["default-nameserver"] = json!(dns.bootstrap_servers);
         }
         let mut hosts = serde_json::Map::new();
         for host in dns.hosts {

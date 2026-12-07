@@ -37,53 +37,27 @@ if ($signed) {
     $signArgs = 'sign', '/fd', 'SHA256', '/sha1', $PublisherThumbprint, '/tr', $TimestampServer.AbsoluteUri, '/td', 'SHA256'
 }
 $work = [IO.Directory]::CreateTempSubdirectory('flclashx-candidate-').FullName
-$previousTarget = $env:CARGO_TARGET_DIR
-$previousSignTool = $env:TAURI_WINDOWS_SIGNTOOL_PATH
 Push-Location "$PSScriptRoot/.."
 try {
-    $env:CARGO_TARGET_DIR = $work
-    $bundle = Join-Path $work "$Target/release"
-    New-Item -Path $bundle -ItemType Directory -Force | Out-Null
-    $stagedHost = Join-Path $bundle 'flclash-tauri.exe'
-    $stagedCore = Join-Path $bundle 'FlClashCore.exe'
+    $stagedHost = Join-Path $work 'flclash-tauri.exe'
+    $stagedCore = Join-Path $work 'FlClashCore.exe'
     Copy-Item -LiteralPath $hostBinary -Destination $stagedHost
     Copy-Item -LiteralPath $core -Destination $stagedCore
-    $config = Join-Path $work 'tauri.candidate.conf.json'
-    $bundleConfig = @{ active = $true; resources = @{ $stagedCore = 'FlClashCore.exe' } }
-    $bundleArgs = 'bundle', '--target', $Target, '--ci', '--no-binary-patching', '--bundles', 'nsis', '--config', $config
+    $version = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+    $zip = Join-Path $work "FlClashX-$version-windows-$arch-portable.zip"
+    $arguments = 'portable', $sevenZip, $zip, $stagedHost, $stagedCore, $work, $Target
     if ($signed) {
-        $env:TAURI_WINDOWS_SIGNTOOL_PATH = $signToolPath
         $unsignedBinaryHashes = [ordered]@{}
         foreach ($file in $stagedHost, $stagedCore) {
             $unsignedBinaryHashes[(Split-Path $file -Leaf)] = (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()
         }
-        & $signToolPath @signArgs $stagedCore
-        $bundleConfig.windows = @{
-            certificateThumbprint = $PublisherThumbprint
-            digestAlgorithm = 'sha256'
-            timestampUrl = $TimestampServer.AbsoluteUri
-            tsp = $true
+        $coreRelease = Get-Content -LiteralPath '../core/meow-release.json' -Raw | ConvertFrom-Json
+        $unsignedCoreHash = $unsignedBinaryHashes['FlClashCore.exe']
+        if ($unsignedCoreHash -cne $coreRelease.sha256."FlClashCore-$Target.exe") {
+            throw 'Core does not match the pinned meow-rs release'
         }
-    } else {
-        $bundleArgs += '--no-sign'
-    }
-    @{ bundle = $bundleConfig } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $config -Encoding utf8
-    & node node_modules/@tauri-apps/cli/tauri.js @bundleArgs
-    $installer = @(Get-ChildItem -LiteralPath "$bundle/bundle/nsis" -Filter '*-setup.exe' -File)
-    if ($installer.Count -ne 1) { throw 'Expected one NSIS installer' }
-
-    $version = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
-    $status = if ($signed) { 'signed' } else { 'unsigned' }
-    $base = 'FlClashX_{0}_windows_{1}_{2}' -f $version,$arch,$status
-    $setup = Join-Path $work "$base-setup.exe"
-    $zip = Join-Path $work "$base-portable.zip"
-    Move-Item -LiteralPath $installer[0].FullName -Destination $setup
-    if ($signed) {
-        # Tauri restores its staged host after bundling. Use the signed image from the NSIS package.
-        $signedPayload = Join-Path $work 'signed-payload'
-        & $sevenZip x "-o$signedPayload" $setup 'flclash-tauri.exe' | Out-Null
-        $stagedHost = Join-Path $signedPayload 'flclash-tauri.exe'
-        foreach ($file in $stagedHost, $stagedCore, $setup) {
+        foreach ($file in $stagedHost, $stagedCore) {
+            & $signToolPath @signArgs $file
             & $signToolPath verify /pa /all /tw /v $file
             $signature = Get-AuthenticodeSignature -LiteralPath $file
             if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ine $PublisherThumbprint) {
@@ -91,11 +65,10 @@ try {
             }
             if (!$signature.TimeStamperCertificate) { throw "Missing Authenticode timestamp on $(Split-Path $file -Leaf)" }
         }
-    } elseif ((Get-AuthenticodeSignature -LiteralPath $setup).Status -ne 'NotSigned') {
-        throw 'Expected an unsigned installer'
+        $arguments += $unsignedCoreHash
     }
     Compress-Archive -LiteralPath $stagedHost,$stagedCore -DestinationPath $zip
-    & node tools/verify-windows-candidate.mjs packages $sevenZip $setup $zip $stagedHost $stagedCore $work $Target
+    & node tools/verify-windows-candidate.mjs @arguments
     $manifestPath = Join-Path $work 'package-manifest.json'
     if ($signed) {
         $manifest = Get-Content -Raw -LiteralPath $manifestPath | ConvertFrom-Json -AsHashtable
@@ -106,11 +79,9 @@ try {
     }
 
     New-Item -Path $output -ItemType Directory | Out-Null
-    Copy-Item -LiteralPath $setup,$zip,$manifestPath -Destination $output
+    Copy-Item -LiteralPath $zip,$manifestPath -Destination $output
 } finally {
     Pop-Location
-    $env:CARGO_TARGET_DIR = $previousTarget
-    $env:TAURI_WINDOWS_SIGNTOOL_PATH = $previousSignTool
     if ((Resolve-Path -LiteralPath $work).Path -eq $work -and
         [IO.Path]::GetDirectoryName($work) -eq [IO.Path]::GetTempPath().TrimEnd('\')) {
         Remove-Item -LiteralPath $work -Recurse -Force

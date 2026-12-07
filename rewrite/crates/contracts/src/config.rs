@@ -63,6 +63,8 @@ pub struct SettingsOverrides {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DnsOverrides {
     pub servers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bootstrap_servers: Vec<String>,
     pub hosts: Vec<HostOverride>,
 }
 

@@ -1,0 +1,128 @@
+@media (min-width: 760px) and (any-pointer: fine) {
+  .app-frame {
+    --ios-inset: clamp(24px, 3vw, 40px);
+    --ios-title: clamp(1.75rem, 2.8vw, 2.125rem);
+    --ios-section-gap: 16px;
+  }
+
+  .app-frame[data-navigation] {
+    --ios-bottom-space: var(--ios-safe-bottom);
+  }
+
+  .app-frame .app-chrome {
+    min-block-size: calc(68px + var(--ios-safe-top));
+    padding-block-start: var(--ios-safe-top);
+    padding-inline: 20px;
+    box-shadow: inset 0 -1px 0 var(--ios-separator);
+  }
+
+  .app-frame .app-chrome-brand {
+    display: flex;
+  }
+
+  .app-frame .navigation-dock {
+    grid-row: 1;
+    align-self: center;
+    width: max-content;
+    margin-block: var(--ios-safe-top) 0;
+  }
+
+  .app-frame .navigation-tab {
+    min-block-size: 44px;
+    flex-direction: row;
+    gap: 8px;
+    padding-inline: 15px;
+    font-size: .8125rem;
+  }
+
+  .app-frame .navigation-icon {
+    inline-size: 18px;
+    block-size: 18px;
+  }
+
+  .page-content[data-overview] {
+    width: min(100%, 1140px);
+  }
+
+  .app-frame .page-header {
+    padding-block: 20px 16px;
+  }
+
+  .app-frame :is(.ui-dashboard, .settings-index, .profile-index) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+
+  :is(.ui-dashboard, .profile-index) > .workspace-wide {
+    grid-column: 1 / -1;
+  }
+
+  .ui-dashboard > .dashboard-traffic {
+    grid-row: span 2;
+  }
+
+  .node-workspace[data-group-picker] {
+    grid-template-columns: minmax(164px, 23%) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .node-workspace[data-group-picker] > .node-source {
+    grid-column: 1 / -1;
+  }
+
+  .node-workspace > .node-groups {
+    flex-direction: column;
+  }
+
+  .node-workspace .node-group-tab {
+    max-inline-size: 100%;
+  }
+
+  .app-frame .ui-status-body {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 28px;
+    align-items: center;
+  }
+
+  .app-frame .ui-connection-facts {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    align-items: start;
+    column-gap: 12px;
+    border-block-start: 0;
+    border-inline-start: var(--ios-hairline) solid var(--ios-separator);
+    padding-block-start: 0;
+    padding-inline-start: 24px;
+  }
+
+  .app-frame .ui-status-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ui-connection-facts > .ios-detail {
+    grid-column: 1 / -1;
+  }
+
+  .app-frame .ui-status-extras {
+    grid-column: 1 / -1;
+  }
+
+  .app-frame .ui-traffic .traffic-plot {
+    height: 96px;
+  }
+
+  .app-frame .ios-sheet {
+    inset: var(--ios-safe-top) var(--ios-safe-right) calc(var(--ios-keyboard-inset, 0px) + var(--ios-safe-bottom)) var(--ios-safe-left);
+    width: min(calc(100% - var(--ios-safe-left) - var(--ios-safe-right) - 48px), 680px);
+    max-height: calc(100dvh - var(--ios-safe-top) - var(--ios-safe-bottom) - var(--ios-keyboard-inset, 0px) - 48px);
+    margin: auto;
+    border-radius: var(--ios-card-radius);
+  }
+
+  .app-frame .ios-sheet-panel {
+    padding-block: 16px 20px;
+  }
+
+  .app-frame .ios-sheet-grabber {
+    display: none;
+  }
+}

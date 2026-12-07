@@ -1,4 +1,4 @@
-name: Unsigned Rust desktop candidate
+name: Rust desktop candidates
 
 on:
   workflow_dispatch:
@@ -41,7 +41,49 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: FlClashX-windows-x64-unsigned
+          name: FlClashX-windows-x64-portable
           path: ${{ runner.temp }}/windows-x64-candidate/
+          if-no-files-found: error
+          compression-level: 0
+
+  macos:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.8.1'
+          cache: npm
+          cache-dependency-path: rewrite/package-lock.json
+
+      - name: Prepare npm and Rust
+        run: |
+          npm_dir="$RUNNER_TEMP/candidate-npm"
+          npm install --global --prefix "$npm_dir" npm@12.2.0 --no-audit --no-fund
+          echo "$npm_dir/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.100.0 --profile minimal
+
+      - name: Package and verify DMG
+        run: |
+          npm --prefix rewrite ci --no-audit --no-fund
+          cargo test --manifest-path rewrite/Cargo.toml --locked -p flclash-platform-macos
+          bash rewrite/scripts/package-macos.sh "$RUNNER_TEMP/macos-${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlClashX-macos-${{ matrix.arch }}-qa
+          path: ${{ runner.temp }}/macos-${{ matrix.arch }}/
           if-no-files-found: error
           compression-level: 0

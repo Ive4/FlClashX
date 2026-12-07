@@ -539,7 +539,7 @@ export const ProfilesPage = memo(function ProfilesPage({
             <Plus className="size-5 shrink-0" aria-hidden="true" />添加订阅
           </Link></Button>
         </>}>配置</PageTitle>
-      <div className="ios-stack">
+      <div className="ios-stack profile-index">
         {list?.profiles.length ? (
           <>
             {list.profiles.map((profile) => {
@@ -580,7 +580,7 @@ export const ProfilesPage = memo(function ProfilesPage({
                 </article>
               );
             })}
-            {latestApply && <section aria-label="应用回执">
+            {latestApply && <section className="workspace-wide" aria-label="应用回执">
               <h2 className="ios-section-title">应用回执</h2>
               <dl className="ios-card px-4">
                 <div className="flex justify-between gap-3 py-3"><dt>生效来源</dt><dd>{config?.activeSourceIds.length ?? 0} 份</dd></div>
@@ -595,7 +595,7 @@ export const ProfilesPage = memo(function ProfilesPage({
             </section>}
           </>
         ) : (
-          <Card className="space-y-2 p-4">
+          <Card className="workspace-wide space-y-2 p-4">
             <p className={read.kind === 'error' ? 'text-error' : 'text-muted'} role={read.kind === 'error' ? 'alert' : 'status'}>
               {list ? '暂无订阅' : read.kind === 'loading' ? '正在读取订阅' : '暂无法读取订阅'}
             </p>

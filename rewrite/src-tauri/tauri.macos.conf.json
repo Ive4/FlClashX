@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "icon": ["../../assets/images/icon.png"],
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    }
+  }
+}

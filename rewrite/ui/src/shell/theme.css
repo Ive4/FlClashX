@@ -1,87 +1,31 @@
 @import "tailwindcss" source(none);
 @import '../shell/dock.css';
 @import '../components/ui/brand.css';
+@import '../shell/palette.css';
+@import './desktop.css';
 @source "../";
 
 :root {
-  color-scheme: light;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
   font-synthesis: none;
   color: var(--ios-label);
   background: var(--ios-background);
 
-  --ios-light-background: #f2f2f7;
-  --ios-light-card: #ffffff;
-  --ios-light-secondary: #e5e5ea;
-  --ios-light-separator: rgba(60, 60, 67, 0.12);
-  --ios-light-accent: var(--fclash-blue);
-  --ios-light-green: #34c759;
-  --ios-light-orange: #ff9500;
-  --ios-light-red: #ff3b30;
-
-  --ios-dark-background: #000000;
-  --ios-dark-card: #1c1c1e;
-  --ios-dark-secondary: #2c2c2e;
-  --ios-dark-separator: rgba(84, 84, 88, 0.36);
-  --ios-dark-accent: var(--fclash-blue-dark);
-  --ios-dark-green: #30d158;
-  --ios-dark-orange: #ff9f0a;
-  --ios-dark-red: #ff453a;
-  --ios-dark-label: #f5f5f7;
-  --ios-dark-muted: #a9a9b2;
-  --ios-dark-accent-label: var(--fclash-blue-dark);
-  --ios-dark-green-label: var(--ios-green);
-  --ios-dark-orange-label: var(--ios-orange);
-  --ios-dark-red-label: #ff716a;
-  --ios-dark-bar: rgba(0, 0, 0, 0.78);
-  --ios-dark-tab: rgba(28, 28, 30, 0.84);
-  --ios-dark-switch-off: #454549;
-  --ios-dark-selected-segment: #48484a;
-  --ios-dark-scrim: rgba(0, 0, 0, 0.56);
-  --ios-dark-action-fill: var(--fclash-blue);
-  --ios-dark-upload: #c7d0ec;
-
-  --ios-background: var(--ios-light-background);
-  --ios-card: var(--ios-light-card);
-  --ios-secondary: var(--ios-light-secondary);
-  --ios-separator: var(--ios-light-separator);
-  --ios-accent: var(--ios-light-accent);
-  --ios-green: var(--ios-light-green);
-  --ios-orange: var(--ios-light-orange);
-  --ios-red: var(--ios-light-red);
-  --ios-label: var(--fclash-ink);
-  --ios-muted: #5e5e68;
-  --ios-accent-label: var(--fclash-blue);
-  --ios-green-label: #19743a;
-  --ios-orange-label: #8c5100;
-  --ios-red-label: #ba291f;
-  --ios-neutral-dot: #8e8e93;
-  --ios-bar: rgba(242, 242, 247, 0.83);
-  --ios-tab: rgba(255, 255, 255, 0.84);
-  --ios-switch-off: #e4e4e9;
-  --ios-switch-thumb: #ffffff;
-  --ios-selected-segment: #ffffff;
-  --ios-scrim: rgba(0, 0, 0, 0.28);
-  --ios-small-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
-  --ios-action-fill: var(--fclash-blue);
-  --ios-action-text: #ffffff;
-  --ios-upload: #606f93;
-
   --ios-content-width: 720px;
   --ios-inset: clamp(16px, 4vw, 20px);
-  --ios-card-radius: 18px;
-  --ios-control-radius: 12px;
+  --ios-card-radius: 16px;
+  --ios-control-radius: 10px;
   --ios-section-gap: 16px;
   --ios-hairline: 1px;
   --ios-hit: 44px;
   --ios-icon-tile: 28px;
   --ios-icon-stroke: 1.75;
-  --ios-title: 2.125rem;
+  --ios-title: 1.625rem;
   --ios-subhead: 0.9375rem;
   --ios-caption: 0.8125rem;
-  --ios-material: blur(20px) saturate(180%);
-  --ios-motion: 180ms cubic-bezier(0.2, 0.75, 0.3, 1);
-  --ios-tab-height: max(54px, calc(39px + 0.6875rem));
+  --ios-material: blur(14px) saturate(110%);
+  --ios-motion: 160ms cubic-bezier(.23, 1, .32, 1);
+  --ios-tab-height: max(48px, calc(32px + 0.75rem));
   --ios-safe-top: env(safe-area-inset-top, 0px);
   --ios-safe-bottom: env(safe-area-inset-bottom, 0px);
   --ios-safe-left: env(safe-area-inset-left, 0px);
@@ -91,58 +35,6 @@
 @media (min-resolution: 2dppx) {
   :root {
     --ios-hairline: 0.5px;
-  }
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --ios-background: var(--ios-dark-background);
-  --ios-card: var(--ios-dark-card);
-  --ios-secondary: var(--ios-dark-secondary);
-  --ios-separator: var(--ios-dark-separator);
-  --ios-accent: var(--ios-dark-accent);
-  --ios-green: var(--ios-dark-green);
-  --ios-orange: var(--ios-dark-orange);
-  --ios-red: var(--ios-dark-red);
-  --ios-label: var(--ios-dark-label);
-  --ios-muted: var(--ios-dark-muted);
-  --ios-accent-label: var(--ios-dark-accent-label);
-  --ios-green-label: var(--ios-dark-green-label);
-  --ios-orange-label: var(--ios-dark-orange-label);
-  --ios-red-label: var(--ios-dark-red-label);
-  --ios-bar: var(--ios-dark-bar);
-  --ios-tab: var(--ios-dark-tab);
-  --ios-switch-off: var(--ios-dark-switch-off);
-  --ios-selected-segment: var(--ios-dark-selected-segment);
-  --ios-scrim: var(--ios-dark-scrim);
-  --ios-action-fill: var(--ios-dark-action-fill);
-  --ios-upload: var(--ios-dark-upload);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --ios-background: var(--ios-dark-background);
-    --ios-card: var(--ios-dark-card);
-    --ios-secondary: var(--ios-dark-secondary);
-    --ios-separator: var(--ios-dark-separator);
-    --ios-accent: var(--ios-dark-accent);
-    --ios-green: var(--ios-dark-green);
-    --ios-orange: var(--ios-dark-orange);
-    --ios-red: var(--ios-dark-red);
-    --ios-label: var(--ios-dark-label);
-    --ios-muted: var(--ios-dark-muted);
-    --ios-accent-label: var(--ios-dark-accent-label);
-    --ios-green-label: var(--ios-dark-green-label);
-    --ios-orange-label: var(--ios-dark-orange-label);
-    --ios-red-label: var(--ios-dark-red-label);
-    --ios-bar: var(--ios-dark-bar);
-    --ios-tab: var(--ios-dark-tab);
-    --ios-switch-off: var(--ios-dark-switch-off);
-    --ios-selected-segment: var(--ios-dark-selected-segment);
-    --ios-scrim: var(--ios-dark-scrim);
-    --ios-action-fill: var(--ios-dark-action-fill);
-    --ios-upload: var(--ios-dark-upload);
   }
 }
 
@@ -172,7 +64,7 @@ body {
 }
 
 :is(a, button, input, textarea, select, main):focus-visible {
-  outline: 2px solid var(--ios-accent);
+  outline: 2px solid var(--ios-focus);
   outline-offset: 2px;
 }
 
@@ -186,6 +78,7 @@ button:not(:disabled) {
 
 .app-frame {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
   height: 100vh;
   height: 100dvh;
@@ -193,9 +86,46 @@ button:not(:disabled) {
   padding-inline: var(--ios-safe-left) var(--ios-safe-right);
 }
 
-.window-drag-space {
+.app-chrome {
+  grid-column: 1;
   grid-row: 1;
+  display: flex;
+  align-items: center;
   min-block-size: max(var(--ios-safe-top), 14px);
+  padding-inline: 12px;
+}
+
+.app-chrome-brand {
+  display: none;
+  align-items: center;
+  gap: 9px;
+  font-size: .875rem;
+  font-weight: 650;
+}
+
+.app-frame[data-desktop-chrome] .app-chrome {
+  user-select: none;
+}
+
+.app-window-actions {
+  display: flex;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+
+.app-window-actions .ios-button {
+  min-inline-size: 36px;
+  min-block-size: 36px;
+  color: var(--ios-muted);
+}
+
+.app-window-actions svg {
+  inline-size: 16px;
+  block-size: 16px;
+}
+
+.app-window-actions .desktop-close-window:is(:hover, :focus-visible) {
+  color: var(--ios-red-label);
 }
 
 .app-scroll {
@@ -265,9 +195,8 @@ button:not(:disabled) {
   overflow-wrap: anywhere;
   color: var(--ios-label);
   font-size: var(--ios-title);
-  font-weight: 700;
+  font-weight: 650;
   line-height: 1.12;
-  letter-spacing: -0.045em;
   padding-block: 4px;
 }
 
@@ -276,28 +205,15 @@ button:not(:disabled) {
   min-width: 0;
   max-width: 100%;
   flex: 0 1 auto;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
 }
 
-.app-frame[data-desktop-chrome] .page-header {
-  user-select: none;
-}
-
-.page-header-actions .dashboard-action[data-variant="icon"],
-.page-header-actions .desktop-close-window[data-variant="icon"] {
-  background: transparent;
-  color: var(--ios-muted);
-}
-
-.page-header-actions .dashboard-action:hover,
-.page-header-actions .dashboard-action:focus-visible {
-  color: var(--ios-accent-label);
-}
-
-.page-header-actions .desktop-close-window:hover,
-.page-header-actions .desktop-close-window:focus-visible {
-  color: var(--ios-red-label);
+.page-header-actions .ios-button[data-variant="icon"] {
+  background: var(--ios-control-sheen), var(--ios-secondary);
+  box-shadow: var(--ios-control-rim);
 }
 
 .ios-stack {
@@ -310,6 +226,7 @@ button:not(:disabled) {
   min-width: 0;
   border-radius: var(--ios-card-radius);
   background: var(--ios-card);
+  box-shadow: var(--ios-panel-rim);
 }
 
 .ios-section-title {
@@ -400,7 +317,7 @@ button:not(:disabled) {
   gap: 6px;
   padding: 6px 12px;
   border-radius: var(--ios-control-radius);
-  color: var(--ios-accent-label);
+  color: var(--ios-label);
   font-size: var(--ios-subhead);
   font-weight: 600;
   line-height: 1.25;
@@ -411,11 +328,13 @@ button:not(:disabled) {
 
 .ios-button[data-variant="primary"] {
   background: var(--ios-action-fill);
+  box-shadow: var(--ios-control-rim);
   color: var(--ios-action-text);
 }
 
 .ios-button[data-variant="outline"] {
-  background: var(--ios-secondary);
+  background: var(--ios-control-sheen), var(--ios-secondary);
+  box-shadow: var(--ios-control-rim);
 }
 
 .ios-button[data-variant="icon"] {
@@ -461,15 +380,24 @@ button:not(:disabled) {
   padding-block-start: 8px;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .ios-interactive:not(:disabled):hover,
-  .bottom-tab:hover,
   .ios-button:not(:disabled):is([data-variant="plain"], [data-variant="icon"]):hover {
     background-color: var(--ios-secondary);
   }
 
   .ios-button:not(:disabled):is([data-variant="primary"], [data-variant="outline"]):hover {
     filter: brightness(0.94);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ios-button {
+    transition: transform var(--ios-motion);
+  }
+
+  .ios-button:active:not(:disabled) {
+    transform: scale(.97);
   }
 }
 
@@ -521,7 +449,8 @@ button:not(:disabled) {
   min-width: 0;
   border-radius: var(--ios-control-radius);
   background: var(--ios-secondary);
-  padding: 2px;
+  box-shadow: var(--ios-control-rim);
+  padding: 3px;
 }
 
 .ios-segment {
@@ -594,7 +523,8 @@ button:not(:disabled) {
   overflow: auto;
   overscroll-behavior: contain;
   color: var(--ios-label);
-  background: var(--ios-background);
+  background: var(--ios-card);
+  box-shadow: var(--ios-panel-rim), 0 16px 48px rgb(0 0 0 / 20%);
   animation: ios-sheet-in var(--ios-motion);
 }
 
@@ -626,7 +556,7 @@ button:not(:disabled) {
   padding: 8px 10px;
   border: var(--ios-hairline) solid var(--ios-separator);
   border-radius: var(--ios-control-radius);
-  background: var(--ios-background);
+  background: var(--ios-secondary);
   color: var(--ios-label);
 }
 

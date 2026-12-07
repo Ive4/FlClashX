@@ -8,10 +8,6 @@
   --ios-motion: 0ms;
 }
 
-:root[data-ui-still] .bottom-bar nav::before {
-  scale: 1;
-}
-
 :root[data-ui-pure-black] {
   --ios-dark-background: #000;
   --ios-dark-bar: rgba(0, 0, 0, 0.84);
@@ -25,12 +21,14 @@
   --ios-accent: #07826c;
   --ios-accent-label: #07715d;
   --ios-action-fill: #076b58;
+  --ios-action-text: #fff;
 }
 
 :root[data-ui-accent="violet"] {
   --ios-accent: #7956cc;
   --ios-accent-label: #623bb1;
   --ios-action-fill: #623bb1;
+  --ios-action-text: #fff;
 }
 
 :root[data-theme="dark"][data-ui-accent="green"] { --ios-accent-label: #7cddc1; }

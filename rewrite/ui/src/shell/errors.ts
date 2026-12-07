@@ -27,6 +27,7 @@ export function errorMessage(error: unknown) {
       case 'coreExit': return '代理核心已意外退出。点击「连接」可重试。';
       case 'startDeadline': return '连接启动超时。请稍候重试，或打开连接诊断查看详情。';
       case 'processExitUnconfirmed': return '旧代理核心尚未确认退出。请稍候重试，或打开连接诊断查看详情。';
+      case 'dnsBootstrap': return '引导 DNS 无法解析上游服务器，请检查引导 DNS 设置。';
     }
   }
   if (error.code === 'port_in_use' && error.port_conflict) {
@@ -95,6 +96,7 @@ export function errorMessage(error: unknown) {
   if (error.code === 'validation_failed') {
     if (error.field === 'overrides.mixedPort') return '请输入 1 至 65535 之间的端口号。';
     if (error.field === 'overrides.dns.servers') return '请检查上游 DNS，每行只能填写一个地址。';
+    if (error.field === 'overrides.dns.bootstrapServers') return '引导 DNS 每行只能填写一个 IP 地址。';
     if (error.field === 'overrides.dns.hosts') return '请检查 Hosts 的 IP 地址，域名只能填写一次。';
   }
   if (error.field === 'toggleConnectionShortcut') {
@@ -127,6 +129,9 @@ export function connectionConfigIssue(error: unknown) {
   if (isAppError(error) && error.code === 'network_unavailable' && error.field === 'tunDefaultRoute') {
     return { detail: errorMessage(error), to: '/settings/connection', label: '打开连接设置' };
   }
+  if (isAppError(error) && error.code === 'network_unavailable' && error.field === 'dnsBootstrap') {
+    return { detail: errorMessage(error), to: '/settings/network', label: '检查引导 DNS' };
+  }
   if (!isAppError(error) || (error.code !== 'validation_failed' && error.code !== 'unsupported_config')) return;
   const field = error.field ?? '';
   if (field === 'enabledIds') {
@@ -137,7 +142,7 @@ export function connectionConfigIssue(error: unknown) {
   }
   if (field.startsWith('overrides.') && field !== 'overrides.authentication') {
     const label = '检查网络覆写';
-    const detail = ['overrides.mixedPort', 'overrides.dns.servers', 'overrides.dns.hosts'].includes(field)
+    const detail = ['overrides.mixedPort', 'overrides.dns.servers', 'overrides.dns.bootstrapServers', 'overrides.dns.hosts'].includes(field)
       ? errorMessage(error) : '请检查网络覆写设置，再应用配置。';
     return { detail, to: '/settings/network', label };
   }

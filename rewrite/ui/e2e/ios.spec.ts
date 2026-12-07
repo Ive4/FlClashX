@@ -18,8 +18,8 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('flclashx.disclaimer', '1'));
 });
 
-test('shares the centered glass tab bar and comfortable hit areas across window sizes', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 900 });
+test('uses a top dock and two dashboard columns on desktop and a bottom dock on phones', async ({ page }) => {
+  await page.setViewportSize({ width: 1040, height: 720 });
   await page.emulateMedia({ colorScheme: 'light' });
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setEmulatedMedia', {
@@ -37,25 +37,40 @@ test('shares the centered glass tab bar and comfortable hit areas across window 
   const expected = ['仪表盘', '代理', '配置', '设置'];
   await expect(heading).toBeVisible();
   await expect(tabs).toHaveText(expected);
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(242, 242, 247)');
-  await expect(navigation.locator('..')).toHaveCSS('backdrop-filter', 'blur(20px) saturate(1.8)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(243, 243, 243)');
+  await expect(navigation.locator('..')).toHaveCSS('backdrop-filter', 'blur(14px) saturate(1.1)');
   await expect(navigation).toBeInViewport();
-  const content = main.locator('.page-width').first();
-  const desktop = await content.boundingBox();
-  if (!desktop) throw new Error('The desktop page must have a visible content container');
-  expect(desktop.width).toBeLessThanOrEqual(720);
-  expect(Math.abs(desktop.x - (1280 - desktop.width) / 2)).toBeLessThanOrEqual(10);
+  const dock = await navigation.boundingBox();
+  const title = await heading.boundingBox();
+  const traffic = await page.getByRole('region', { name: '网络流量' }).boundingBox();
+  const outbound = await page.getByRole('region', { name: '出站', exact: true }).boundingBox();
+  if (!dock || !title || !traffic || !outbound) throw new Error('Desktop navigation and dashboard must be visible');
+  expect(dock.y + dock.height).toBeLessThan(title.y);
+  expect(traffic.width + outbound.width).toBeGreaterThan(720);
+  expect(traffic.y).toBe(outbound.y);
+  expect(traffic.x + traffic.width).toBeLessThan(outbound.x);
   await cdp.send('Emulation.setEmulatedMedia', {
     features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }],
   });
   await expect(navigation.locator('..')).toHaveCSS('backdrop-filter', 'none');
   await cdp.detach();
 
+  await navigation.getByRole('link', { name: '代理', exact: true }).click();
+  const groups = page.getByRole('group', { name: '策略组' });
+  const firstNode = page.getByRole('button', { name: /^香港 01/ });
+  await expect(firstNode).toBeVisible();
+  const groupBox = await groups.boundingBox();
+  const nodeBox = await firstNode.boundingBox();
+  if (!groupBox || !nodeBox) throw new Error('The desktop proxy page must show both panes');
+  expect(groupBox.x + groupBox.width).toBeLessThan(nodeBox.x);
+
   await page.setViewportSize({ width: 320, height: 640 });
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.addStyleTag({ content: 'html { font-size: 200%; }' });
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(26, 26, 26)');
   await expect(navigation).toBeInViewport();
+  const phoneDock = await navigation.boundingBox();
+  expect(phoneDock?.y).toBeGreaterThan(520);
   await expect(tabs).toHaveText(expected);
   for (const tab of await tabs.all()) {
     const box = await tab.boundingBox();
@@ -805,14 +820,14 @@ test('reflects a saved appearance setting and can return to system mode', async 
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto('/settings/appearance?fixture=connected');
   await page.getByRole('button', { name: '深色', exact: true }).click();
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(26, 26, 26)');
   await nav.getByRole('link', { name: '仪表盘', exact: true }).click();
   await expect(page.getByRole('heading', { name: '连接摘要', exact: true })).toBeVisible();
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(26, 26, 26)');
   await nav.getByRole('link', { name: '设置', exact: true }).click();
   await page.getByRole('link', { name: '外观', exact: true }).click();
   await page.getByRole('button', { name: '跟随系统' }).click();
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(242, 242, 247)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(243, 243, 243)');
 });
 
 test('checks four pages at phone and desktop widths in both themes and long names at 200% text', async ({ page }) => {
@@ -843,14 +858,14 @@ test('checks four pages at phone and desktop widths in both themes and long name
           page.getByRole('heading', { name: '日志与诊断' }),
         ][index];
         if (content) await expect(content).toBeVisible();
-        if (label === '仪表盘' && color === 'light' && size.width === 390) {
+        if (label === '仪表盘') {
           await page.evaluate(() => window.dispatchEvent(new Event('flclash:e2e:traffic')));
           await expect(page.getByRole('img', { name: '近期下载与上传速率' })).toBeVisible();
         }
         expect(await main.evaluate((element) => element.scrollWidth)).toBe(size.width);
         const container = await main.locator('.page-width').first().boundingBox();
-        if (!container) throw new Error('Each page must use the shared content width');
-        expect(container.width).toBeLessThanOrEqual(720);
+        if (!container) throw new Error('Each page must have a visible content container');
+        expect(container.width).toBe(size.width === 390 ? 390 : 1140);
         expect(Math.abs(container.x - (size.width - container.width) / 2)).toBeLessThanOrEqual(10);
         await expect(nav).toBeInViewport();
         await page.mouse.move(1, 1);
@@ -910,6 +925,7 @@ test('edits mixed port and DNS overrides through the desktop settings draft', as
   await page.getByRole('link', { name: /网络覆写/ }).click();
   const port = page.getByRole('textbox', { name: '混合端口' });
   const dns = page.getByRole('textbox', { name: '上游 DNS' });
+  const bootstrap = page.getByRole('textbox', { name: '引导 DNS' });
   const hosts = page.getByRole('textbox', { name: 'Hosts' });
   const save = page.getByRole('button', { name: '保存草稿' });
   await port.fill('65536');
@@ -917,6 +933,7 @@ test('edits mixed port and DNS overrides through the desktop settings draft', as
   await port.fill('18181');
   await page.getByLabel('IPv6').selectOption('off');
   await dns.fill('https://dns.example.invalid/dns-query');
+  await bootstrap.fill('192.0.2.53');
   await hosts.fill('test.example 192.0.2.10');
   await save.click();
   await expect(page.getByRole('status').filter({ hasText: '已保存草稿' })).toBeVisible();
@@ -925,6 +942,7 @@ test('edits mixed port and DNS overrides through the desktop settings draft', as
   await page.getByRole('link', { name: /网络覆写/ }).click();
   await expect(port).toHaveValue('18181');
   await expect(dns).toHaveValue('https://dns.example.invalid/dns-query');
+  await expect(bootstrap).toHaveValue('192.0.2.53');
   await expect(hosts).toHaveValue('test.example 192.0.2.10');
 });
 
@@ -995,19 +1013,24 @@ test('closes the log export sheet without a receipt when Save As is cancelled', 
   await expect(page.getByText(/^已导出 /)).toHaveCount(0);
 });
 
-test('keeps shared drawers within asymmetric landscape insets and above the keyboard', async ({ page }) => {
-  await page.setViewportSize({ width: 560, height: 390 });
-  await page.goto('/home?fixture=connected');
-  await page.addStyleTag({
-    content: ':root { --ios-safe-left: 46px; --ios-safe-right: 8px; --ios-keyboard-inset: 100px !important; }',
+test.describe('phone in landscape', () => {
+  test.use({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true });
+
+  test('keeps the dock and sheet inside the safe area above the keyboard', async ({ page }) => {
+    await page.goto('/home?fixture=connected');
+    await page.addStyleTag({
+      content: ':root { --ios-safe-left: 46px; --ios-safe-right: 8px; --ios-keyboard-inset: 100px !important; }',
+    });
+    const dock = await page.getByRole('navigation', { name: '主导航' }).boundingBox();
+    expect(dock?.y).toBeGreaterThan(180);
+    await page.getByRole('button', { name: /流量接管/ }).click();
+    const dialog = page.getByRole('dialog', { name: '流量接管' });
+    await expect(dialog.getByRole('button', { name: '关闭' })).toBeInViewport();
+    await expect.poll(async () => {
+      const box = await dialog.boundingBox();
+      return !!box && box.x >= 46 && box.x + box.width <= 836 && box.y + box.height <= 291;
+    }).toBe(true);
   });
-  await page.getByRole('button', { name: /流量接管/ }).click();
-  const dialog = page.getByRole('dialog', { name: '流量接管' });
-  await expect(dialog.getByRole('button', { name: '关闭' })).toBeInViewport();
-  await expect.poll(async () => {
-    const box = await dialog.boundingBox();
-    return !!box && box.x >= 46 && box.x + box.width <= 552 && box.y + box.height <= 291;
-  }).toBe(true);
 });
 
 test('shows each age identity failure and retries the original import request', async ({ page }) => {

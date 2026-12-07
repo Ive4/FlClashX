@@ -10,7 +10,16 @@
     "beforeBuildCommand": "npm run build"
   },
   "app": {
-    "windows": [{ "label": "main", "title": "FlClashX", "width": 390, "height": 844, "center": true, "create": false }],
+    "windows": [{
+      "label": "main",
+      "title": "FlClashX",
+      "width": 1040,
+      "height": 720,
+      "minWidth": 760,
+      "minHeight": 480,
+      "center": true,
+      "create": false
+    }],
     "security": {
       "capabilities": ["main", "desktop-window-controls"]
     }

@@ -16,11 +16,11 @@ $name = "FlClashX-$([guid]::NewGuid().ToString('N'))"
 $etl = Join-Path $work 'build.etl'
 try {
     $stage = Join-Path $work 'candidate'
+    $arguments = @('-NoProfile', '-File', ('"{0}/build-windows-candidate.ps1"' -f $PSScriptRoot), '-Stage', ('"{0}"' -f $stage))
     & logman.exe start $name -p Microsoft-Windows-Kernel-Process 0x10 4 -o $etl -bs 128 -nb 64 512 -ets
     try {
-        $child = Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -PassThru -ArgumentList @(
-            '-NoProfile', '-File', ('"{0}/build-windows-candidate.ps1"' -f $PSScriptRoot), ('"{0}"' -f $stage)
-        ) -RedirectStandardOutput "$work/build.out" -RedirectStandardError "$work/build.err" -Wait
+        $child = Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -PassThru -ArgumentList $arguments `
+            -RedirectStandardOutput "$work/build.out" -RedirectStandardError "$work/build.err" -Wait
         Get-Content -LiteralPath "$work/build.out","$work/build.err"
         if ($child.ExitCode) { throw "Windows candidate build exited $($child.ExitCode)" }
     } finally {

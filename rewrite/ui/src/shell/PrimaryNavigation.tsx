@@ -12,25 +12,25 @@ export function isPrimaryDestination(pathname: string) {
   return destinations.some(({ path }) => pathname === path);
 }
 
-export function BottomNavigation() {
+export function PrimaryNavigation() {
   const { pathname } = useLocation();
   const activePath = pathname === '/records' || pathname.startsWith('/records/') ? '/settings' : pathname;
 
   return (
-    <footer className="bottom-bar ios-material">
-      <nav className="relative grid grid-cols-4" aria-label="主导航">
+    <div className="navigation-dock ios-material">
+      <nav aria-label="主导航">
         {destinations.map(({ label, path, Icon }) => (
           <Link
             aria-current={activePath === path || activePath.startsWith(`${path}/`) ? 'page' : undefined}
-            className="bottom-tab focus-visible:-outline-offset-4"
+            className="navigation-tab"
             key={path}
             to={path}
           >
-            <Icon aria-hidden="true" className="bottom-tab-icon shrink-0" />
+            <Icon aria-hidden="true" className="navigation-icon" />
             <span>{label}</span>
           </Link>
         ))}
       </nav>
-    </footer>
+    </div>
   );
 }

@@ -935,7 +935,11 @@ fn network_overrides_are_applied_only_with_the_selected_configuration_revision()
     let overrides = SettingsOverrides {
         mixed_port: Some(41234),
         ipv6: Some(false),
-        dns: Some(DnsOverrides { servers: vec!["192.0.2.53".into()], hosts: vec![] }),
+        dns: Some(DnsOverrides {
+            servers: vec![],
+            bootstrap_servers: vec!["192.0.2.53".into()],
+            hosts: vec![],
+        }),
         ..Default::default()
     };
     assert_eq!(save(&store, 102, overrides.clone()).unwrap().effect, ApplyEffect::DraftOnly);

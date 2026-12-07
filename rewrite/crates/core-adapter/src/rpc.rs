@@ -41,7 +41,8 @@ impl From<RpcError> for AppError {
             "version_conflict" => ErrorCode::VersionConflict,
             "not_initialized" => ErrorCode::StaleSession,
             "port_in_use" => ErrorCode::PortInUse,
-            "request_error" | "request_bad_response" | "config_rollback_failed" | "tun_default_route_missing" => {
+            "request_error" | "request_bad_response" | "config_rollback_failed" | "tun_default_route_missing"
+            | "dns_bootstrap_failed" => {
                 ErrorCode::NetworkUnavailable
             }
             _ => ErrorCode::ValidationFailed,
@@ -212,6 +213,23 @@ struct Response {
 struct RemoteError {
     code: String,
     details: Value,
+    message: Option<String>,
+}
+
+impl From<RemoteError> for RpcError {
+    fn from(error: RemoteError) -> Self {
+        if error.code == "core_error"
+            && error.message.as_deref().is_some_and(|message| {
+                message.contains("cannot resolve '") && message.contains("' via bootstrap nameserver:")
+            })
+        {
+            return Self::Remote {
+                code: "dns_bootstrap_failed".into(),
+                details: json!({"path":"dnsBootstrap"}),
+            };
+        }
+        Self::Remote { code: error.code, details: error.details }
+    }
 }
 
 impl Response {
@@ -226,10 +244,7 @@ impl Response {
             self
         };
         match reply.error {
-            Some(error) => Err(RpcError::Remote {
-                code: error.code,
-                details: error.details,
-            }),
+            Some(error) => Err(error.into()),
             None => Ok(reply.result),
         }
     }

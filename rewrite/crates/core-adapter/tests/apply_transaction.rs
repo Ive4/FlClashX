@@ -58,6 +58,32 @@ fn missing_tun_default_route_is_retryable_and_keeps_its_diagnostic_field() {
     assert!(error.retryable);
 }
 
+#[tokio::test]
+async fn core_bootstrap_lookup_failure_is_reported_as_a_retryable_dns_error() {
+    let (client, mut core) = tokio::io::duplex(4096);
+    let rpc = FramedCoreRpc::new(client, Path::new("unused"), Duration::from_millis(250));
+    let server = tokio::spawn(async move {
+        let mut bytes = vec![0; core.read_u32_le().await.unwrap() as usize];
+        core.read_exact(&mut bytes).await.unwrap();
+        let request: Value = serde_json::from_slice(&bytes).unwrap();
+        let reply = serde_json::to_vec(&json!({
+            "id": request["id"],
+            "error": {
+                "code": "core_error",
+                "message": "cannot resolve 'resolver.example' via bootstrap nameserver: timed out",
+                "details": null
+            }
+        })).unwrap();
+        core.write_u32_le(reply.len() as u32).await.unwrap();
+        core.write_all(&reply).await.unwrap();
+    });
+    let error = AppError::from(rpc.call("setupConfig", Value::Null).await.unwrap_err());
+    assert_eq!(error.code, ErrorCode::NetworkUnavailable);
+    assert_eq!(error.field.as_deref(), Some("dnsBootstrap"));
+    assert!(error.retryable);
+    server.await.unwrap();
+}
+
 fn inputs(revision: &str) -> ProfileInputs {
     serde_json::from_value(json!({
         "baseRevision":revision,

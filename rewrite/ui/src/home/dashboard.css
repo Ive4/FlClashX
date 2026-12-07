@@ -4,15 +4,18 @@
 
 .ui-dashboard-card,
 .ui-dashboard-section {
-  --ios-card-radius: 18px;
   border-radius: var(--ios-card-radius);
   corner-shape: squircle;
   background: var(--ios-card);
-  box-shadow: none;
+  box-shadow: var(--ios-panel-rim);
 }
 
 .ui-dashboard-card {
-  padding: 18px 20px;
+  padding: 16px 18px;
+}
+
+.ui-outbound-status {
+  padding: clamp(16px, 2.5vw, 24px);
 }
 
 .ui-dashboard-heading {
@@ -37,17 +40,56 @@
   gap: 12px;
 }
 
-.ui-status-heading img { flex: none; }
-.ui-status-heading strong { font-size: 1.4rem; line-height: 1.2; overflow-wrap: anywhere; }
-.ui-status-heading { flex-wrap: nowrap; min-width: 0; }
-.ui-outbound-status[data-tone="error"] .ui-status-heading strong { color: var(--ios-red-label); }
-.ui-outbound-status[data-tone="warning"] .ui-status-heading strong { color: var(--ios-orange-label); }
+.ui-status-heading {
+  display: flex;
+  min-inline-size: 0;
+  min-block-size: var(--ios-hit);
+  align-items: center;
+  gap: 8px;
+  color: var(--ios-label);
+}
+
+.ui-status-heading strong {
+  font-size: clamp(1.25rem, 3vw, 1.875rem);
+  font-weight: 650;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.ui-status-heading > svg {
+  flex: none;
+  inline-size: 16px;
+  color: var(--ios-muted);
+}
+
+.ui-status-heading .ios-dot {
+  inline-size: 9px;
+  block-size: 9px;
+}
 
 .ui-route-and-control {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
+}
+
+.ui-connection-facts {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+  border-block-start: var(--ios-hairline) solid var(--ios-separator);
+  padding-block-start: 12px;
+}
+
+.ui-status-extras {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ui-status-extras:empty {
+  display: none;
 }
 
 .ui-route-link {
@@ -81,14 +123,14 @@
   block-size: 64px;
   padding: 0;
   border-radius: 50%;
-  background: var(--ios-secondary);
+  background: var(--ios-control-sheen), var(--ios-secondary);
+  box-shadow: var(--ios-control-rim);
   color: var(--ios-label);
 }
 
 .ui-route-and-control .ui-start-button[data-variant="primary"] {
   background: var(--ios-action-fill);
   color: var(--ios-action-text);
-  box-shadow: none;
 }
 
 .ui-start-button svg {
@@ -104,10 +146,12 @@
   grid-template-columns: 18px auto minmax(0, 1fr) 14px;
   gap: 8px;
   align-items: center;
-  min-block-size: 48px;
-  margin-block-end: -9px;
-  padding-block-start: 5px;
-  border-block-start: var(--ios-hairline) solid var(--ios-separator);
+  min-block-size: var(--ios-hit);
+  padding: 8px 11px;
+  border-radius: var(--ios-control-radius);
+  corner-shape: squircle;
+  background: var(--ios-control-sheen), var(--ios-secondary);
+  box-shadow: var(--ios-control-rim);
   color: var(--ios-label);
   font-size: .9375rem;
   text-align: start;
@@ -119,15 +163,18 @@
 .ui-takeover-options .ios-tile { min-block-size: 68px; }
 
 .ui-status-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 15px;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: baseline;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .ui-status-facts .ui-config-picker {
   display: grid;
+  justify-self: start;
+  justify-content: start;
   justify-items: start;
   gap: 1px;
   padding: 0;
@@ -161,7 +208,8 @@
   min-block-size: 52px;
   padding: 6px 4px;
   color: var(--ios-muted);
-  background: var(--ios-secondary);
+  background: var(--ios-control-sheen), var(--ios-secondary);
+  box-shadow: var(--ios-control-rim);
   font-size: 0.875rem;
   border-radius: 13px;
   corner-shape: squircle;
@@ -187,6 +235,7 @@
 
 .ui-dashboard-section > .ios-list {
   background: transparent;
+  box-shadow: none;
 }
 
 .ui-traffic .ui-dashboard-heading {

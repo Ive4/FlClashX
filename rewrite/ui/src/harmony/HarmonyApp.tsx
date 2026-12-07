@@ -4,7 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } 
 import { AppShell } from './AppShell';
 import { AccessList, ApplicationProxy, ApplicationRules, type AccessView } from './ApplicationProxy';
 import { BackupHome, BackupProvider, type BackupBindings } from './Backup';
-import { isPrimaryDestination } from '../shell/BottomNavigation';
+import { isPrimaryDestination } from '../shell/PrimaryNavigation';
 import { ConnectionDetails, Dashboard, baseSections, type ModeLabel } from './Dashboard';
 import { Diagnostics } from './Diagnostics';
 import { ProfileDetails, ProfileExtension, ProfileImport, Profiles } from './Profiles';

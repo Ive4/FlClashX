@@ -9,14 +9,15 @@ import { PageTitle } from '../shell/AppShell';
 import { errorMessage } from '../shell/errors';
 import { useSettingsView } from './SettingsControls';
 
-type Draft = { port: string; ipv6: string; servers: string; hosts: string };
-const fields = ['port', 'ipv6', 'servers', 'hosts'] as const;
+type Draft = { port: string; ipv6: string; servers: string; bootstrapServers: string; hosts: string };
+const fields = ['port', 'ipv6', 'servers', 'bootstrapServers', 'hosts'] as const;
 
 function readDraft(overrides: SettingsOverrides | null | undefined): Draft {
   return {
     port: overrides?.mixedPort?.toString() ?? '',
     ipv6: overrides?.ipv6 == null ? '' : overrides.ipv6 ? 'on' : 'off',
     servers: overrides?.dns?.servers.join('\n') ?? '',
+    bootstrapServers: overrides?.dns?.bootstrapServers?.join('\n') ?? '',
     hosts: overrides?.dns?.hosts.map(({ domain, addresses }) => [domain, ...addresses].join(' ')).join('\n') ?? '',
   };
 }
@@ -40,6 +41,7 @@ export function NetworkOverridesPage({ client, session, enabled, config }: {
   const dirty = fields.some((field) => draft[field] !== stored[field]);
   const validPort = !draft.port || (/^[0-9]{1,5}$/.test(draft.port) && +draft.port >= 1 && +draft.port <= 65535);
   const servers = lines(draft.servers);
+  const bootstrapServers = lines(draft.bootstrapServers);
   const hosts = lines(draft.hosts).map((line) => {
     const [domain = '', ...addresses] = line.split(/\s+/);
     return { domain, addresses };
@@ -61,7 +63,7 @@ export function NetworkOverridesPage({ client, session, enabled, config }: {
     const overrides: SettingsOverrides = {
       ...(draft.port ? { mixedPort: Number(draft.port) } : {}),
       ...(draft.ipv6 ? { ipv6: draft.ipv6 === 'on' } : {}),
-      ...(servers.length || hosts.length ? { dns: { servers, hosts } } : {}),
+      ...(servers.length || bootstrapServers.length || hosts.length ? { dns: { servers, bootstrapServers, hosts } } : {}),
     };
     const receipt = await view.save({ network: { overrides } });
     if (!receipt) return;
@@ -104,6 +106,13 @@ export function NetworkOverridesPage({ client, session, enabled, config }: {
                       onChange={(event) => edit('servers', event.target.value)} />
                   </label>
                   <p id="dns-upstream-hint" className="ios-detail">每行一个地址。留空使用配置中的上游。</p>
+                  <label className="grid gap-1">
+                    <span>引导 DNS</span>
+                    <textarea className="ios-field" value={draft.bootstrapServers} rows={2} placeholder="跟随配置"
+                      spellCheck={false} aria-describedby="dns-bootstrap-hint"
+                      onChange={(event) => edit('bootstrapServers', event.target.value)} />
+                  </label>
+                  <p id="dns-bootstrap-hint" className="ios-detail">用于解析 DNS 服务器的域名。每行填写一个 IP 地址。</p>
                   <label className="grid gap-1">
                     <span>Hosts</span>
                     <textarea className="ios-field" value={draft.hosts} rows={3} placeholder="example.test 192.0.2.10"

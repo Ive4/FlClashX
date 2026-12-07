@@ -190,7 +190,7 @@ const RecentRecords = memo(function RecentRecords({ result }: { result: ReturnTy
       : '暂无连接记录';
 
   return (
-    <IosGroupedSection title="最近连接">
+    <IosGroupedSection className="ui-dashboard-section" title="最近连接">
       {rows.length ? (
         <ul className="ios-list">
           {rows.map((row) => (
@@ -303,20 +303,20 @@ export function HomePage({
   return (
     <>
       <PageTitle actions={<>
-        <Button variant="icon" className="dashboard-action" aria-label="编辑仪表盘" title="编辑仪表盘"
+        <Button variant="icon" aria-label="编辑仪表盘" title="编辑仪表盘"
           aria-haspopup="dialog" aria-expanded={layoutOpen} onClick={() => setLayoutOpen(true)}>
           <Pencil className="size-5" aria-hidden="true" />
         </Button>
-        <Button asChild variant="icon" className="dashboard-action">
+        <Button asChild variant="icon">
           <Link to="/records?feed=logs" aria-label="查看连接诊断" title="查看连接诊断">
             <ShieldCheck className="size-5" aria-hidden="true" />
           </Link>
         </Button>
       </>}>连接摘要</PageTitle>
       <div className="ios-stack ui-dashboard">
-        {feed.kind === 'loading' && <Card className="px-4 py-3"><p role="status">正在读取运行状态</p></Card>}
+        {feed.kind === 'loading' && <Card className="workspace-wide px-4 py-3"><p role="status">正在读取运行状态</p></Card>}
         {feed.kind === 'offline' && (
-          <Card className="space-y-2 px-4 py-3">
+          <Card className="workspace-wide space-y-2 px-4 py-3">
             <p className="font-semibold text-error" role="alert">无法连接宿主</p>
             {snapshot && <p className="text-muted">下方为上次读取的运行状态。</p>}
             <Button variant="outline" onClick={retry}>重新读取</Button>
@@ -343,7 +343,7 @@ export function HomePage({
               }
             />
             {(!!applyIssues || hasPendingDraft) && (
-              <Card className="flex flex-wrap items-center justify-between gap-2 px-4 py-2">
+              <Card className="workspace-wide flex flex-wrap items-center justify-between gap-2 px-4 py-2">
                 <div className="py-1">
                   <p className="font-semibold">{applyStatus}</p>
                   {!!applyIssues && config?.runningRevision && snapshot.state.core.status === 'ready' && (

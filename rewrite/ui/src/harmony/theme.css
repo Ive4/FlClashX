@@ -1,75 +1,18 @@
 @import "tailwindcss" source(none);
 @import '../shell/dock.css';
 @import '../components/ui/brand.css';
+@import '../shell/palette.css';
 @source "../";
 
 :root {
-  color-scheme: light;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
   font-synthesis: none;
   color: var(--ios-label);
   background: var(--ios-background);
 
-  --ios-light-background: #efedf0;
-  --ios-light-card: #f9f6f7;
-  --ios-light-secondary: #efedf0;
-  --ios-light-separator: rgba(60, 60, 67, 0.12);
-  --ios-light-accent: var(--fclash-blue);
-  --ios-light-green: #34c759;
-  --ios-light-orange: #ff9500;
-  --ios-light-red: #ff3b30;
-
-  --ios-dark-background: #141415;
-  --ios-dark-card: #252526;
-  --ios-dark-secondary: #303033;
-  --ios-dark-separator: rgba(84, 84, 88, 0.36);
-  --ios-dark-accent: var(--fclash-blue-dark);
-  --ios-dark-green: #30d158;
-  --ios-dark-orange: #ff9f0a;
-  --ios-dark-red: #ff453a;
-  --ios-dark-label: #f5f5f7;
-  --ios-dark-muted: #a9a9b2;
-  --ios-dark-accent-label: var(--fclash-blue-dark);
-  --ios-dark-green-label: var(--ios-green);
-  --ios-dark-orange-label: var(--ios-orange);
-  --ios-dark-red-label: #ff716a;
-  --ios-dark-bar: rgba(0, 0, 0, 0.78);
-  --ios-dark-tab: rgba(48, 48, 51, 0.92);
-  --ios-dark-switch-off: #454549;
-  --ios-dark-selected-segment: #48484a;
-  --ios-dark-scrim: rgba(0, 0, 0, 0.56);
-  --ios-dark-action-fill: var(--fclash-blue);
-  --ios-dark-upload: #b4a8ff;
-
-  --ios-background: var(--ios-light-background);
-  --ios-card: var(--ios-light-card);
-  --ios-secondary: var(--ios-light-secondary);
-  --ios-separator: var(--ios-light-separator);
-  --ios-accent: var(--ios-light-accent);
-  --ios-green: var(--ios-light-green);
-  --ios-orange: var(--ios-light-orange);
-  --ios-red: var(--ios-light-red);
-  --ios-label: #171c24;
-  --ios-muted: #414755;
-  --ios-accent-label: var(--fclash-blue);
-  --ios-green-label: #19743a;
-  --ios-orange-label: #8c5100;
-  --ios-red-label: #ba291f;
-  --ios-neutral-dot: #8e8e93;
-  --ios-bar: rgba(242, 242, 247, 0.83);
-  --ios-tab: rgba(249, 246, 247, 0.94);
-  --ios-switch-off: #e4e4e9;
-  --ios-switch-thumb: #ffffff;
-  --ios-selected-segment: #ffffff;
-  --ios-scrim: rgba(0, 0, 0, 0.28);
-  --ios-small-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
-  --ios-action-fill: var(--fclash-blue);
-  --ios-action-text: #ffffff;
-  --ios-upload: #6553bc;
-
   --ios-content-width: 390px;
   --ios-inset: 16px;
-  --ios-card-radius: 24px;
+  --ios-card-radius: 16px;
   --ios-control-radius: 12px;
   --ios-section-gap: 16px;
   --ios-hairline: 1px;
@@ -79,9 +22,9 @@
   --ios-title: 1.5rem;
   --ios-subhead: 0.9375rem;
   --ios-caption: 0.8125rem;
-  --ios-material: blur(20px) saturate(180%);
-  --ios-motion: 180ms cubic-bezier(0.2, 0.75, 0.3, 1);
-  --ios-tab-height: max(56px, calc(39px + 0.6875rem));
+  --ios-material: blur(14px) saturate(110%);
+  --ios-motion: 160ms cubic-bezier(.23, 1, .32, 1);
+  --ios-tab-height: max(48px, calc(32px + 0.75rem));
   --ios-safe-top: env(safe-area-inset-top, 0px);
   --ios-safe-bottom: env(safe-area-inset-bottom, 0px);
   --ios-safe-left: env(safe-area-inset-left, 0px);
@@ -91,58 +34,6 @@
 @media (min-resolution: 2dppx) {
   :root {
     --ios-hairline: 0.5px;
-  }
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --ios-background: var(--ios-dark-background);
-  --ios-card: var(--ios-dark-card);
-  --ios-secondary: var(--ios-dark-secondary);
-  --ios-separator: var(--ios-dark-separator);
-  --ios-accent: var(--ios-dark-accent);
-  --ios-green: var(--ios-dark-green);
-  --ios-orange: var(--ios-dark-orange);
-  --ios-red: var(--ios-dark-red);
-  --ios-label: var(--ios-dark-label);
-  --ios-muted: var(--ios-dark-muted);
-  --ios-accent-label: var(--ios-dark-accent-label);
-  --ios-green-label: var(--ios-dark-green-label);
-  --ios-orange-label: var(--ios-dark-orange-label);
-  --ios-red-label: var(--ios-dark-red-label);
-  --ios-bar: var(--ios-dark-bar);
-  --ios-tab: var(--ios-dark-tab);
-  --ios-switch-off: var(--ios-dark-switch-off);
-  --ios-selected-segment: var(--ios-dark-selected-segment);
-  --ios-scrim: var(--ios-dark-scrim);
-  --ios-action-fill: var(--ios-dark-action-fill);
-  --ios-upload: var(--ios-dark-upload);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --ios-background: var(--ios-dark-background);
-    --ios-card: var(--ios-dark-card);
-    --ios-secondary: var(--ios-dark-secondary);
-    --ios-separator: var(--ios-dark-separator);
-    --ios-accent: var(--ios-dark-accent);
-    --ios-green: var(--ios-dark-green);
-    --ios-orange: var(--ios-dark-orange);
-    --ios-red: var(--ios-dark-red);
-    --ios-label: var(--ios-dark-label);
-    --ios-muted: var(--ios-dark-muted);
-    --ios-accent-label: var(--ios-dark-accent-label);
-    --ios-green-label: var(--ios-dark-green-label);
-    --ios-orange-label: var(--ios-dark-orange-label);
-    --ios-red-label: var(--ios-dark-red-label);
-    --ios-bar: var(--ios-dark-bar);
-    --ios-tab: var(--ios-dark-tab);
-    --ios-switch-off: var(--ios-dark-switch-off);
-    --ios-selected-segment: var(--ios-dark-selected-segment);
-    --ios-scrim: var(--ios-dark-scrim);
-    --ios-action-fill: var(--ios-dark-action-fill);
-    --ios-upload: var(--ios-dark-upload);
   }
 }
 
@@ -172,7 +63,7 @@ body {
 }
 
 :is(a, button, input, textarea, select, main):focus-visible {
-  outline: 2px solid var(--ios-accent);
+  outline: 2px solid var(--ios-focus);
   outline-offset: 2px;
 }
 
@@ -294,6 +185,7 @@ button:not(:disabled) {
   min-width: 0;
   border-radius: var(--ios-card-radius);
   background: var(--ios-card);
+  box-shadow: var(--ios-panel-rim);
 }
 
 .ios-section-title {
@@ -395,11 +287,13 @@ button:not(:disabled) {
 
 .ios-button[data-variant="primary"] {
   background: var(--ios-action-fill);
+  box-shadow: var(--ios-control-rim);
   color: var(--ios-action-text);
 }
 
 .ios-button[data-variant="outline"] {
-  background: var(--ios-secondary);
+  background: var(--ios-control-sheen), var(--ios-secondary);
+  box-shadow: var(--ios-control-rim);
 }
 
 .ios-button[data-variant="icon"] {
@@ -419,7 +313,6 @@ button:not(:disabled) {
 
 @media (hover: hover) {
   .ios-interactive:not(:disabled):hover,
-  .bottom-tab:hover,
   .ios-button:not(:disabled):is([data-variant="plain"], [data-variant="icon"]):hover {
     background-color: var(--ios-secondary);
   }
@@ -582,7 +475,7 @@ button:not(:disabled) {
   padding: 8px 10px;
   border: var(--ios-hairline) solid var(--ios-separator);
   border-radius: var(--ios-control-radius);
-  background: var(--ios-background);
+  background: var(--ios-secondary);
   color: var(--ios-label);
 }
 
@@ -592,7 +485,6 @@ button:not(:disabled) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bottom-bar nav::before { transition: none; scale: none; }
   :root { --ios-motion: 0ms; }
 }
 

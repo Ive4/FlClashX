@@ -1,27 +1,27 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow, type Window as TauriWindow } from '@tauri-apps/api/window';
-import { ChevronLeft, X } from 'lucide-react';
-import { createContext, type MouseEvent, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronLeft, Minus, Square, X } from 'lucide-react';
+import { type MouseEvent, type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router';
 
+import { BrandLogo } from '../components/ui/brand-logo';
 import { Button } from '../components/ui/button';
-import { BottomNavigation } from './BottomNavigation';
+import { isPrimaryDestination, PrimaryNavigation } from './PrimaryNavigation';
 
-type DesktopChrome = {
-  drag(event: MouseEvent<HTMLElement>): void;
-  close(): void;
+const windowErrors = {
+  startDragging: '拖动窗口失败',
+  minimize: '最小化窗口失败',
+  toggleMaximize: '调整窗口大小失败',
+  close: '关闭窗口失败',
 };
-
-const DesktopChromeContext = createContext<DesktopChrome | null>(null);
 
 export function PageTitle({ children, actions, back }: {
   children: ReactNode;
   actions?: ReactNode;
   back?: { to: string; label: string } | undefined;
 }) {
-  const chrome = useContext(DesktopChromeContext);
   return (
-    <header className="page-header ios-material" onMouseDown={chrome?.drag}>
+    <header className="page-header ios-material">
       {back && (
         <Button asChild variant="plain" className="-ml-2">
           <Link to={back.to}><ChevronLeft className="size-4" aria-hidden="true" />{back.label}</Link>
@@ -29,13 +29,7 @@ export function PageTitle({ children, actions, back }: {
       )}
       <div className="page-title-row">
         <h1 tabIndex={-1} className="page-title">{children}</h1>
-        {(actions || chrome) && <div className="page-header-actions">
-          {actions}
-          {chrome && <Button variant="icon" className="desktop-close-window" aria-label="关闭窗口"
-            title="关闭窗口" onClick={chrome.close}>
-            <X className="size-5" aria-hidden="true" />
-          </Button>}
-        </div>}
+        {actions && <div className="page-header-actions">{actions}</div>}
       </div>
     </header>
   );
@@ -54,20 +48,18 @@ export function AppShell({ children, navigation = true }: { children: ReactNode;
   });
   const [windowError, setWindowError] = useState('');
 
-  const chrome: DesktopChrome | null = desktopWindow && {
-    drag(event) {
-      const target = event.target;
-      if (event.button !== 0 || event.detail !== 1 || !(target instanceof Element)
-        || target.closest('button, a, input, select, textarea, [contenteditable]')) return;
-      event.preventDefault();
-      setWindowError('');
-      void desktopWindow.startDragging().catch(() => setWindowError('拖动窗口失败'));
-    },
-    close() {
-      setWindowError('');
-      void desktopWindow.close().catch(() => setWindowError('关闭窗口失败'));
-    },
-  };
+  function runWindowAction(action: keyof typeof windowErrors) {
+    if (!desktopWindow) return;
+    setWindowError('');
+    void desktopWindow[action]().catch(() => setWindowError(windowErrors[action]));
+  }
+
+  function dragWindow(event: MouseEvent<HTMLElement>) {
+    const target = event.target;
+    if (event.button !== 0 || event.detail !== 1 || !(target instanceof Element) || target.closest('button')) return;
+    event.preventDefault();
+    runWindowAction('startDragging');
+  }
 
   useLayoutEffect(() => {
     const viewport = window.visualViewport;
@@ -93,27 +85,41 @@ export function AppShell({ children, navigation = true }: { children: ReactNode;
     if (!main || previousPath.current === pathname) return;
     previousPath.current = pathname;
     main.scrollTop = positions.current.get(pathname) ?? 0;
-    if (!document.activeElement?.closest('.bottom-bar')) {
+    if (!document.activeElement?.closest('.navigation-dock')) {
       main.querySelector('h1')?.focus({ preventScroll: true });
     }
   }, [pathname]);
 
   return (
-    <DesktopChromeContext value={chrome}>
-      <div className="app-frame" data-navigation={navigation ? '' : undefined} data-desktop-chrome={chrome ? '' : undefined}>
-        <div className="window-drag-space" aria-hidden="true" onMouseDown={chrome?.drag} />
-        <main
-          ref={mainRef}
-          className="app-scroll"
-          onScroll={(event) => positions.current.set(pathname, event.currentTarget.scrollTop)}
-        >
-          <div className="page-width page-content">
-            {windowError && <p className="text-error" role="alert">{windowError}</p>}
-            {children}
-          </div>
-        </main>
-        {navigation && <BottomNavigation />}
+    <div className="app-frame" data-navigation={navigation ? '' : undefined}
+      data-desktop-chrome={desktopWindow ? '' : undefined}>
+      <div className="app-chrome" onMouseDown={desktopWindow ? dragWindow : undefined}>
+        <div className="app-chrome-brand"><BrandLogo size={27} draggable={false} />FlClashX</div>
+        {desktopWindow && <div className="app-window-actions">
+          <Button variant="icon" aria-label="最小化窗口" title="最小化窗口" onClick={() => runWindowAction('minimize')}>
+            <Minus aria-hidden="true" />
+          </Button>
+          <Button variant="icon" aria-label="最大化或还原窗口" title="最大化或还原窗口"
+            onClick={() => runWindowAction('toggleMaximize')}>
+            <Square aria-hidden="true" />
+          </Button>
+          <Button variant="icon" className="desktop-close-window" aria-label="关闭窗口" title="关闭窗口"
+            onClick={() => runWindowAction('close')}>
+            <X aria-hidden="true" />
+          </Button>
+        </div>}
       </div>
-    </DesktopChromeContext>
+      {navigation && <PrimaryNavigation />}
+      <main
+        ref={mainRef}
+        className="app-scroll"
+        onScroll={(event) => positions.current.set(pathname, event.currentTarget.scrollTop)}
+      >
+        <div className="page-width page-content" data-overview={isPrimaryDestination(pathname) || pathname === '/records' || undefined}>
+          {windowError && <p className="text-error" role="alert">{windowError}</p>}
+          {children}
+        </div>
+      </main>
+    </div>
   );
 }

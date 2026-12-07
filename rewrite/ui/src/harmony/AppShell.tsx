@@ -5,7 +5,7 @@ import { createContext, type MouseEvent, type ReactNode, useContext, useEffect, 
 import { Link, useLocation } from 'react-router';
 
 import { Button } from './components/button';
-import { BottomNavigation } from '../shell/BottomNavigation';
+import { PrimaryNavigation } from '../shell/PrimaryNavigation';
 
 const DesktopWindowContext = createContext<TauriWindow | null>(null);
 
@@ -107,7 +107,7 @@ export function AppShell({ children, navigation = true }: { children: ReactNode;
     if (!main || previousPath.current === pathname) return;
     previousPath.current = pathname;
     main.scrollTop = positions.current.get(pathname) ?? 0;
-    if (!document.activeElement?.closest('.bottom-bar')) {
+    if (!document.activeElement?.closest('.navigation-dock')) {
       main.querySelector('h1')?.focus({ preventScroll: true });
     }
   }, [pathname]);
@@ -123,7 +123,7 @@ export function AppShell({ children, navigation = true }: { children: ReactNode;
         >
           <div className="page-width page-content">{children}</div>
         </main>
-        {navigation && <BottomNavigation />}
+        {navigation && <PrimaryNavigation />}
       </div>
     </DesktopWindowContext>
   );

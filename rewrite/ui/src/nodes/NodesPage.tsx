@@ -248,6 +248,7 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
   const activeError = error?.group === activeKey ? error?.message : undefined;
   const canLocate = canWrite && !!active?.selected && !operation;
   const expanded = display.layout === 'expanded';
+  const showGroups = !expanded && scoped.length > 0;
 
   function sourceLabel(id: ProfileId) {
     const label = labels.get(id);
@@ -362,7 +363,7 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
           </Button>
         </>
       )}>代理</PageTitle>
-      <div className="ios-stack">
+      <div className="ios-stack node-workspace" data-group-picker={showGroups || undefined}>
         {sourceIds.size > 1 && <label className="node-source">
           <Layers3 className="size-4" aria-hidden="true" />
           <span className="sr-only">配置来源</span>
@@ -371,7 +372,7 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
             {[...sourceIds].map((id) => <option key={id} value={id}>{sourceLabel(id)}</option>)}
           </select>
         </label>}
-        {!expanded && scoped.length > 0 && (
+        {showGroups && (
           <div className="node-groups" data-layout={display.layout} role="group" aria-label="策略组">
             {scoped.map(({ group }) => {
               const key = groupKey(group);
@@ -390,48 +391,50 @@ function NodesForRun({ client, session, enabled, ready, runningRevision, primary
             })}
           </div>
         )}
-        {active && query !== null && <label className="node-search">
-          <Search className="size-4" aria-hidden="true" />
-          <input type="search" aria-label="搜索节点" placeholder="搜索节点" autoFocus value={query}
-            onChange={(event) => {
-              setReveal(false);
-              setQuery(event.target.value);
-            }} />
-        </label>}
-        {read.kind === 'error' && canRead && (
-          <IosGroupedSection>
-            <p role="alert" className="ios-tile text-error">无法读取代理组。</p>
-            <div className="px-2">
-              <Button variant="plain" onClick={() => setRetryIndex((value) => value + 1)}>重新读取</Button>
-            </div>
-          </IosGroupedSection>
-        )}
-        {!canRead && active && <p className="ios-detail" role="status">宿主暂不可用，显示上次读取的节点。</p>}
-        {activeError && <p role="alert" className="text-error">{activeError}</p>}
-        {active ? (
-          (expanded ? scoped : [active]).map((entry) => {
-            const key = groupKey(entry.group);
-            const current = key === activeKey;
-            const measured = operation?.kind === 'testDelay' && sameGroup(actionGroup(operation), entry.group);
-            return <NodeList key={key} entry={entry}
-              title={expanded ? groupTitle(entry.group) : '节点'} sourceLabel={sourceLabel(entry.group.sourceId)}
-              query={query ?? ''} display={display} reveal={current && reveal}
-              selectedButton={current ? selectedButton : undefined}
-              enabled={canWrite} busy={operation !== null} measuring={measured}
-              error={error?.group === key ? error?.message : undefined}
-              send={(action) => void send(action)} />;
-          })
-        ) : read.kind !== 'error' && (
-          <IosGroupedSection>
-            <div className="ios-tile">
-              <span className="ios-icon-tile"><Cable className="size-4" aria-hidden="true" /></span>
-              <p className="ios-tile-label text-muted" role="status">
-                {canRead ? read.kind === 'loading' ? '正在读取代理组' : '当前没有代理组' : '连接后可选择节点'}
-              </p>
-              {!canRead && <Button asChild variant="plain"><Link to="/home">概览</Link></Button>}
-            </div>
-          </IosGroupedSection>
-        )}
+        <div className="ios-stack">
+          {active && query !== null && <label className="node-search">
+            <Search className="size-4" aria-hidden="true" />
+            <input type="search" aria-label="搜索节点" placeholder="搜索节点" autoFocus value={query}
+              onChange={(event) => {
+                setReveal(false);
+                setQuery(event.target.value);
+              }} />
+          </label>}
+          {read.kind === 'error' && canRead && (
+            <IosGroupedSection>
+              <p role="alert" className="ios-tile text-error">无法读取代理组。</p>
+              <div className="px-2">
+                <Button variant="plain" onClick={() => setRetryIndex((value) => value + 1)}>重新读取</Button>
+              </div>
+            </IosGroupedSection>
+          )}
+          {!canRead && active && <p className="ios-detail" role="status">宿主暂不可用，显示上次读取的节点。</p>}
+          {activeError && <p role="alert" className="text-error">{activeError}</p>}
+          {active ? (
+            (expanded ? scoped : [active]).map((entry) => {
+              const key = groupKey(entry.group);
+              const current = key === activeKey;
+              const measured = operation?.kind === 'testDelay' && sameGroup(actionGroup(operation), entry.group);
+              return <NodeList key={key} entry={entry}
+                title={expanded ? groupTitle(entry.group) : '节点'} sourceLabel={sourceLabel(entry.group.sourceId)}
+                query={query ?? ''} display={display} reveal={current && reveal}
+                selectedButton={current ? selectedButton : undefined}
+                enabled={canWrite} busy={operation !== null} measuring={measured}
+                error={error?.group === key ? error?.message : undefined}
+                send={(action) => void send(action)} />;
+            })
+          ) : read.kind !== 'error' && (
+            <IosGroupedSection>
+              <div className="ios-tile">
+                <span className="ios-icon-tile"><Cable className="size-4" aria-hidden="true" /></span>
+                <p className="ios-tile-label text-muted" role="status">
+                  {canRead ? read.kind === 'loading' ? '正在读取代理组' : '当前没有代理组' : '连接后可选择节点'}
+                </p>
+                {!canRead && <Button asChild variant="plain"><Link to="/home">概览</Link></Button>}
+              </div>
+            </IosGroupedSection>
+          )}
+        </div>
       </div>
       {displayOpen && <NodeDisplayOptions value={display} onSave={(next) => {
         saveNodeDisplay(next);

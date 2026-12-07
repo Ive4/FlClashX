@@ -1197,6 +1197,7 @@ export interface SettingsOverrides {
   mode?: Mode | null;
 }
 export interface DnsOverrides {
+  bootstrapServers?: string[];
   hosts: HostOverride[];
   servers: string[];
 }
