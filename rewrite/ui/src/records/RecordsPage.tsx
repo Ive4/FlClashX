@@ -3,7 +3,7 @@ import { memo, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 
 import { newRequestId, type AppClient } from '../api/bridge';
-import type { ConnectionNetwork, ReadRequest, RecordAction, RecordFeed, RecordRow, RecordsFilters, SessionId } from '../api/generated';
+import type { ConnectionDns, ConnectionNetwork, ConnectionOutcome, ReadRequest, RecordAction, RecordFeed, RecordRow, RecordsFilters, SessionId } from '../api/generated';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { IosGroupedSection, IosGroupTile } from '../components/ui/ios-grouped';
@@ -18,6 +18,25 @@ const feeds = { recent: '最近', active: '活跃', dns: 'DNS', logs: '日志' }
 const feedTitles = { recent: '请求记录', active: '活动连接', dns: 'DNS 查询', logs: '日志' } satisfies Record<RecordFeed, string>;
 const levels = { debug: '调试', info: '信息', warning: '警告', error: '错误' };
 const settingsBack = { to: '/settings', label: '设置' };
+const connectionOutcomes = {
+  routing: '正在匹配规则',
+  dialing: '正在建立连接',
+  connected: '已建立连接',
+  rejected: '策略已拒绝',
+  routeFailed: '路由失败',
+  dialFailed: '拨号失败',
+  relayFailed: '转发失败',
+  cancelled: '连接已取消',
+} satisfies Record<ConnectionOutcome, string>;
+
+function connectionDnsLabel(dns: ConnectionDns | null | undefined) {
+  switch (dns?.status) {
+    case 'resolved': return dns.answers.join('、');
+    case 'noAnswer': return '无地址记录';
+    case 'failed': return '解析失败';
+    default: return '未知';
+  }
+}
 
 function rowLabel(row: RecordRow) {
   switch (row.kind) {
@@ -373,12 +392,18 @@ export const RecordDetails = memo(function RecordDetails({ client, session, enab
           </header>
           {row.kind === 'connection' ? <>
             <IosGroupedSection title="路由">
-              <IosGroupTile label="实际出口" detail={outboundLabel(row)} />
+              <IosGroupTile label="实际出口" detail={row.diagnostic ? row.diagnostic.outbound ?? '未知' : outboundLabel(row)} />
+              {row.diagnostic && <IosGroupTile label="命中策略" detail={row.diagnostic.policy ?? '未知'} />}
               {row.chains && row.chains.length > 1 &&
                 <IosGroupTile label="路由链" detail={row.chains.map((hop) => hop.name).join(' ← ')} />}
-              {row.rule && <IosGroupTile label="匹配规则" detail={[row.rule, row.rulePayload].filter(Boolean).join(' · ')} />}
+              {(row.rule || row.diagnostic) && <IosGroupTile label="匹配规则"
+                detail={row.rule ? [row.rule, row.rulePayload].filter(Boolean).join(' · ') : '未知'} />}
               {row.applicationId && <IosGroupTile label="应用路径" detail={row.applicationId} />}
             </IosGroupedSection>
+            {row.diagnostic && <IosGroupedSection title="连接排查">
+              <IosGroupTile label="连接结果" detail={connectionOutcomes[row.diagnostic.outcome]} />
+              <IosGroupTile label="DNS 解析" detail={connectionDnsLabel(row.diagnostic.dns)} />
+            </IosGroupedSection>}
             <IosGroupedSection title="传输">
               {network && <IosGroupTile label="传输协议" trailing={<span>{network.toUpperCase()}</span>} />}
               <IosGroupTile label="上传" trailing={<span className="tabular-nums">{byteLabel(row.uploaded)}</span>} />

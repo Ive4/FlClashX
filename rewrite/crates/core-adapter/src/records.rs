@@ -2,8 +2,8 @@ use crate::{CoreRpc, RpcError};
 use flclash_contracts::{
     model::{AppError, ByteCount, ErrorCode, ProfileId, ProfileRevision},
     records::{
-        ConnectionNetwork, FeedCompleteness, RecordFeed, RecordRouteHop, RecordRow, RecordsFilters,
-        RecordsPage, RecordsQuery, RecordsSort,
+        ConnectionDiagnostic, ConnectionNetwork, FeedCompleteness, RecordFeed, RecordRouteHop,
+        RecordRow, RecordsFilters, RecordsPage, RecordsQuery, RecordsSort,
     },
     runtime::{ActiveConfig, CoreSnapshot, CoreStatus},
     wire::{RecordAction, RecordWriteReply},
@@ -445,6 +445,7 @@ struct Tracker {
     rule: Option<String>,
     #[serde(rename = "rulePayload", alias = "rule-payload")]
     rule_payload: Option<String>,
+    diagnostic: Option<Value>,
     metadata: TrackerMetadata,
 }
 
@@ -491,6 +492,7 @@ struct CapturedConnection {
     chains: Vec<RecordRouteHop>,
     rule: Option<String>,
     rule_payload: Option<String>,
+    diagnostic: Option<ConnectionDiagnostic>,
     network: Option<ConnectionNetwork>,
     uploaded: ByteCount,
     downloaded: ByteCount,
@@ -540,6 +542,14 @@ impl CapturedConnection {
             rule_payload: tracker
                 .rule_payload
                 .filter(|payload| !payload.trim().is_empty()),
+            diagnostic: tracker.diagnostic.and_then(|value| {
+                let mut diagnostic: ConnectionDiagnostic = serde_json::from_value(value).ok()?;
+                diagnostic.policy = diagnostic.policy.map(|name| route_hop(name, sources).name);
+                diagnostic.outbound = diagnostic
+                    .outbound
+                    .map(|name| route_hop(name, sources).name);
+                Some(diagnostic)
+            }),
             uploaded: ByteCount(tracker.upload.to_string()),
             downloaded: ByteCount(tracker.download.to_string()),
         }))
@@ -556,6 +566,7 @@ impl CapturedConnection {
             chains: self.chains.clone(),
             rule: self.rule.clone(),
             rule_payload: self.rule_payload.clone(),
+            diagnostic: self.diagnostic.clone(),
             active,
             uploaded: self.uploaded.clone(),
             downloaded: self.downloaded.clone(),

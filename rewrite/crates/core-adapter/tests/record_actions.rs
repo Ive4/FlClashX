@@ -252,6 +252,42 @@ async fn projects_known_networks_without_losing_older_recent_rows() {
 }
 
 #[tokio::test]
+async fn connection_details_preserve_diagnostics_for_only_the_reported_connection() {
+    let mut traced = tracker(A, START);
+    let untraced = tracker(B, START);
+    let diagnostic = json!({
+        "outcome": "connected",
+        "policy": "Proxy",
+        "outbound": "flclash-31-node",
+        "dns": {"status": "resolved", "answers": ["192.0.2.73"]},
+    });
+    traced["diagnostic"] = diagnostic.clone();
+    let rpc = ScriptedRpc::new(current(
+        "getRecentConnections",
+        Value::Null,
+        connections(vec![traced, untraced]),
+    ));
+    let config = config();
+    let snapshot = CoreRecords::new(&rpc, &config)
+        .capture_recent()
+        .await
+        .unwrap();
+    let (traced, _) = snapshot.detail_with_network(A, true).unwrap();
+    let (untraced, _) = snapshot.detail_with_network(B, true).unwrap();
+    assert_eq!(
+        serde_json::to_value(traced).unwrap()["diagnostic"],
+        diagnostic
+    );
+    assert!(
+        serde_json::to_value(untraced)
+            .unwrap()
+            .get("diagnostic")
+            .is_none()
+    );
+    rpc.assert_finished();
+}
+
+#[tokio::test]
 async fn can_filter_by_the_destination_ip_even_when_displaying_the_host() {
     let mut other = tracker(B, START);
     other["metadata"]["destinationIP"] = json!("192.0.2.16");
@@ -389,18 +425,21 @@ async fn filters_route_choices_from_the_whole_capture_by_exact_rule() {
         connections(vec![tracker(A, START), other_rule, matched]),
     ));
     let config = config();
-    let capture = CoreRecords::new(&rpc, &config).capture_active().await.unwrap();
+    let capture = CoreRecords::new(&rpc, &config)
+        .capture_active()
+        .await
+        .unwrap();
     let mut query = active_query();
     query.limit = 1;
     assert!(capture.page(&query).unwrap().rule_options.is_none());
 
     query.include_rule_options = Some(true);
-    query.filters.rules = vec!["Domain(edge.example)".into(), "Match".into()];
+    query.filters.rules = vec!["Domain(edge.example)".into(), "MATCH".into()];
     let first = capture.page(&query).unwrap();
     assert_eq!(ids(&first.rows), [C]);
     assert_eq!(
         first.rule_options.unwrap(),
-        ["Domain(edge.example)", "Domain(other.example)", "Match"],
+        ["Domain(edge.example)", "Domain(other.example)", "MATCH"],
     );
     query.cursor = first.cursor;
     assert_eq!(ids(&capture.page(&query).unwrap().rows), [A]);

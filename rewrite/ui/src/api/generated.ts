@@ -270,6 +270,7 @@ export type RecordRow =
       applicationId: string | null;
       chains?: RecordRouteHop[];
       destination: string;
+      diagnostic?: ConnectionDiagnostic | null;
       downloaded: ByteCount;
       id: string;
       kind: 'connection';
@@ -296,6 +297,19 @@ export type RecordRow =
       observedAt: string;
       redactedMessage: string;
     };
+export type ConnectionDns =
+  | {
+      answers: string[];
+      status: 'resolved';
+    }
+  | {
+      status: 'noAnswer';
+    }
+  | {
+      status: 'failed';
+    };
+export type ConnectionOutcome =
+  'routing' | 'dialing' | 'connected' | 'rejected' | 'routeFailed' | 'dialFailed' | 'relayFailed' | 'cancelled';
 export type LogLevel = 'debug' | 'info' | 'warning' | 'error';
 export type ConnectionNetwork = 'tcp' | 'udp';
 export type ReadRequest =
@@ -1346,6 +1360,12 @@ export interface RecordsPage {
 export interface RecordRouteHop {
   name: string;
   sourceId?: ProfileId | null;
+}
+export interface ConnectionDiagnostic {
+  dns?: ConnectionDns | null;
+  outbound?: string | null;
+  outcome: ConnectionOutcome;
+  policy?: string | null;
 }
 export interface RecordsQuery {
   cursor: string | null;
